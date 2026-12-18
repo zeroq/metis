@@ -34,6 +34,7 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+node_modules/
 
 # --- Django & Local Databases ---
 *.log
