@@ -10,6 +10,26 @@ export interface HealthStatus {
   service: string;
 }
 
+export interface SessionUser {
+  id: number;
+  username: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  is_staff: boolean;
+  is_superuser: boolean;
+}
+
+export interface SessionInfo {
+  authenticated: boolean;
+  user: SessionUser | null;
+}
+
+export interface LoginInput {
+  username: string;
+  password: string;
+}
+
 export type EngagementStatus =
   | "DRAFT"
   | "ACTIVE"

@@ -7,9 +7,11 @@ import type {
   EvidenceCreateInput,
   EvidenceVerification,
   HealthStatus,
+  LoginInput,
   PaginatedResponse,
   ScopeRule,
   ScopeRuleInput,
+  SessionInfo,
   UpdateEngagementInput,
 } from "../types/api";
 
@@ -23,6 +25,17 @@ function listParams(page?: number): string {
 
 export const metisApi = {
   getHealth: () => apiRequest<HealthStatus>("/api/health/"),
+
+  getSession: () => apiRequest<SessionInfo>("/api/auth/session/"),
+
+  login: (input: LoginInput) =>
+    apiRequest<SessionInfo>("/api/auth/login/", {
+      method: "POST",
+      body: input,
+    }),
+
+  logout: () =>
+    apiRequest<void>("/api/auth/logout/", { method: "POST" }),
 
   listEngagements: (page?: number) =>
     apiRequest<PaginatedResponse<Engagement>>(

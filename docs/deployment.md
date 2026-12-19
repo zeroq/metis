@@ -46,6 +46,8 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `METIS_GIT_REPO_PATH` | Git repository holding versioned content | Must be a writable Git repository with commits/branch |
 | `METIS_EVIDENCE_DIR` | Evidence binary directory | Persistent disk; restrict filesystem permissions |
 | `CORS_ALLOWED_ORIGINS` | Browser origins allowed to call API | Frontend origin(s); not `*` with credentials |
+| `DJANGO_SECURE_COOKIES` | Secure session/CSRF cookies | `True` when served over HTTPS |
+| `CSRF_TRUSTED_ORIGINS` | Trusted origins for CSRF checks | Comma-separated browser origins when required |
 | `METIS_WORKER_POLL_INTERVAL` | Worker poll interval (seconds) | Tune with DB load |
 | `METIS_WORKER_MAX_CONCURRENCY` | Worker concurrency limit | Start small on single machine |
 | `METIS_WORKER_HEARTBEAT_FILE` | Worker heartbeat path | Writable local path monitored by health checks |
@@ -69,6 +71,8 @@ export DJANGO_DEBUG=False
 export DJANGO_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
 export DJANGO_ALLOWED_HOSTS=metis.example.internal
 export CORS_ALLOWED_ORIGINS=https://metis.example.internal
+export DJANGO_SECURE_COOKIES=True
+export CSRF_TRUSTED_ORIGINS=https://metis.example.internal
 export METIS_DB_PATH=/var/lib/metis/metis.sqlite3
 export METIS_GIT_REPO_PATH=/opt/metis
 export METIS_EVIDENCE_DIR=/var/lib/metis/evidence

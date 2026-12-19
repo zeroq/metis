@@ -77,9 +77,10 @@ npm run dev
 ```
 
 Open <http://localhost:5173>. The Vite dev server proxies `/api` and `/admin` to
-Django at <http://127.0.0.1:8000>. API authentication uses Django session
-cookies; for local development sign in at <http://127.0.0.1:8000/admin/login/>
-to establish a session, or use the browsable API after signing in.
+Django at <http://127.0.0.1:8000>. Sign in through the frontend login page with
+the operator account created above. API authentication uses Django session
+cookies with CSRF protection; the SPA obtains its CSRF token from
+`GET /api/auth/session/` when it starts.
 
 ### Production build
 
@@ -119,6 +120,8 @@ variables (full list and deployment guidance in
 - `METIS_GIT_REPO_PATH` (default repository root; must be a Git repository)
 - `METIS_EVIDENCE_DIR` (default `./var/evidence`)
 - `CORS_ALLOWED_ORIGINS` (default `http://localhost:5173`)
+- `DJANGO_SECURE_COOKIES` (set `True` behind HTTPS)
+- `CSRF_TRUSTED_ORIGINS` (optional comma-separated origins for CSRF checks)
 - `METIS_WORKER_POLL_INTERVAL`, `METIS_WORKER_MAX_CONCURRENCY`,
   `METIS_WORKER_HEARTBEAT_FILE`
 - `METIS_TOOL_REQUIRE_ISOLATION`, `METIS_TOOL_DOCKER_BIN`

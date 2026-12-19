@@ -2,10 +2,10 @@ import base64
 import binascii
 
 from apps.accounts.permissions import (
+    accessible_engagements,
     can_contribute_evidence,
-    has_engagement_access,
+    can_read_evidence,
 )
-from apps.engagements.views import accessible_engagements
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers, status
@@ -128,7 +128,7 @@ class EvidenceViewSet(
             accessible_engagements(request.user),
             slug=self.kwargs["engagement_slug"],
         )
-        if not has_engagement_access(request.user, self.engagement):
+        if not can_read_evidence(request.user, self.engagement):
             raise PermissionDenied("You do not have access to this engagement.")
 
     def get_queryset(self):

@@ -107,11 +107,14 @@ Guidelines:
 Session authentication is used (`SessionAuthentication`); all endpoints require
 authentication unless noted. All engagement-scoped endpoints resolve the
 engagement through membership/staff access and return `404` when the user cannot
-see it.
+see it. Mutations also require the appropriate engagement capability.
 
 | Endpoint | Methods | Notes |
 | --- | --- | --- |
 | `/api/health/` | GET | Unauthenticated health response `{status, service}` |
+| `/api/auth/session/` | GET | Current session `{authenticated, user}`; sets CSRF cookie |
+| `/api/auth/login/` | POST | Session login; CSRF-protected; returns session user |
+| `/api/auth/logout/` | POST | Flush session and rotate CSRF token |
 | `/api/engagements/` | GET, POST | List/create accessible engagements |
 | `/api/engagements/<slug>/` | GET, PATCH, PUT, DELETE | Detail/update/archive (DELETE archives) |
 | `/api/engagements/<slug>/scope-rules/` | GET, POST | List/create scope rules |
@@ -126,8 +129,10 @@ see it.
 
 Engagement and scope mutations require the creator, an engagement `LEAD`, or
 staff/superuser. Evidence capture requires creator, `LEAD`, `OPERATOR`, or
-staff. Scope changes and engagement lifecycle changes append
-`EngagementAuditEvent` rows and commit
+staff. Membership roles are `LEAD`, `OPERATOR`, `REVIEWER`, and `OBSERVER`;
+`apps/accounts/permissions.py` is the single capability service used by API
+views and future WebSocket consumers. Scope changes and engagement lifecycle
+changes append `EngagementAuditEvent` rows and commit
 `engagements/<slug>/engagement.yaml` through `GitStoreService`.
 
 Frontend API contracts mirror these serializers in
@@ -167,9 +172,11 @@ systems.
 
 - **`No module named runtime`**: run from `backend/` (`cd backend &&
   ../.venv/bin/python -m runtime`) or set `PYTHONPATH=backend`.
-- **Frontend API calls fail with 403**: sign in to Django admin first to obtain
-  a session cookie, and confirm `CORS_ALLOWED_ORIGINS` includes the frontend
-  origin when not using the Vite proxy.
+- **Frontend API calls fail with 403**: sign in through the frontend login page
+  to obtain a session cookie, and confirm `CORS_ALLOWED_ORIGINS` includes the
+  frontend origin when not using the Vite proxy. If cookies are enabled outside
+  local HTTP, confirm `DJANGO_SECURE_COOKIES` matches the served scheme and add
+  the browser origin to `CSRF_TRUSTED_ORIGINS` when needed.
 - **SQLite `database is locked`**: ensure long write transactions are avoided
   and only one worker/web write path is active; the configured busy timeout is
   20 seconds.

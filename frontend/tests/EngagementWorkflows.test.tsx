@@ -7,7 +7,11 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { AppRoutes } from "../src/app/AppRoutes";
-import { jsonResponse, renderWithProviders } from "./testUtils";
+import {
+  authenticatedSession,
+  jsonResponse,
+  renderWithProviders,
+} from "./testUtils";
 
 const engagement = {
   id: "11111111-1111-1111-1111-111111111111",
@@ -69,6 +73,9 @@ describe("engagement management workflows", () => {
       .mockImplementation(async (input, init) => {
         const url = String(input);
         const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
         if (url === "/api/engagements/" && method === "POST") {
           createdBody = JSON.parse(String(init?.body)) as Record<
             string,
@@ -90,7 +97,8 @@ describe("engagement management workflows", () => {
 
     renderWithProviders(<AppRoutes />, { route: "/engagements/new" });
 
-    fireEvent.change(screen.getByLabelText("Slug"), {
+    const slugInput = await screen.findByLabelText("Slug");
+    fireEvent.change(slugInput, {
       target: { value: "acme-web" },
     });
     fireEvent.change(screen.getByLabelText("Name"), {
@@ -131,6 +139,9 @@ describe("engagement management workflows", () => {
       .mockImplementation(async (input, init) => {
         const url = String(input);
         const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
         if (url === "/api/engagements/acme-web/" && method === "GET") {
           return jsonResponse(
             updated
@@ -197,6 +208,9 @@ describe("engagement management workflows", () => {
         const body = init?.body ? JSON.parse(String(init.body)) : undefined;
         calls.push({ method, url, body });
 
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
         if (url === "/api/engagements/acme-web/" && method === "GET") {
           return jsonResponse(
             archived ? { ...engagement, status: "ARCHIVED" } : engagement,
@@ -342,6 +356,9 @@ describe("engagement management workflows", () => {
       .mockImplementation(async (input, init) => {
         const url = String(input);
         const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
         if (url === "/api/engagements/acme-web/" && method === "GET") {
           return jsonResponse(engagement);
         }

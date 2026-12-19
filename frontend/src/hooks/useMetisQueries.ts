@@ -4,11 +4,13 @@ import { metisApi } from "../services/metisApi";
 import type {
   CreateEngagementInput,
   EvidenceCreateInput,
+  LoginInput,
   ScopeRuleInput,
   UpdateEngagementInput,
 } from "../types/api";
 
 export const queryKeys = {
+  session: ["session"] as const,
   health: ["health"] as const,
   engagements: ["engagements"] as const,
   engagementList: (page: number) =>
@@ -19,6 +21,39 @@ export const queryKeys = {
   auditEvents: (slug: string) => ["engagements", slug, "audit-events"] as const,
   evidence: (slug: string) => ["engagements", slug, "evidence"] as const,
 };
+
+export function useSession() {
+  return useQuery({
+    queryKey: queryKeys.session,
+    queryFn: metisApi.getSession,
+  });
+}
+
+export function useLogin() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: LoginInput) => metisApi.login(input),
+    onSuccess: (session) => {
+      client.setQueryData(queryKeys.session, session);
+    },
+  });
+}
+
+export function useLogout() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => metisApi.logout(),
+    onSuccess: () => {
+      client.removeQueries({
+        predicate: (query) => query.queryKey[0] !== "session",
+      });
+      client.setQueryData(queryKeys.session, {
+        authenticated: false,
+        user: null,
+      });
+    },
+  });
+}
 
 export function useHealth() {
   return useQuery({

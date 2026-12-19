@@ -1,32 +1,22 @@
 from apps.accounts.permissions import (
     EngagementObjectPermission,
     EngagementScopedPermission,
-    can_manage_engagement,
-    has_engagement_access,
-    is_staff,
+    accessible_engagements,
+    can_manage_scope,
+    can_read_audit,
 )
-from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 
 from . import services
-from .models import Engagement, ScopeRule
+from .models import ScopeRule
 from .serializers import (
     AuditEventSerializer,
     EngagementSerializer,
     ScopeRuleSerializer,
 )
-
-
-def accessible_engagements(user):
-    queryset = Engagement.objects.all()
-    if is_staff(user):
-        return queryset
-    return queryset.filter(
-        Q(created_by=user) | Q(memberships__user=user)
-    ).distinct()
 
 
 class EngagementViewSet(viewsets.ModelViewSet):
@@ -63,7 +53,7 @@ class ScopeRuleViewSet(EngagementChildMixin, viewsets.ModelViewSet):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if request.method not in SAFE_METHODS and not can_manage_engagement(
+        if request.method not in SAFE_METHODS and not can_manage_scope(
             request.user, self.engagement
         ):
             raise PermissionDenied(
@@ -85,7 +75,7 @@ class AuditEventViewSet(EngagementChildMixin, viewsets.ReadOnlyModelViewSet):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if not has_engagement_access(request.user, self.engagement):
+        if not can_read_audit(request.user, self.engagement):
             raise PermissionDenied("You do not have access to this engagement.")
 
     def get_queryset(self):
