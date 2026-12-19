@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metis.local",
+  "title": "METIS Tool and MCP Definition",
+  "type": "object",
+  "required": [
+    "id",
+    "version",
+    "name",
+    "kind",
+    "description",
+    "requires_scope_check",
+    "requires_approval",
+    "execution"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$",
+      "description": "Unique tool identifier (e.g., 'httpx' or 'mcp.playwright')."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["cli", "mcp_stdio", "mcp_http"]
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "requires_scope_check": {
+      "type": "boolean",
+      "description": "Whether target arguments must pass ScopeValidator before execution."
+    },
+    "requires_approval": {
+      "type": "boolean",
+      "description": "Whether invoking this tool requires an explicit human approval gate."
+    },
+    "execution": {
+      "type": "object",
+      "required": ["timeout_seconds", "max_output_bytes"],
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "description": "Executable and fixed flags (no shell interpolation)."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Endpoint URL for mcp_http tools."
+        },
+        "allowed_mcp_tools": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Explicit allowlist of MCP tool names exposed by this server."
+        },
+        "arguments_schema": {
+          "type": "object",
+          "description": "JSON Schema applied to model-supplied MCP arguments before dispatch."
+        },
+        "scope_argument_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Argument paths whose string values must pass scope validation."
+        },
+        "allowed_args": {
+          "type": "array",
+          "description": "Flags the model may supply. Positional arguments are never accepted.",
+          "items": {
+            "type": "object",
+            "required": ["flag"],
+            "additionalProperties": false,
+            "properties": {
+              "flag": {
+                "type": "string",
+                "pattern": "^--?[A-Za-z0-9][A-Za-z0-9_-]*$"
+              },
+              "value": {
+                "type": "object",
+                "required": ["type"],
+                "additionalProperties": false,
+                "properties": {
+                  "type": { "type": "string", "enum": ["integer", "string"] },
+                  "minimum": { "type": "integer" },
+                  "maximum": { "type": "integer" },
+                  "pattern": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "isolation": {
+          "type": "string",
+          "enum": ["local", "docker"],
+          "default": "local",
+          "description": "Execution sandbox. Docker isolation is required for risky tools."
+        },
+        "container_image": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Container image used when isolation is 'docker'."
+        },
+        "container_network": {
+          "type": "string",
+          "enum": ["none", "bridge"],
+          "default": "none",
+          "description": "Container network mode. 'none' prevents egress."
+        },
+        "container_memory_mb": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 65536
+        },
+        "container_cpus": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 64
+        },
+        "protocol_version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "MCP protocol version sent during initialize."
+        },
+        "env_allowlist": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Host environment variable names explicitly passed to the process."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "max_output_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 10485760
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["kind"],
+        "properties": { "kind": { "enum": ["cli", "mcp_stdio"] } }
+      },
+      "then": {
+        "properties": { "execution": { "required": ["command"] } }
+      }
+    },
+    {
+      "if": {
+        "required": ["kind"],
+        "properties": { "kind": { "const": "mcp_http" } }
+      },
+      "then": {
+        "properties": { "execution": { "required": ["url", "allowed_mcp_tools", "arguments_schema"] } }
+      }
+    },
+    {
+      "if": {
+        "required": ["kind"],
+        "properties": { "kind": { "const": "mcp_stdio" } }
+      },
+      "then": {
+        "properties": { "execution": { "required": ["allowed_mcp_tools", "arguments_schema"] } }
+      }
+    },
+    {
+      "if": {
+        "required": ["kind", "requires_scope_check"],
+        "properties": {
+          "kind": { "enum": ["mcp_stdio", "mcp_http"] },
+          "requires_scope_check": { "const": true }
+        }
+      },
+      "then": {
+        "properties": { "execution": { "required": ["scope_argument_paths", "arguments_schema"] } }
+      }
+    },
+    {
+      "if": {
+        "required": ["execution"],
+        "properties": {
+          "execution": {
+            "required": ["isolation"],
+            "properties": { "isolation": { "const": "docker" } }
+          }
+        }
+      },
+      "then": {
+        "properties": { "execution": { "required": ["container_image"] } }
+      }
+    }
+  ]
+}

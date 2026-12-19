@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org",
+  "$id": "https://metis.local",
+  "title": "METIS Agent Definition",
+  "type": "object",
+  "required": [
+    "id",
+    "version",
+    "name",
+    "role",
+    "description",
+    "system_prompt",
+    "skills",
+    "allowed_tools",
+    "model_preferences"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "recon",
+        "web-testing",
+        "api-testing",
+        "validation",
+        "reviewer",
+        "report-writer"
+      ]
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "system_prompt": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Core role instructions and prompt-injection safety boundaries."
+    },
+    "skills": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Skill IDs from skills/ that this agent is authorized to load."
+    },
+    "allowed_tools": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Tool IDs from tools/ that this agent can propose invoking."
+    },
+    "model_preferences": {
+      "type": "object",
+      "required": ["capability_tier", "require_tool_calling"],
+      "additionalProperties": false,
+      "properties": {
+        "capability_tier": {
+          "type": "string",
+          "enum": ["fast", "balanced", "reasoning"]
+        },
+        "require_tool_calling": {
+          "type": "boolean"
+        },
+        "require_structured_output": {
+          "type": "boolean"
+        },
+        "temperature": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      }
+    }
+  }
+}
+
