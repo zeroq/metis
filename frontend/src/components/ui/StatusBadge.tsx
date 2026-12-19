@@ -19,6 +19,17 @@ const statusTones: Record<string, BadgeTone> = {
   ALLOW: "success",
   EXCLUDE: "danger",
   OK: "success",
+  QUEUED: "neutral",
+  CLAIMED: "info",
+  RUNNING: "info",
+  WAITING_FOR_INPUT: "warning",
+  WAITING_FOR_APPROVAL: "warning",
+  FAILED: "danger",
+  CANCELLED: "neutral",
+  LOW: "neutral",
+  MEDIUM: "info",
+  HIGH: "warning",
+  CRITICAL: "danger",
 };
 
 interface StatusBadgeProps {

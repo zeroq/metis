@@ -109,6 +109,8 @@ export interface AuditEvent {
   summary: string;
   details: Record<string, unknown>;
   created_at: string;
+  rationale: string;
+  correlation_id: string | null;
 }
 
 export type ArtifactType =
@@ -168,6 +170,68 @@ export interface EvidenceCreateInput {
   endpoint_id?: string | null;
   derived_from?: string | null;
   derivation_reason?: string;
+}
+
+export interface CollaborationEvent {
+  id: string;
+  event_type: string;
+  schema_version: number;
+  actor: string | null;
+  payload: Record<string, unknown>;
+  correlation_id: string | null;
+  task_id: string | null;
+  finding_id: string | null;
+  agent_run_id: string | null;
+  created_at: string;
+}
+
+export type TaskStatus =
+  | "QUEUED"
+  | "CLAIMED"
+  | "RUNNING"
+  | "WAITING_FOR_INPUT"
+  | "WAITING_FOR_APPROVAL"
+  | "COMPLETED"
+  | "FAILED"
+  | "CANCELLED";
+
+export type TaskPriority = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+
+export interface Task {
+  id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  owner: string | null;
+  assigned_agent: string;
+  scope: string;
+  depends_on: string[];
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskCreateInput {
+  title: string;
+  description?: string;
+  priority?: TaskPriority;
+  owner?: string | null;
+  assigned_agent?: string;
+  scope?: string;
+  depends_on?: string[];
+}
+
+export interface TaskUpdateInput {
+  title?: string;
+  description?: string;
+  priority?: TaskPriority;
+  owner?: string | null;
+  assigned_agent?: string;
+  scope?: string;
+  depends_on?: string[];
+  status?: TaskStatus;
+  rationale?: string;
 }
 
 export interface EvidenceVerification {

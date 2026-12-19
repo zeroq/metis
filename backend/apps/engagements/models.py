@@ -151,6 +151,11 @@ class EngagementAuditEvent(models.Model):
         SCOPE_RULE_ADDED = "SCOPE_RULE_ADDED", "Scope rule added"
         SCOPE_RULE_UPDATED = "SCOPE_RULE_UPDATED", "Scope rule updated"
         SCOPE_RULE_DELETED = "SCOPE_RULE_DELETED", "Scope rule deleted"
+        TASK_CREATED = "TASK_CREATED", "Task created"
+        TASK_UPDATED = "TASK_UPDATED", "Task updated"
+        TASK_STATUS_CHANGED = "TASK_STATUS_CHANGED", "Task status changed"
+        EVIDENCE_CAPTURED = "EVIDENCE_CAPTURED", "Evidence captured"
+        EVIDENCE_DERIVED = "EVIDENCE_DERIVED", "Evidence derived"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     engagement = models.ForeignKey(
@@ -170,6 +175,10 @@ class EngagementAuditEvent(models.Model):
     target_id = models.CharField(max_length=64)
     summary = models.CharField(max_length=500)
     details = models.JSONField(default=dict, blank=True)
+    rationale = models.TextField(blank=True, default="")
+    correlation_id = models.CharField(
+        max_length=64, null=True, blank=True, db_index=True
+    )
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:

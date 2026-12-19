@@ -4,6 +4,10 @@ import hashlib
 import re
 import uuid
 
+from apps.engagements.audit import record_audit_event
+from apps.engagements.models import EngagementAuditEvent
+from apps.events.services import record_event
+from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -111,7 +115,7 @@ def create_evidence_artifact(
         evidence_id=str(artifact_id),
     )
 
-    artifact = EvidenceArtifact.objects.create(
+    artifact = EvidenceArtifact(
         id=artifact_id,
         engagement=engagement,
         artifact_type=artifact_type,
@@ -134,6 +138,72 @@ def create_evidence_artifact(
         derived_from=derived_from,
         derivation_reason=derivation_reason,
     )
+    is_derived = derived_from is not None
+    correlation_id = str(uuid.uuid4())
+    summary = (
+        f"Derived evidence artifact {artifact.id} from {derived_from.id}."
+        if is_derived
+        else f"Captured evidence artifact {artifact.id}."
+    )
+    details = {
+        "artifact_id": str(artifact.id),
+        "artifact_type": artifact_type,
+        "media_type": media_type,
+        "sha256": stored.sha256,
+        "size_bytes": stored.size_bytes,
+        "classification": classification,
+        "redaction_status": redaction_status,
+        "capture_source": capture_source,
+        "derived_from": str(derived_from.id) if is_derived else None,
+        "derivation_reason": derivation_reason,
+        "tool_id": tool_id,
+        "tool_version": tool_version,
+        "task_id": str(task_id) if task_id else None,
+        "finding_id": str(finding_id) if finding_id else None,
+        "endpoint_id": str(endpoint_id) if endpoint_id else None,
+    }
+
+    def optional_uuid(value):
+        if not value:
+            return None
+        if isinstance(value, uuid.UUID):
+            return value
+        try:
+            return uuid.UUID(str(value))
+        except (ValueError, TypeError, AttributeError):
+            return None
+
+    with transaction.atomic():
+        artifact.save()
+        record_audit_event(
+            engagement=engagement,
+            actor=captured_by,
+            action=(
+                EngagementAuditEvent.Action.EVIDENCE_DERIVED
+                if is_derived
+                else EngagementAuditEvent.Action.EVIDENCE_CAPTURED
+            ),
+            target_type="evidence",
+            target_id=str(artifact.id),
+            summary=summary,
+            details=details,
+            rationale=derivation_reason,
+            correlation_id=correlation_id,
+        )
+        record_event(
+            engagement=engagement,
+            event_type="evidence.derived" if is_derived else "evidence.captured",
+            actor=captured_by,
+            payload={
+                **details,
+                "evidence_id": str(artifact.id),
+                "summary": summary,
+            },
+            correlation_id=correlation_id,
+            task_id=optional_uuid(task_id),
+            finding_id=optional_uuid(finding_id),
+            agent_run_id=optional_uuid(agent_run_id),
+        )
     return artifact
 
 

@@ -1,6 +1,6 @@
 # ADR 0004: Optional Shared Channels Layer for Cross-Process Fan-Out
 
-- **Status:** Proposed / deferred until real-time features land
+- **Status:** Accepted and implemented in Phase 2
 - **Date:** 2026-12-19
 
 ## Context

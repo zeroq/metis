@@ -8,10 +8,12 @@ document through the dedicated Git service (AGENTS.md §6).
 import uuid
 
 import yaml
+from apps.events.services import record_event
 from apps.gitstore.service import GitStoreService
 from django.db import IntegrityError, transaction
 from rest_framework.exceptions import ValidationError
 
+from .audit import record_audit_event
 from .models import (
     Engagement,
     EngagementAuditEvent,
@@ -113,15 +115,19 @@ def _audit(
     target_id: str,
     summary: str,
     details: dict | None = None,
+    rationale: str = "",
+    correlation_id: str | None = None,
 ) -> EngagementAuditEvent:
-    return EngagementAuditEvent.objects.create(
+    return record_audit_event(
         engagement=engagement,
-        actor=actor if getattr(actor, "is_authenticated", False) else None,
+        actor=actor,
         action=action,
         target_type=target_type,
         target_id=target_id,
         summary=summary,
         details=details or {},
+        rationale=rationale,
+        correlation_id=correlation_id,
     )
 
 
@@ -158,6 +164,14 @@ def create_engagement(*, actor, data: dict) -> Engagement:
     )
     engagement.git_commit_hash = commit_hash
 
+    correlation_id = str(uuid.uuid4())
+    summary = f"Created engagement '{engagement.slug}' with initial scope."
+    details = {
+        "slug": engagement.slug,
+        "name": engagement.name,
+        "status": engagement.status,
+        "git_commit_hash": commit_hash,
+    }
     try:
         with transaction.atomic():
             engagement.save()
@@ -168,13 +182,16 @@ def create_engagement(*, actor, data: dict) -> Engagement:
                 EngagementAuditEvent.Action.ENGAGEMENT_CREATED,
                 target_type="engagement",
                 target_id=str(engagement.id),
-                summary=f"Created engagement '{engagement.slug}' with initial scope.",
-                details={
-                    "slug": engagement.slug,
-                    "name": engagement.name,
-                    "status": engagement.status,
-                    "git_commit_hash": commit_hash,
-                },
+                summary=summary,
+                details=details,
+                correlation_id=correlation_id,
+            )
+            record_event(
+                engagement=engagement,
+                event_type="engagement.created",
+                actor=actor,
+                payload={**details, "summary": summary},
+                correlation_id=correlation_id,
             )
     except IntegrityError as exc:
         raise ValidationError({"slug": "An engagement with this slug already exists."}) from exc
@@ -217,6 +234,7 @@ def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engage
     )
     engagement.git_commit_hash = commit_hash
 
+    correlation_id = str(uuid.uuid4())
     try:
         with transaction.atomic():
             engagement.save()
@@ -228,31 +246,58 @@ def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engage
                 for key, value in changed.items()
             }
             if "status" in changed:
+                status_summary = (
+                    f"Changed engagement '{engagement.slug}' status "
+                    f"from {before['status']} to {changed['status']}."
+                )
                 _audit(
                     engagement,
                     actor,
                     EngagementAuditEvent.Action.ENGAGEMENT_STATUS_CHANGED,
                     target_type="engagement",
                     target_id=str(engagement.id),
-                    summary=(
-                        f"Changed engagement '{engagement.slug}' status "
-                        f"from {before['status']} to {changed['status']}."
-                    ),
+                    summary=status_summary,
                     details={
                         "before": before["status"],
                         "after": changed["status"],
                         "git_commit_hash": commit_hash,
                     },
+                    correlation_id=correlation_id,
+                )
+                record_event(
+                    engagement=engagement,
+                    event_type="engagement.status_changed",
+                    actor=actor,
+                    payload={
+                        "before": before["status"],
+                        "after": changed["status"],
+                        "git_commit_hash": commit_hash,
+                        "summary": status_summary,
+                    },
+                    correlation_id=correlation_id,
                 )
             if set(changed) - {"status"}:
+                update_summary = f"Updated engagement '{engagement.slug}'."
                 _audit(
                     engagement,
                     actor,
                     EngagementAuditEvent.Action.ENGAGEMENT_UPDATED,
                     target_type="engagement",
                     target_id=str(engagement.id),
-                    summary=f"Updated engagement '{engagement.slug}'.",
+                    summary=update_summary,
                     details={**detail_changes, "git_commit_hash": commit_hash},
+                    correlation_id=correlation_id,
+                )
+                record_event(
+                    engagement=engagement,
+                    event_type="engagement.updated",
+                    actor=actor,
+                    payload={
+                        "changes": detail_changes,
+                        "git_commit_hash": commit_hash,
+                        "summary": update_summary,
+                    },
+                    correlation_id=correlation_id,
                 )
     except IntegrityError as exc:
         raise ValidationError({"detail": "Engagement update violated a uniqueness constraint."}) from exc
@@ -278,6 +323,15 @@ def archive_engagement(*, engagement: Engagement, actor) -> Engagement:
         message=f"Archive engagement {engagement.slug}",
     )
     engagement.git_commit_hash = commit_hash
+    correlation_id = str(uuid.uuid4())
+    archive_summary = (
+        f"Archived engagement '{engagement.slug}' (soft delete; was {before})."
+    )
+    archive_details = {
+        "before": before,
+        "after": Engagement.Status.ARCHIVED.value,
+        "git_commit_hash": commit_hash,
+    }
     with transaction.atomic():
         engagement.save()
         _audit(
@@ -286,8 +340,16 @@ def archive_engagement(*, engagement: Engagement, actor) -> Engagement:
             EngagementAuditEvent.Action.ENGAGEMENT_ARCHIVED,
             target_type="engagement",
             target_id=str(engagement.id),
-            summary=f"Archived engagement '{engagement.slug}' (soft delete; was {before}).",
-            details={"before": before, "after": engagement.status, "git_commit_hash": commit_hash},
+            summary=archive_summary,
+            details=archive_details,
+            correlation_id=correlation_id,
+        )
+        record_event(
+            engagement=engagement,
+            event_type="engagement.archived",
+            actor=actor,
+            payload={**archive_details, "summary": archive_summary},
+            correlation_id=correlation_id,
         )
     return engagement
 
@@ -336,6 +398,9 @@ def add_scope_rule(*, engagement: Engagement, actor, data: dict) -> ScopeRule:
         message=f"Add scope rule to {engagement.slug}: {rule.rule_type} {rule.pattern}",
     )
     engagement.git_commit_hash = commit_hash
+    correlation_id = str(uuid.uuid4())
+    summary = f"Added {rule.rule_type} scope rule ({rule.target_kind}: {rule.pattern})."
+    rule_snapshot = _rule_snapshot(rule)
     try:
         with transaction.atomic():
             rule.save()
@@ -346,10 +411,20 @@ def add_scope_rule(*, engagement: Engagement, actor, data: dict) -> ScopeRule:
                 EngagementAuditEvent.Action.SCOPE_RULE_ADDED,
                 target_type="scope_rule",
                 target_id=str(rule.id),
-                summary=(
-                    f"Added {rule.rule_type} scope rule ({rule.target_kind}: {rule.pattern})."
-                ),
-                details={**_rule_snapshot(rule), "git_commit_hash": commit_hash},
+                summary=summary,
+                details={**rule_snapshot, "git_commit_hash": commit_hash},
+                correlation_id=correlation_id,
+            )
+            record_event(
+                engagement=engagement,
+                event_type="scope_rule.added",
+                actor=actor,
+                payload={
+                    **rule_snapshot,
+                    "git_commit_hash": commit_hash,
+                    "summary": summary,
+                },
+                correlation_id=correlation_id,
             )
     except IntegrityError as exc:
         raise ValidationError({"pattern": "Scope rule already exists."}) from exc
@@ -401,6 +476,9 @@ def update_scope_rule(*, rule: ScopeRule, actor, changes: dict) -> ScopeRule:
         message=f"Update scope rule in {engagement.slug}: {rule.rule_type} {rule.pattern}",
     )
     engagement.git_commit_hash = commit_hash
+    correlation_id = str(uuid.uuid4())
+    summary = f"Updated scope rule ({rule.target_kind}: {rule.pattern})."
+    after_snapshot = _rule_snapshot(rule)
     try:
         with transaction.atomic():
             rule.save()
@@ -411,14 +489,25 @@ def update_scope_rule(*, rule: ScopeRule, actor, changes: dict) -> ScopeRule:
                 EngagementAuditEvent.Action.SCOPE_RULE_UPDATED,
                 target_type="scope_rule",
                 target_id=str(rule.id),
-                summary=(
-                    f"Updated scope rule ({rule.target_kind}: {rule.pattern})."
-                ),
+                summary=summary,
                 details={
                     "before": before,
-                    "after": _rule_snapshot(rule),
+                    "after": after_snapshot,
                     "git_commit_hash": commit_hash,
                 },
+                correlation_id=correlation_id,
+            )
+            record_event(
+                engagement=engagement,
+                event_type="scope_rule.updated",
+                actor=actor,
+                payload={
+                    "before": before,
+                    "after": after_snapshot,
+                    "git_commit_hash": commit_hash,
+                    "summary": summary,
+                },
+                correlation_id=correlation_id,
             )
     except IntegrityError as exc:
         raise ValidationError({"pattern": "Scope rule already exists."}) from exc
@@ -440,6 +529,8 @@ def delete_scope_rule(*, rule: ScopeRule, actor) -> None:
     )
     rule_id = rule.id
     engagement.git_commit_hash = commit_hash
+    correlation_id = str(uuid.uuid4())
+    summary = f"Deleted scope rule ({snapshot['target_kind']}: {snapshot['pattern']})."
     with transaction.atomic():
         rule.delete()
         engagement.save(update_fields=["git_commit_hash"])
@@ -449,6 +540,19 @@ def delete_scope_rule(*, rule: ScopeRule, actor) -> None:
             EngagementAuditEvent.Action.SCOPE_RULE_DELETED,
             target_type="scope_rule",
             target_id=str(rule_id),
-            summary=f"Deleted scope rule ({snapshot['target_kind']}: {snapshot['pattern']}).",
+            summary=summary,
             details={**snapshot, "git_commit_hash": commit_hash},
+            correlation_id=correlation_id,
+        )
+        record_event(
+            engagement=engagement,
+            event_type="scope_rule.deleted",
+            actor=actor,
+            payload={
+                **snapshot,
+                "rule_id": str(rule_id),
+                "git_commit_hash": commit_hash,
+                "summary": summary,
+            },
+            correlation_id=correlation_id,
         )

@@ -1,6 +1,7 @@
 import { apiRequest, buildQuery } from "../lib/apiClient";
 import type {
   AuditEvent,
+  CollaborationEvent,
   CreateEngagementInput,
   Engagement,
   EvidenceArtifact,
@@ -12,6 +13,10 @@ import type {
   ScopeRule,
   ScopeRuleInput,
   SessionInfo,
+  Task,
+  TaskCreateInput,
+  TaskStatus,
+  TaskUpdateInput,
   UpdateEngagementInput,
 } from "../types/api";
 
@@ -34,8 +39,7 @@ export const metisApi = {
       body: input,
     }),
 
-  logout: () =>
-    apiRequest<void>("/api/auth/logout/", { method: "POST" }),
+  logout: () => apiRequest<void>("/api/auth/logout/", { method: "POST" }),
 
   listEngagements: (page?: number) =>
     apiRequest<PaginatedResponse<Engagement>>(
@@ -90,6 +94,45 @@ export const metisApi = {
   listAuditEvents: (slug: string, page?: number) =>
     apiRequest<PaginatedResponse<AuditEvent>>(
       `${engagementPath(slug)}/audit-events/${listParams(page)}`,
+    ),
+
+  listEvents: (
+    slug: string,
+    options: { page?: number; after?: string } = {},
+  ) =>
+    apiRequest<PaginatedResponse<CollaborationEvent>>(
+      `${engagementPath(slug)}/events/${buildQuery({
+        page: options.page,
+        after: options.after,
+      })}`,
+    ),
+
+  listTasks: (
+    slug: string,
+    options: { page?: number; status?: TaskStatus } = {},
+  ) =>
+    apiRequest<PaginatedResponse<Task>>(
+      `${engagementPath(slug)}/tasks/${buildQuery({
+        page: options.page,
+        status: options.status,
+      })}`,
+    ),
+
+  getTask: (slug: string, taskId: string) =>
+    apiRequest<Task>(
+      `${engagementPath(slug)}/tasks/${encodeURIComponent(taskId)}/`,
+    ),
+
+  createTask: (slug: string, input: TaskCreateInput) =>
+    apiRequest<Task>(`${engagementPath(slug)}/tasks/`, {
+      method: "POST",
+      body: input,
+    }),
+
+  updateTask: (slug: string, taskId: string, input: TaskUpdateInput) =>
+    apiRequest<Task>(
+      `${engagementPath(slug)}/tasks/${encodeURIComponent(taskId)}/`,
+      { method: "PATCH", body: input },
     ),
 
   listEvidence: (slug: string, page?: number) =>

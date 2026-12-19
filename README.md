@@ -20,6 +20,7 @@ auditable engagement records.
 | Versioned knowledge/artifacts | Git (`engagements/`, `tools/`, `skills/`, schemas, agent definitions) |
 | Evidence binaries | Local filesystem under `var/evidence/` behind `LocalEvidenceStorage` |
 | Tool execution | Manifest allowlists, per-engagement policy, local or Docker sandbox |
+| Collaboration | Persisted versioned events/outbox, Channels WebSockets, task board, audit trail |
 | Deployment target | Single self-hosted machine; container-friendly |
 
 See [docs/decisions/](docs/decisions/) for architecture decision records.
@@ -54,7 +55,7 @@ cp .env.example .env
 .venv/bin/python backend/manage.py migrate
 .venv/bin/python backend/manage.py createsuperuser
 
-# 3. Run Django API/admin
+# 3. Run Django API/admin (use an ASGI server for WebSockets in production)
 .venv/bin/python backend/manage.py runserver 127.0.0.1:8000
 ```
 
@@ -67,7 +68,14 @@ cd backend
 ../.venv/bin/python -m runtime --healthcheck
 ```
 
-In a third terminal, start the frontend:
+In another terminal, start the durable-event dispatcher (or run it as a
+supervised service; `--once` publishes one batch):
+
+```bash
+.venv/bin/python backend/manage.py dispatch_events
+```
+
+In another terminal, start the frontend:
 
 ```bash
 cd frontend
@@ -122,6 +130,8 @@ variables (full list and deployment guidance in
 - `CORS_ALLOWED_ORIGINS` (default `http://localhost:5173`)
 - `DJANGO_SECURE_COOKIES` (set `True` behind HTTPS)
 - `CSRF_TRUSTED_ORIGINS` (optional comma-separated origins for CSRF checks)
+- `METIS_CHANNEL_LAYER_BACKEND` (default in-memory; explicit shared layer for cross-process fan-out)
+- `METIS_REDIS_URL` (used only when the Redis Channels backend is selected)
 - `METIS_WORKER_POLL_INTERVAL`, `METIS_WORKER_MAX_CONCURRENCY`,
   `METIS_WORKER_HEARTBEAT_FILE`
 - `METIS_TOOL_REQUIRE_ISOLATION`, `METIS_TOOL_DOCKER_BIN`
@@ -136,16 +146,18 @@ Never commit `.env`, secrets, real customer data, or unredacted evidence.
 - [Deployment guide](docs/deployment.md) — single-machine topology, SQLite/WAL,
   optional shared Channels layer, backup, and restore procedures.
 - [Architecture decisions](docs/decisions/) — ADRs for the hybrid
-  Django/SQLite/Git architecture, evidence storage, tool isolation, and
-  Channels transport.
+  Django/SQLite/Git architecture, evidence storage, tool isolation, Channels
+  transport, and event outbox/task workflow.
 - [AGENTS.md](AGENTS.md) — engineering standards and architectural constraints.
 
 ## Current foundation status
 
-The repository contains the Phase 1 foundation: Django/REST backend,
-engagement/scope API with authorization and audit trail, Git-backed engagement
-documents, local evidence storage with artifact metadata and integrity
+Phase 1 and Phase 2 foundations are implemented: Django/REST backend with
+session auth and engagement-level capabilities, engagement/scope API with
+Git-backed documents and audit trail, local evidence storage with integrity
 verification, controlled tool execution with MCP/CLI adapters and Docker
-sandboxing, a React/TypeScript operator scaffold, and a heartbeat agent worker.
-Task claiming/execution, persisted events/outbox, WebSockets, findings, and
-reporting are tracked as later roadmap issues.
+sandboxing, persisted versioned events with a transactional outbox and
+dispatcher, authenticated Channels WebSocket updates, persisted tasks with a
+state machine and task board, an activity stream/whiteboard UI, and a heartbeat
+agent worker. Durable task claiming/execution in the worker, findings, and
+reporting remain later roadmap phases.

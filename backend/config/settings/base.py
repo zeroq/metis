@@ -22,12 +22,15 @@ INSTALLED_APPS = [
     # Third-party
     "rest_framework",
     "corsheaders",
-    # METIS Phase 1 apps
+    "channels",
+    # METIS Phase 1/2 apps
     "apps.accounts",
     "apps.engagements",
     "apps.gitstore",
     "apps.evidence",
     "apps.executions",
+    "apps.events",
+    "apps.tasks",
 ]
 
 MIDDLEWARE = [
@@ -133,4 +136,24 @@ CSRF_TRUSTED_ORIGINS = [
     for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",")
     if o.strip()
 ]
+
+# Django Channels. In-memory is the single-process development default;
+# deployments requiring cross-process fan-out configure a shared layer
+# explicitly (AGENTS.md §3.3, ADR 0004).
+CHANNEL_LAYER_BACKEND = os.environ.get(
+    "METIS_CHANNEL_LAYER_BACKEND", "channels.layers.InMemoryChannelLayer"
+)
+if CHANNEL_LAYER_BACKEND.endswith("channels_redis.core.RedisChannelLayer"):
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": CHANNEL_LAYER_BACKEND,
+            "CONFIG": {
+                "hosts": [
+                    os.environ.get("METIS_REDIS_URL", "redis://127.0.0.1:6379/0")
+                ]
+            },
+        }
+    }
+else:
+    CHANNEL_LAYERS = {"default": {"BACKEND": CHANNEL_LAYER_BACKEND}}
 

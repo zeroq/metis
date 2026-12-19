@@ -9,6 +9,7 @@ import { EngagementNewPage } from "../pages/EngagementNewPage";
 import { EngagementsPage } from "../pages/EngagementsPage";
 import { LoginPage } from "../pages/LoginPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
+import { TaskDetailPage } from "../pages/TaskDetailPage";
 
 export function AppRoutes() {
   return (
@@ -24,6 +25,10 @@ export function AppRoutes() {
             element={<EngagementEditPage />}
           />
           <Route path="engagements/:slug" element={<EngagementDetailPage />} />
+          <Route
+            path="engagements/:slug/tasks/:taskId"
+            element={<TaskDetailPage />}
+          />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>

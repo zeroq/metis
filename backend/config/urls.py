@@ -3,7 +3,9 @@ from apps.engagements.views import (
     EngagementViewSet,
     ScopeRuleViewSet,
 )
+from apps.events.views import EventViewSet
 from apps.evidence.views import EvidenceViewSet
+from apps.tasks.views import TaskViewSet
 from django.contrib import admin
 from django.http import JsonResponse
 from django.urls import include, path
@@ -28,6 +30,12 @@ evidence_detail = EvidenceViewSet.as_view({"get": "retrieve"})
 evidence_verify = EvidenceViewSet.as_view({"get": "verify"})
 evidence_content = EvidenceViewSet.as_view({"get": "content"})
 evidence_derive = EvidenceViewSet.as_view({"post": "derive"})
+event_list = EventViewSet.as_view({"get": "list"})
+event_detail = EventViewSet.as_view({"get": "retrieve"})
+task_list = TaskViewSet.as_view({"get": "list", "post": "create"})
+task_detail = TaskViewSet.as_view(
+    {"get": "retrieve", "put": "update", "patch": "partial_update"}
+)
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -78,5 +86,25 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/content/",
         evidence_content,
         name="engagement-evidence-content",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/events/",
+        event_list,
+        name="engagement-event-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/events/<uuid:pk>/",
+        event_detail,
+        name="engagement-event-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/tasks/",
+        task_list,
+        name="engagement-task-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/tasks/<uuid:pk>/",
+        task_detail,
+        name="engagement-task-detail",
     ),
 ]

@@ -6,6 +6,9 @@ import type {
   EvidenceCreateInput,
   LoginInput,
   ScopeRuleInput,
+  TaskCreateInput,
+  TaskStatus,
+  TaskUpdateInput,
   UpdateEngagementInput,
 } from "../types/api";
 
@@ -13,13 +16,17 @@ export const queryKeys = {
   session: ["session"] as const,
   health: ["health"] as const,
   engagements: ["engagements"] as const,
-  engagementList: (page: number) =>
-    ["engagements", "list", { page }] as const,
+  engagementList: (page: number) => ["engagements", "list", { page }] as const,
   engagement: (slug: string) => ["engagements", "detail", slug] as const,
-  scopeRules: (slug: string) =>
-    ["engagements", slug, "scope-rules"] as const,
+  scopeRules: (slug: string) => ["engagements", slug, "scope-rules"] as const,
   auditEvents: (slug: string) => ["engagements", slug, "audit-events"] as const,
   evidence: (slug: string) => ["engagements", slug, "evidence"] as const,
+  events: (slug: string, after?: string) =>
+    ["engagements", slug, "events", { after: after ?? null }] as const,
+  tasks: (slug: string, status?: string) =>
+    ["engagements", slug, "tasks", { status: status ?? null }] as const,
+  task: (slug: string, taskId: string) =>
+    ["engagements", slug, "task", taskId] as const,
 };
 
 export function useSession() {
@@ -94,6 +101,30 @@ export function useAuditEvents(slug: string) {
   });
 }
 
+export function useEvents(slug: string, after?: string) {
+  return useQuery({
+    queryKey: queryKeys.events(slug, after),
+    queryFn: () => metisApi.listEvents(slug, { after }),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useTasks(slug: string, status?: TaskStatus) {
+  return useQuery({
+    queryKey: queryKeys.tasks(slug, status),
+    queryFn: () => metisApi.listTasks(slug, { status }),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useTask(slug: string, taskId: string) {
+  return useQuery({
+    queryKey: queryKeys.task(slug, taskId),
+    queryFn: () => metisApi.getTask(slug, taskId),
+    enabled: Boolean(slug && taskId),
+  });
+}
+
 export function useEvidence(slug: string) {
   return useQuery({
     queryKey: queryKeys.evidence(slug),
@@ -122,6 +153,7 @@ export function useUpdateEngagement(slug: string) {
       client.setQueryData(queryKeys.engagement(slug), engagement);
       void client.invalidateQueries({ queryKey: queryKeys.engagements });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
     },
   });
 }
@@ -134,6 +166,7 @@ export function useArchiveEngagement() {
       void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.engagements });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
     },
   });
 }
@@ -146,6 +179,7 @@ export function useCreateScopeRule(slug: string) {
       void client.invalidateQueries({ queryKey: queryKeys.scopeRules(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
     },
   });
 }
@@ -164,6 +198,7 @@ export function useUpdateScopeRule(slug: string) {
       void client.invalidateQueries({ queryKey: queryKeys.scopeRules(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
     },
   });
 }
@@ -176,6 +211,34 @@ export function useDeleteScopeRule(slug: string) {
       void client.invalidateQueries({ queryKey: queryKeys.scopeRules(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+    },
+  });
+}
+
+export function useCreateTask(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: TaskCreateInput) => metisApi.createTask(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useUpdateTask(slug: string, taskId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: TaskUpdateInput) =>
+      metisApi.updateTask(slug, taskId, input),
+    onSuccess: (task) => {
+      client.setQueryData(queryKeys.task(slug, taskId), task);
+      void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.task(slug, taskId) });
     },
   });
 }
@@ -187,6 +250,8 @@ export function useCreateEvidence(slug: string) {
       metisApi.createEvidence(slug, input),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: queryKeys.evidence(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
     },
   });
 }

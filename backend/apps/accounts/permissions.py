@@ -23,6 +23,7 @@ class Capability:
     READ_AUDIT = "audit.read"
     READ_EVIDENCE = "evidence.read"
     CAPTURE_EVIDENCE = "evidence.capture"
+    MANAGE_TASKS = "tasks.manage"
     REVIEW_FINDINGS = "findings.review"
 
 
@@ -35,6 +36,7 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
             Capability.READ_AUDIT,
             Capability.READ_EVIDENCE,
             Capability.CAPTURE_EVIDENCE,
+            Capability.MANAGE_TASKS,
             Capability.REVIEW_FINDINGS,
         }
     ),
@@ -44,6 +46,7 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
             Capability.READ_AUDIT,
             Capability.READ_EVIDENCE,
             Capability.CAPTURE_EVIDENCE,
+            Capability.MANAGE_TASKS,
         }
     ),
     EngagementRole.REVIEWER: frozenset(
@@ -149,6 +152,11 @@ def can_contribute_evidence(user, engagement) -> bool:
 def can_review_findings(user, engagement) -> bool:
     """Whether the user may validate/review findings (future workflow)."""
     return has_engagement_capability(user, engagement, Capability.REVIEW_FINDINGS)
+
+
+def can_manage_tasks(user, engagement) -> bool:
+    """Whether the user may create tasks and change task state."""
+    return has_engagement_capability(user, engagement, Capability.MANAGE_TASKS)
 
 
 class EngagementObjectPermission(BasePermission):

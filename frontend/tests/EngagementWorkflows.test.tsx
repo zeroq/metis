@@ -54,6 +54,8 @@ const auditEvent = {
   target_id: engagement.id,
   summary: "Created engagement 'acme-web' with initial scope.",
   details: {},
+  rationale: "",
+  correlation_id: null,
   created_at: "2026-12-19T10:00:00Z",
 };
 
@@ -91,6 +93,12 @@ describe("engagement management workflows", () => {
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([auditEvent]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/tasks/")) {
+          return jsonResponse(page([]));
         }
         throw new Error(`Unexpected fetch: ${method} ${url}`);
       });
@@ -166,6 +174,12 @@ describe("engagement management workflows", () => {
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([auditEvent]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/tasks/")) {
+          return jsonResponse(page([]));
         }
         throw new Error(`Unexpected fetch: ${method} ${url}`);
       });
@@ -257,6 +271,12 @@ describe("engagement management workflows", () => {
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([auditEvent]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/tasks/")) {
+          return jsonResponse(page([]));
         }
         throw new Error(`Unexpected fetch: ${method} ${url}`);
       });
@@ -372,6 +392,12 @@ describe("engagement management workflows", () => {
           return jsonResponse(page([]));
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/tasks/")) {
           return jsonResponse(page([]));
         }
         throw new Error(`Unexpected fetch: ${method} ${url}`);

@@ -3,6 +3,13 @@ import subprocess
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def fast_password_hasher(settings):
+    settings.PASSWORD_HASHERS = [
+        "django.contrib.auth.hashers.MD5PasswordHasher",
+    ]
+
+
 @pytest.fixture
 def temp_git_repo(tmp_path):
     repo = tmp_path / "repo"

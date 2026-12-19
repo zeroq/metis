@@ -6,6 +6,7 @@ from apps.accounts.permissions import (
     can_contribute_evidence,
     can_manage_engagement,
     can_manage_scope,
+    can_manage_tasks,
     can_read_audit,
     can_read_evidence,
     can_review_findings,
@@ -76,6 +77,7 @@ def test_engagement_role_capability_matrix(people, engagement):
             Capability.READ_AUDIT,
             Capability.READ_EVIDENCE,
             Capability.CAPTURE_EVIDENCE,
+            Capability.MANAGE_TASKS,
         },
         "reviewer": {
             Capability.VIEW_ENGAGEMENT,
@@ -111,6 +113,9 @@ def test_engagement_role_capability_matrix(people, engagement):
         ), name
         assert can_contribute_evidence(user, engagement) == (
             Capability.CAPTURE_EVIDENCE in capabilities
+        ), name
+        assert can_manage_tasks(user, engagement) == (
+            Capability.MANAGE_TASKS in capabilities
         ), name
         assert can_review_findings(user, engagement) == (
             Capability.REVIEW_FINDINGS in capabilities

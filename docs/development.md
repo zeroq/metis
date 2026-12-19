@@ -126,14 +126,41 @@ see it. Mutations also require the appropriate engagement capability.
 | `/api/engagements/<slug>/evidence/derive/` | POST | Create derived/redacted artifact |
 | `/api/engagements/<slug>/evidence/<uuid>/verify/` | GET | Integrity verification |
 | `/api/engagements/<slug>/evidence/<uuid>/content/` | GET | Verified content download |
+| `/api/engagements/<slug>/events/` | GET | Paginated durable events; `?after=<event uuid>` returns newer events ascending for reconnect recovery |
+| `/api/engagements/<slug>/events/<uuid>/` | GET | Event detail |
+| `/api/engagements/<slug>/tasks/` | GET, POST | List (`?status=`) and create tasks |
+| `/api/engagements/<slug>/tasks/<uuid>/` | GET, PATCH, PUT | Task detail and explicit status/field transitions |
+| `/ws/engagements/<slug>/` | WebSocket | Session-authenticated live event notifications (`connection.ready`, `event`, `ping`/`pong`) |
 
 Engagement and scope mutations require the creator, an engagement `LEAD`, or
-staff/superuser. Evidence capture requires creator, `LEAD`, `OPERATOR`, or
-staff. Membership roles are `LEAD`, `OPERATOR`, `REVIEWER`, and `OBSERVER`;
-`apps/accounts/permissions.py` is the single capability service used by API
-views and future WebSocket consumers. Scope changes and engagement lifecycle
-changes append `EngagementAuditEvent` rows and commit
-`engagements/<slug>/engagement.yaml` through `GitStoreService`.
+staff/superuser. Evidence capture and task management require creator, `LEAD`,
+`OPERATOR`, or staff. Membership roles are `LEAD`, `OPERATOR`, `REVIEWER`, and
+`OBSERVER`; `apps/accounts/permissions.py` is the single capability service
+used by API views and WebSocket consumers (`EngagementConsumer`). Scope changes
+and engagement lifecycle changes append `EngagementAuditEvent` rows and commit
+`engagements/<slug>/engagement.yaml` through `GitStoreService`. Task and
+evidence changes append audit rows and durable outbox `Event` rows in the same
+transaction.
+
+### Events, WebSockets, and tasks
+
+- `Event` rows (`apps.events`) are versioned, sanitized durable records and
+  transactional outbox rows. Publish pending events with:
+  `.venv/bin/python backend/manage.py dispatch_events` (continuous) or
+  `dispatch_events --once`.
+- The in-memory Channels layer works for single-process development only. For
+  cross-process fan-out install `channels-redis` and configure
+  `METIS_CHANNEL_LAYER_BACKEND=channels_redis.core.RedisChannelLayer` plus
+  `METIS_REDIS_URL`.
+- WebSocket clients receive transient notifications; activity/whiteboard views
+  always recover from the persisted `/events/` API (use `?after=` after
+  reconnect). Unauthenticated sockets close with `4401`; inaccessible
+  engagements close with `4404`.
+- Task status transitions are explicit (`QUEUED -> CLAIMED -> RUNNING ->
+  WAITING_FOR_INPUT/WAITING_FOR_APPROVAL -> COMPLETED` etc.); invalid
+  transitions return `400`. Audit rationale can be supplied during updates.
+- Audit details and event payloads are recursively redacted for sensitive keys
+  and common secret patterns before persistence or API/UI display.
 
 Frontend API contracts mirror these serializers in
 `frontend/src/types/api.ts`; update backend contracts, frontend types, and tests

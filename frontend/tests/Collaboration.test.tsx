@@ -1,0 +1,250 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+import { AppRoutes } from "../src/app/AppRoutes";
+import {
+  authenticatedSession,
+  jsonResponse,
+  renderWithProviders,
+} from "./testUtils";
+
+const engagement = {
+  id: "11111111-1111-1111-1111-111111111111",
+  slug: "acme-web",
+  name: "Acme Web",
+  description: "Authorized web assessment.",
+  status: "ACTIVE",
+  allowed_tools: ["httpx"],
+  execution_policy: {
+    allowed_kinds: ["cli"],
+    max_timeout_seconds: 30,
+    max_output_bytes: 2048,
+    max_arguments: 7,
+    max_targets: 50,
+    max_memory_mb: 512,
+    max_cpus: 2,
+    require_isolation: false,
+  },
+  git_commit_hash: "a".repeat(40),
+  created_by: "lead",
+  created_at: "2026-12-19T10:00:00Z",
+  updated_at: "2026-12-19T10:30:00Z",
+};
+
+const queuedTask = {
+  id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+  title: "Enumerate API routes",
+  description: "Collect routes from the staging API.",
+  status: "QUEUED",
+  priority: "HIGH",
+  owner: "operator",
+  assigned_agent: "api-agent",
+  scope: "api.example.local",
+  depends_on: [],
+  created_by: "lead",
+  created_at: "2026-12-19T10:10:00Z",
+  updated_at: "2026-12-19T10:10:00Z",
+};
+
+const activityEvent = {
+  id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+  event_type: "task.created",
+  schema_version: 1,
+  actor: "lead",
+  payload: { summary: "Created task 'Enumerate API routes'." },
+  correlation_id: "corr-123",
+  task_id: queuedTask.id,
+  finding_id: null,
+  agent_run_id: null,
+  created_at: "2026-12-19T10:10:00Z",
+};
+
+function page<T>(results: T[]) {
+  return { count: results.length, next: null, previous: null, results };
+}
+
+function mockDetailFetch(options: { tasks?: typeof queuedTask[]; events?: typeof activityEvent[] } = {}) {
+  const tasks = options.tasks ?? [queuedTask];
+  const events = options.events ?? [activityEvent];
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (url === "/api/auth/session/") {
+      return jsonResponse(authenticatedSession);
+    }
+    if (url === "/api/engagements/acme-web/" && method === "GET") {
+      return jsonResponse(engagement);
+    }
+    if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
+      return jsonResponse(page([]));
+    }
+    if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
+      return jsonResponse(page([]));
+    }
+    if (url.startsWith("/api/engagements/acme-web/events/")) {
+      return jsonResponse(page(events));
+    }
+    if (url === "/api/engagements/acme-web/tasks/" && method === "GET") {
+      return jsonResponse(page(tasks));
+    }
+    if (url === "/api/engagements/acme-web/tasks/" && method === "POST") {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return jsonResponse(
+        {
+          ...queuedTask,
+          id: "cccccccc-cccc-cccc-cccc-cccccccccccc",
+          title: String(body.title),
+          description: String(body.description ?? ""),
+          assigned_agent: String(body.assigned_agent ?? ""),
+          scope: String(body.scope ?? ""),
+          priority: body.priority,
+          owner: body.owner,
+        },
+        201,
+      );
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  });
+}
+
+describe("Phase 2 collaboration UI", () => {
+  it("shows the activity stream, whiteboard, and task board on the engagement page", async () => {
+    const fetchMock = mockDetailFetch();
+    renderWithProviders(<AppRoutes />, { route: "/engagements/acme-web" });
+
+    expect(
+      await screen.findByRole("heading", { name: "Live activity stream" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Created task 'Enumerate API routes'."),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(/correlation corr-123/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Queued" }),
+    ).toHaveTextContent("Queued (1)");
+    expect(
+      screen.getByRole("link", { name: "Enumerate API routes" }),
+    ).toHaveAttribute(
+      "href",
+      `/engagements/acme-web/tasks/${queuedTask.id}`,
+    );
+    fetchMock.mockRestore();
+  });
+
+  it("creates a task from the task board", async () => {
+    let posted: Record<string, unknown> | null = null;
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (url === "/api/engagements/acme-web/") {
+          return jsonResponse(engagement);
+        }
+        if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/tasks/" && method === "GET") {
+          return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/tasks/" && method === "POST") {
+          posted = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return jsonResponse(
+            { ...queuedTask, title: String(posted.title), status: "QUEUED" },
+            201,
+          );
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, { route: "/engagements/acme-web" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "New task" }));
+    fireEvent.change(screen.getByLabelText("Task title"), {
+      target: { value: "Validate upload endpoint" },
+    });
+    fireEvent.change(screen.getByLabelText("Task priority"), {
+      target: { value: "CRITICAL" },
+    });
+    fireEvent.change(screen.getByLabelText("Task assigned agent"), {
+      target: { value: "web-agent" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+
+    await waitFor(() => {
+      expect(posted).toMatchObject({
+        title: "Validate upload endpoint",
+        priority: "CRITICAL",
+        assigned_agent: "web-agent",
+        owner: null,
+      });
+    });
+    fetchMock.mockRestore();
+  });
+
+  it("updates a task with a rationale on the task detail page", async () => {
+    let patched: Record<string, unknown> | null = null;
+    let current = { ...queuedTask };
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (
+          url === `/api/engagements/acme-web/tasks/${queuedTask.id}/` &&
+          method === "GET"
+        ) {
+          return jsonResponse(current);
+        }
+        if (
+          url === `/api/engagements/acme-web/tasks/${queuedTask.id}/` &&
+          method === "PATCH"
+        ) {
+          patched = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          current = {
+            ...current,
+            status: String(patched.status),
+            title: String(patched.title),
+          };
+          return jsonResponse(current);
+        }
+        if (url === "/api/engagements/acme-web/tasks/" && method === "GET") {
+          return jsonResponse(page([current]));
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, {
+      route: `/engagements/acme-web/tasks/${queuedTask.id}`,
+    });
+
+    const statusSelect = await screen.findByLabelText("Status");
+    fireEvent.change(statusSelect, { target: { value: "CLAIMED" } });
+    fireEvent.change(screen.getByLabelText("Rationale (audit trail)"), {
+      target: { value: "Assigned to operator for triage." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save task" }));
+
+    await waitFor(() => {
+      expect(patched).toMatchObject({
+        status: "CLAIMED",
+        rationale: "Assigned to operator for triage.",
+      });
+    });
+    fetchMock.mockRestore();
+  });
+});

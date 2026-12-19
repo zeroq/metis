@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
+import { ActivityStreamPanel } from "../components/ActivityStreamPanel";
+import { CollaborationWhiteboard } from "../components/CollaborationWhiteboard";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ScopeRulesPanel } from "../components/ScopeRulesPanel";
+import { TaskBoardPanel } from "../components/TaskBoardPanel";
 import { Button } from "../components/ui/Button";
 import { buttonClassName } from "../components/ui/buttonStyles";
 import { Card } from "../components/ui/Card";
@@ -182,6 +185,15 @@ export function EngagementDetailPage() {
           </div>
 
           <div className="mt-6">
+            <TaskBoardPanel slug={slug} />
+          </div>
+
+          <div className="mt-6 grid gap-6 lg:grid-cols-2">
+            <ActivityStreamPanel slug={slug} />
+            <CollaborationWhiteboard slug={slug} />
+          </div>
+
+          <div className="mt-6">
             <Card
               title="Audit events"
               description="Persisted record of engagement and scope changes."
@@ -209,12 +221,20 @@ export function EngagementDetailPage() {
                       className="border-l-2 border-slate-200 pl-3"
                     >
                       <p className="text-sm text-slate-900">{event.summary}</p>
+                      {event.rationale && (
+                        <p className="mt-1 text-xs text-slate-600">
+                          Rationale: {event.rationale}
+                        </p>
+                      )}
                       <p className="mt-0.5 text-xs text-slate-500">
                         {event.actor ?? "system"} ·{" "}
                         <time dateTime={event.created_at}>
                           {formatDateTime(event.created_at)}
                         </time>{" "}
                         · {event.action}
+                        {event.correlation_id
+                          ? ` · correlation ${event.correlation_id}`
+                          : ""}
                       </p>
                     </li>
                   ))}

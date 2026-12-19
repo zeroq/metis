@@ -119,6 +119,8 @@ class AuditEventSerializer(serializers.ModelSerializer):
             "target_id",
             "summary",
             "details",
+            "rationale",
+            "correlation_id",
             "created_at",
         ]
         read_only_fields = fields

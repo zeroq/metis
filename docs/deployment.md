@@ -15,6 +15,7 @@ Reverse proxy / static web server
   ├── /            -> frontend/dist (static SPA)
   ├── /api/*       -> Django web process (127.0.0.1:8000)
   ├── /admin/*     -> Django web process
+  ├── /ws/*        -> Django ASGI process (Channels WebSockets)
   └── /static/*    -> Django admin static files
                        │
                        ├── SQLite DB: var/metis.sqlite3 (WAL)
@@ -53,6 +54,8 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `METIS_WORKER_HEARTBEAT_FILE` | Worker heartbeat path | Writable local path monitored by health checks |
 | `METIS_TOOL_REQUIRE_ISOLATION` | Refuse non-Docker tools when `True` | Recommended `True` when Docker is available |
 | `METIS_TOOL_DOCKER_BIN` | Docker executable | Usually `docker` |
+| `METIS_CHANNEL_LAYER_BACKEND` | Channels layer class | Default in-memory is single-process only; use `channels_redis.core.RedisChannelLayer` for cross-process fan-out |
+| `METIS_REDIS_URL` | Redis URL for shared Channels layer | Only used with the Redis backend; install `channels-redis` in the deployment environment |
 
 Current settings limitation: the repository provides
 `config.settings.dev` / `config.settings.base` only. `config.settings.dev`
@@ -77,6 +80,9 @@ export METIS_DB_PATH=/var/lib/metis/metis.sqlite3
 export METIS_GIT_REPO_PATH=/opt/metis
 export METIS_EVIDENCE_DIR=/var/lib/metis/evidence
 export METIS_WORKER_HEARTBEAT_FILE=/var/lib/metis/worker.heartbeat
+# Optional cross-process real-time fan-out:
+# export METIS_CHANNEL_LAYER_BACKEND=channels_redis.core.RedisChannelLayer
+# export METIS_REDIS_URL=redis://127.0.0.1:6379/0
 ```
 
 ## Building and serving the frontend
@@ -142,7 +148,13 @@ WantedBy=multi-user.target
 Notes:
 
 - Gunicorn is not declared in `pyproject.toml` yet; install it in the
-  deployment environment or provide another WSGI/ASGI server.
+  deployment environment or provide another WSGI/ASGI server. WebSocket
+  routes (`/ws/*`) require an ASGI server (for example Daphne or Uvicorn with
+  the Channels setup); `config.asgi:application` is the ASGI entry point.
+- Run the durable-event dispatcher as another supervised process:
+  `/opt/metis/.venv/bin/python /opt/metis/backend/manage.py dispatch_events`
+  (it publishes pending outbox rows to the configured channel layer; use
+  `--once` for a one-shot batch).
 - `runserver` is for development only.
 - Health checks:
   - Web/API: `GET /api/health/` should return `{"status": "ok", "service": "metis-web"}`.
@@ -174,33 +186,24 @@ Notes:
   not lose queued tasks or completed evidence; persist state changes before
   acknowledging work.
 
-## Optional shared Channels layer
+## Channels layer and event dispatch
 
-Real-time WebSocket fan-out across processes is not wired yet (tracked in
-issues #8/#9/#10). The architecture requires:
+Phase 2 wires persisted events/outbox, WebSocket consumers, and an outbox
+dispatcher:
 
-- Persisted domain events / transactional outbox as the source of truth.
-- WebSocket messages as notifications only; clients recover by refetching API
-  state after reconnect.
-- An in-memory Channels layer is acceptable only for a single-process
-  development setup. **Never** assume an in-memory layer can communicate
-  between the Django web process and the separate worker process.
-
-When cross-process fan-out is needed, configure an explicitly optional shared
-layer (for example `channels_redis`), install it in the deployment environment,
-and set `CHANNEL_LAYERS` to the shared backend. The dependency is intentionally
-not required for Phase 1 single-machine operation. For example (only after
-adding `channels-redis` and Channels routing):
-
-```python
-# Illustrative configuration for a future deployment profile.
-CHANNEL_LAYERS = {
-    "default": {
-        "BACKEND": "channels_redis.core.RedisChannelLayer",
-        "CONFIG": {"hosts": [os.environ["METIS_REDIS_URL"]]},
-    }
-}
-```
+- Persisted domain events / transactional outbox rows are the source of truth.
+- WebSocket messages are notifications only; clients recover by refetching the
+  persisted `/events/` API after reconnect (`?after=<last-seen-event-id>`).
+- The default in-memory Channels layer works only for a single-process
+  development setup. **Never** assume an in-memory layer communicates between
+  the Django web process, dispatcher, and separate worker process.
+- For cross-process fan-out install `channels-redis` in the deployment
+  environment and set:
+  `METIS_CHANNEL_LAYER_BACKEND=channels_redis.core.RedisChannelLayer` and
+  `METIS_REDIS_URL=redis://127.0.0.1:6379/0`.
+- Run `python backend/manage.py dispatch_events` under the process supervisor;
+  it publishes pending outbox events and marks them dispatched after delivery
+  to the channel layer.
 
 Do not use Redis/Channels as the source of truth for tasks, events, or
 findings; those remain in SQLite/outbox and Git artifacts.
