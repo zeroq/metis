@@ -1,0 +1,121 @@
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+load_dotenv(REPO_ROOT / ".env")
+
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "insecure-dev-key-change-me")
+DEBUG = os.environ.get("DJANGO_DEBUG", "False").lower() == "true"
+ALLOWED_HOSTS = [
+    h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()
+]
+
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    # Third-party
+    "rest_framework",
+    "corsheaders",
+    # METIS Phase 1 apps
+    "apps.accounts",
+    "apps.engagements",
+    "apps.gitstore",
+    "apps.evidence",
+    "apps.executions",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "corsheaders.middleware.CorsMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+ASGI_APPLICATION = "config.asgi.application"
+WSGI_APPLICATION = "config.wsgi.application"
+
+# SQLite Operational Database (Section 3.2)
+DB_PATH = Path(os.environ.get("METIS_DB_PATH", REPO_ROOT / "var" / "metis.sqlite3")).resolve()
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": DB_PATH,
+        "OPTIONS": {
+            "timeout": 20,  # Busy timeout in seconds
+            "transaction_mode": "IMMEDIATE",
+        },
+    }
+}
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
+        },
+    },
+]
+
+
+# Hybrid Storage Locations
+METIS_GIT_REPO_PATH = Path(os.environ.get("METIS_GIT_REPO_PATH", REPO_ROOT)).resolve()
+METIS_EVIDENCE_DIR = Path(os.environ.get("METIS_EVIDENCE_DIR", REPO_ROOT / "var" / "evidence")).resolve()
+METIS_EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+
+# Agent Runtime Settings (Sections 4.1 & 9)
+METIS_WORKER_POLL_INTERVAL = float(os.environ.get("METIS_WORKER_POLL_INTERVAL", "2.0"))
+METIS_WORKER_MAX_CONCURRENCY = int(os.environ.get("METIS_WORKER_MAX_CONCURRENCY", "2"))
+METIS_WORKER_HEARTBEAT_FILE = Path(
+    os.environ.get("METIS_WORKER_HEARTBEAT_FILE", REPO_ROOT / "var" / "worker.heartbeat")
+).resolve()
+
+# Tool execution hardening (Sections 8.3)
+METIS_TOOL_DOCKER_BIN = os.environ.get("METIS_TOOL_DOCKER_BIN", "docker")
+METIS_TOOL_REQUIRE_ISOLATION = (
+    os.environ.get("METIS_TOOL_REQUIRE_ISOLATION", "False").lower() == "true"
+)
+
+# UTC Storage Requirement (Section 9)
+LANGUAGE_CODE = "en-us"
+TIME_ZONE = "UTC"
+USE_I18N = True
+USE_TZ = True
+
+STATIC_URL = "static/"
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.SessionAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
+    ],
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "PAGE_SIZE": 50,
+}
+
+CORS_ALLOWED_ORIGINS = [
+    o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "http://localhost:5173").split(",") if o.strip()
+]
+CORS_ALLOW_CREDENTIALS = True
+

@@ -1,0 +1,186 @@
+import uuid
+
+from django.conf import settings
+from django.db import models
+
+
+def default_execution_policy() -> dict:
+    """Safe defaults for engagement-level tool execution (AGENTS.md §8.3)."""
+    return {
+        "allowed_kinds": ["cli", "mcp_stdio", "mcp_http"],
+        "max_timeout_seconds": 300,
+        "max_output_bytes": 2_097_152,
+        "max_arguments": 20,
+        "max_targets": 50,
+        "max_memory_mb": 1024,
+        "max_cpus": 2.0,
+        "require_isolation": False,
+    }
+
+
+class Engagement(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        ACTIVE = "ACTIVE", "Active"
+        PAUSED = "PAUSED", "Paused"
+        COMPLETED = "COMPLETED", "Completed"
+        ARCHIVED = "ARCHIVED", "Archived"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    slug = models.SlugField(max_length=80, unique=True)
+    name = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.DRAFT,
+        db_index=True,
+    )
+    # Engagement-level allowlist for tools/MCP servers (Section 8.3)
+    allowed_tools = models.JSONField(default=list, blank=True)
+    # Engagement-level execution limits and isolation requirements (Section 8.3)
+    execution_policy = models.JSONField(default=default_execution_policy, blank=True)
+    git_commit_hash = models.CharField(max_length=40, blank=True)
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_engagements",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.slug} ({self.status})"
+
+
+class EngagementMembership(models.Model):
+    class Role(models.TextChoices):
+        LEAD = "LEAD", "Engagement Lead"
+        OPERATOR = "OPERATOR", "Operator"
+        REVIEWER = "REVIEWER", "Reviewer"
+        OBSERVER = "OBSERVER", "Observer"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.ForeignKey(
+        Engagement,
+        on_delete=models.CASCADE,
+        related_name="memberships",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="engagement_memberships",
+    )
+    role = models.CharField(max_length=20, choices=Role.choices, default=Role.OPERATOR)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["engagement", "user"],
+                name="unique_engagement_user_membership",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.user} -> {self.engagement.slug} ({self.role})"
+
+
+class ScopeRule(models.Model):
+    class RuleType(models.TextChoices):
+        ALLOW = "ALLOW", "Allow"
+        EXCLUDE = "EXCLUDE", "Exclude"
+
+    class TargetKind(models.TextChoices):
+        DOMAIN = "DOMAIN", "Domain / Hostname"
+        CIDR = "CIDR", "IP Address or CIDR"
+        URL_PREFIX = "URL_PREFIX", "URL Prefix"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.ForeignKey(
+        Engagement,
+        on_delete=models.CASCADE,
+        related_name="scope_rules",
+    )
+    rule_type = models.CharField(
+        max_length=10,
+        choices=RuleType.choices,
+        default=RuleType.ALLOW,
+        db_index=True,
+    )
+    target_kind = models.CharField(
+        max_length=20,
+        choices=TargetKind.choices,
+        db_index=True,
+    )
+    pattern = models.CharField(max_length=500)
+    notes = models.TextField(blank=True)
+
+    added_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="added_scope_rules",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["rule_type", "created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["engagement", "rule_type", "target_kind", "pattern"],
+                name="unique_scope_rule_per_engagement",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"[{self.rule_type}] {self.target_kind}: {self.pattern}"
+
+
+class EngagementAuditEvent(models.Model):
+    """Persisted audit trail for engagement and scope mutations (AGENTS.md §9)."""
+
+    class Action(models.TextChoices):
+        ENGAGEMENT_CREATED = "ENGAGEMENT_CREATED", "Engagement created"
+        ENGAGEMENT_UPDATED = "ENGAGEMENT_UPDATED", "Engagement updated"
+        ENGAGEMENT_STATUS_CHANGED = "ENGAGEMENT_STATUS_CHANGED", "Engagement status changed"
+        ENGAGEMENT_ARCHIVED = "ENGAGEMENT_ARCHIVED", "Engagement archived"
+        SCOPE_RULE_ADDED = "SCOPE_RULE_ADDED", "Scope rule added"
+        SCOPE_RULE_UPDATED = "SCOPE_RULE_UPDATED", "Scope rule updated"
+        SCOPE_RULE_DELETED = "SCOPE_RULE_DELETED", "Scope rule deleted"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.ForeignKey(
+        Engagement,
+        on_delete=models.CASCADE,
+        related_name="audit_events",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="engagement_audit_events",
+        null=True,
+        blank=True,
+    )
+    action = models.CharField(max_length=40, choices=Action.choices, db_index=True)
+    target_type = models.CharField(max_length=40)
+    target_id = models.CharField(max_length=64)
+    summary = models.CharField(max_length=500)
+    details = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["engagement", "created_at"],
+                name="enga_audit_eng_created_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.action} by {self.actor_id} on {self.engagement.slug}"
+

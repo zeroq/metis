@@ -1,0 +1,81 @@
+from apps.engagements.views import (
+    AuditEventViewSet,
+    EngagementViewSet,
+    ScopeRuleViewSet,
+)
+from apps.evidence.views import EvidenceViewSet
+from django.contrib import admin
+from django.http import JsonResponse
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+
+
+def health_check(request):
+    return JsonResponse({"status": "ok", "service": "metis-web"})
+
+
+router = DefaultRouter()
+router.register("engagements", EngagementViewSet, basename="engagement")
+
+scope_list = ScopeRuleViewSet.as_view({"get": "list", "post": "create"})
+scope_detail = ScopeRuleViewSet.as_view(
+    {"get": "retrieve", "put": "update", "patch": "partial_update", "delete": "destroy"}
+)
+audit_list = AuditEventViewSet.as_view({"get": "list"})
+audit_detail = AuditEventViewSet.as_view({"get": "retrieve"})
+evidence_list = EvidenceViewSet.as_view({"get": "list", "post": "create"})
+evidence_detail = EvidenceViewSet.as_view({"get": "retrieve"})
+evidence_verify = EvidenceViewSet.as_view({"get": "verify"})
+evidence_content = EvidenceViewSet.as_view({"get": "content"})
+evidence_derive = EvidenceViewSet.as_view({"post": "derive"})
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("api/health/", health_check, name="health-check"),
+    path("api/", include(router.urls)),
+    path(
+        "api/engagements/<slug:engagement_slug>/scope-rules/",
+        scope_list,
+        name="engagement-scope-rule-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/scope-rules/<uuid:pk>/",
+        scope_detail,
+        name="engagement-scope-rule-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/audit-events/",
+        audit_list,
+        name="engagement-audit-event-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/audit-events/<uuid:pk>/",
+        audit_detail,
+        name="engagement-audit-event-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/",
+        evidence_list,
+        name="engagement-evidence-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/derive/",
+        evidence_derive,
+        name="engagement-evidence-derive",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/",
+        evidence_detail,
+        name="engagement-evidence-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/verify/",
+        evidence_verify,
+        name="engagement-evidence-verify",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/content/",
+        evidence_content,
+        name="engagement-evidence-content",
+    ),
+]

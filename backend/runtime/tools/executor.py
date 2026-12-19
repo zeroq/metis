@@ -1,0 +1,443 @@
+import logging
+import os
+from dataclasses import dataclass
+from typing import Any
+
+from apps.engagements.models import Engagement
+from apps.engagements.scope import ScopeValidator
+from apps.evidence.services import create_tool_output_artifact
+from apps.evidence.storage import LocalEvidenceStorage
+from apps.executions.models import ToolInvocation
+from apps.gitstore.catalog import CatalogRegistry, LoadedArtifact
+from django.conf import settings
+from django.utils import timezone
+
+from .exceptions import (
+    ToolExecutionError,
+    ToolPolicyViolation,
+    ToolTimeoutError,
+)
+from .mcp import call_mcp_tool
+from .policy import (
+    extract_scope_values,
+    resolve_execution_limits,
+    validate_cli_args,
+    validate_mcp_arguments,
+)
+from .sandbox import DockerSandbox, LocalSandbox, SandboxSpec
+
+logger = logging.getLogger("metis.runtime.tools")
+
+
+@dataclass(frozen=True)
+class ToolInvocationRequest:
+    tool_id: str
+    targets: list[str]
+    args: list[str] | None = None
+    mcp_tool_name: str | None = None
+    mcp_arguments: dict[str, Any] | None = None
+    approved: bool = False
+
+
+@dataclass(frozen=True)
+class ToolExecutionResult:
+    tool_id: str
+    tool_version: str
+    catalog_commit_hash: str
+    exit_code: int
+    stdout: str
+    stderr: str
+    truncated: bool
+    invocation_id: str | None = None
+    stdout_ref: str | None = None
+    stderr_ref: str | None = None
+
+
+class ToolExecutor:
+    """Controlled execution interface enforcing scope, allowlists, approvals,
+    per-engagement resource limits, isolation, and durable audit (AGENTS.md §8).
+    """
+
+    def __init__(
+        self,
+        engagement: Engagement,
+        catalog: CatalogRegistry | None = None,
+        *,
+        evidence_storage: LocalEvidenceStorage | None = None,
+        audit: bool = True,
+        docker_bin: str | None = None,
+        global_require_isolation: bool | None = None,
+    ) -> None:
+        self.engagement = engagement
+        self.catalog = catalog or CatalogRegistry()
+        self.scope_validator = ScopeValidator(engagement)
+        self.evidence_storage = evidence_storage
+        self.audit = audit
+        self.docker_bin = docker_bin or getattr(settings, "METIS_TOOL_DOCKER_BIN", "docker")
+        self.global_require_isolation = (
+            global_require_isolation
+            if global_require_isolation is not None
+            else getattr(settings, "METIS_TOOL_REQUIRE_ISOLATION", False)
+        )
+        self.local_sandbox = LocalSandbox()
+        self.docker_sandbox = DockerSandbox(self.docker_bin)
+
+    # ------------------------------------------------------------------ policy
+
+    def _build_isolated_env(self, allowlist: list[str]) -> dict[str, str]:
+        safe_env: dict[str, str] = {}
+        if "PATH" in os.environ:
+            safe_env["PATH"] = os.environ["PATH"]
+        for key in allowlist:
+            if key in os.environ:
+                safe_env[key] = os.environ[key]
+        return safe_env
+
+    def _load_tool(self, request: ToolInvocationRequest) -> LoadedArtifact:
+        tools = self.catalog.load_tools()
+        if request.tool_id not in tools:
+            raise ToolPolicyViolation(
+                f"Unknown tool '{request.tool_id}' is not in catalog."
+            )
+        return tools[request.tool_id]
+
+    def _validate_request(self, request: ToolInvocationRequest, tool: LoadedArtifact):
+        spec = tool.data
+        execution_cfg = spec["execution"]
+        limits = resolve_execution_limits(
+            self.engagement,
+            spec,
+            global_require_isolation=self.global_require_isolation,
+        )
+
+        # 1. Engagement-level tool allowlist (Section 8.3)
+        if not self.scope_validator.is_tool_allowed(request.tool_id):
+            raise ToolPolicyViolation(
+                f"Tool '{request.tool_id}' is not enabled for engagement '{self.engagement.slug}'."
+            )
+
+        # 2. Transport-specific input validation
+        kind = spec["kind"]
+        if kind in ("mcp_stdio", "mcp_http"):
+            self._validate_mcp_request(request, spec)
+        else:
+            validate_cli_args(
+                request.args or [],
+                execution_cfg.get("allowed_args"),
+                max_arguments=limits.max_arguments,
+            )
+
+        # 3. Human approval gate (Section 8.2)
+        if spec["requires_approval"] and not request.approved:
+            raise ToolPolicyViolation(
+                f"Tool '{request.tool_id}' requires explicit human approval before execution."
+            )
+
+        # 4. Deterministic scope check (Section 8.1)
+        if len(request.targets) > limits.max_targets:
+            raise ToolPolicyViolation(
+                f"Too many targets ({len(request.targets)} > {limits.max_targets})."
+            )
+        self._validate_scope(request, spec)
+
+        # 5. Isolation policy (Section 8.3)
+        isolation = execution_cfg.get("isolation", "local")
+        if limits.require_isolation and isolation != "docker":
+            raise ToolPolicyViolation(
+                f"Tool '{request.tool_id}' must run isolated, but declares isolation='{isolation}'."
+            )
+        if isolation == "docker" and not execution_cfg.get("container_image"):
+            raise ToolPolicyViolation(
+                f"Tool '{request.tool_id}' declares Docker isolation without a container_image."
+            )
+        if isolation not in ("local", "docker"):
+            raise ToolPolicyViolation(
+                f"Tool '{request.tool_id}' declares unsupported isolation '{isolation}'."
+            )
+
+        return limits
+
+    def _validate_mcp_request(
+        self, request: ToolInvocationRequest, spec: dict
+    ) -> None:
+        execution_cfg = spec["execution"]
+        allowed_subtools = execution_cfg.get("allowed_mcp_tools", [])
+        if not request.mcp_tool_name or request.mcp_tool_name not in allowed_subtools:
+            raise ToolPolicyViolation(
+                f"MCP sub-tool '{request.mcp_tool_name}' is not allowlisted on '{request.tool_id}'."
+            )
+
+        arguments = request.mcp_arguments or {}
+        validate_mcp_arguments(arguments, execution_cfg.get("arguments_schema"))
+
+        if spec["requires_scope_check"] and not execution_cfg.get("scope_argument_paths"):
+            raise ToolPolicyViolation(
+                f"MCP tool '{request.tool_id}' requires scope checks but declares no "
+                "scope_argument_paths."
+            )
+
+    def _validate_scope(self, request: ToolInvocationRequest, spec: dict) -> None:
+        if not spec["requires_scope_check"]:
+            return
+
+        kind = spec["kind"]
+        scoped_values: list[str] = []
+
+        if kind in ("mcp_stdio", "mcp_http"):
+            arguments = request.mcp_arguments or {}
+            for path in spec["execution"].get("scope_argument_paths", []):
+                scoped_values.extend(extract_scope_values(arguments, path))
+            if not scoped_values and not request.targets:
+                raise ToolPolicyViolation(
+                    f"Tool '{request.tool_id}' requires at least one in-scope target or scope argument."
+                )
+
+        elif not request.targets:
+            raise ToolPolicyViolation(
+                f"Tool '{request.tool_id}' requires at least one target for scope validation."
+            )
+
+        for target in [*request.targets, *scoped_values]:
+            decision = self.scope_validator.evaluate_target(target)
+            if not decision.allowed:
+                raise ToolPolicyViolation(
+                    f"Scope check failed for target '{target}': {decision.reason}"
+                )
+
+    def validate_request(self, request: ToolInvocationRequest) -> LoadedArtifact:
+        """Validate a request without executing it (used by planning code/tests)."""
+        tool = self._load_tool(request)
+        self._validate_request(request, tool)
+        return tool
+
+    # ------------------------------------------------------------------- audit
+
+    def _begin_invocation(self, request: ToolInvocationRequest) -> ToolInvocation | None:
+        if not self.audit:
+            return None
+        try:
+            return ToolInvocation.objects.create(
+                engagement=self.engagement,
+                tool_id=request.tool_id,
+                targets=list(request.targets),
+                arguments={
+                    "args": list(request.args or []),
+                    "mcp_arguments": request.mcp_arguments or {},
+                },
+                approved=request.approved,
+            )
+        except Exception:
+            logger.exception("Failed to persist tool invocation audit record.")
+            return None
+
+    def _record_tool_metadata(
+        self,
+        invocation: ToolInvocation | None,
+        tool: LoadedArtifact,
+        request: ToolInvocationRequest,
+    ) -> None:
+        if invocation is None:
+            return
+        invocation.tool_version = tool.version
+        invocation.catalog_commit_hash = tool.git_commit_hash
+        invocation.transport = tool.data["kind"]
+        invocation.mcp_tool_name = request.mcp_tool_name or ""
+        self._save_invocation(
+            invocation,
+            ["tool_version", "catalog_commit_hash", "transport", "mcp_tool_name"],
+        )
+
+    def _capture_evidence(
+        self, invocation: ToolInvocation | None, stdout: str, stderr: str
+    ) -> None:
+        if invocation is None:
+            return
+        storage = self.evidence_storage or LocalEvidenceStorage()
+        try:
+            for stream, content in (("stdout", stdout), ("stderr", stderr)):
+                if not content:
+                    continue
+                artifact = create_tool_output_artifact(
+                    engagement=self.engagement,
+                    invocation=invocation,
+                    stream=stream,
+                    content=content,
+                    storage=storage,
+                )
+                setattr(invocation, f"{stream}_ref", artifact.storage_ref)
+                setattr(invocation, f"{stream}_sha256", artifact.sha256)
+                setattr(invocation, f"{stream}_size", artifact.size_bytes)
+        except Exception as exc:
+            invocation.evidence_error = f"{type(exc).__name__}: {exc}"
+            logger.exception("Failed to capture tool invocation evidence.")
+
+    def _finish_invocation(
+        self,
+        invocation: ToolInvocation | None,
+        *,
+        status: str,
+        error_message: str = "",
+        exit_code: int | None = None,
+        truncated: bool = False,
+    ) -> None:
+        if invocation is None:
+            return
+        invocation.status = status
+        invocation.error_message = error_message[:4000]
+        invocation.exit_code = exit_code
+        invocation.output_truncated = truncated
+        invocation.finished_at = timezone.now()
+        self._save_invocation(
+            invocation,
+            [
+                "status",
+                "error_message",
+                "exit_code",
+                "output_truncated",
+                "finished_at",
+                "stdout_ref",
+                "stdout_sha256",
+                "stdout_size",
+                "stderr_ref",
+                "stderr_sha256",
+                "stderr_size",
+                "evidence_error",
+            ],
+        )
+        logger.info(
+            "tool_invocation tool=%s status=%s invocation=%s engagement=%s",
+            invocation.tool_id,
+            status,
+            invocation.id,
+            self.engagement.slug,
+        )
+
+    @staticmethod
+    def _save_invocation(invocation: ToolInvocation, fields: list[str]) -> None:
+        try:
+            invocation.save(update_fields=fields)
+        except Exception:
+            logger.exception("Failed to update tool invocation audit record.")
+
+    # --------------------------------------------------------------- execution
+
+    def execute(self, request: ToolInvocationRequest) -> ToolExecutionResult:
+        invocation = self._begin_invocation(request)
+        try:
+            tool = self._load_tool(request)
+            self._record_tool_metadata(invocation, tool, request)
+            limits = self._validate_request(request, tool)
+            result = self._run(request, tool, limits, invocation)
+        except ToolPolicyViolation as exc:
+            self._finish_invocation(invocation, status=ToolInvocation.Status.BLOCKED, error_message=str(exc))
+            raise
+        except ToolTimeoutError as exc:
+            self._finish_invocation(invocation, status=ToolInvocation.Status.TIMED_OUT, error_message=str(exc))
+            raise
+        except ToolExecutionError as exc:
+            self._finish_invocation(invocation, status=ToolInvocation.Status.FAILED, error_message=str(exc))
+            raise
+        except Exception as exc:
+            self._finish_invocation(
+                invocation,
+                status=ToolInvocation.Status.FAILED,
+                error_message=f"{type(exc).__name__}: {exc}",
+            )
+            raise
+
+        status = (
+            ToolInvocation.Status.SUCCEEDED
+            if result.exit_code == 0
+            else ToolInvocation.Status.FAILED
+        )
+        self._finish_invocation(
+            invocation,
+            status=status,
+            error_message="" if result.exit_code == 0 else f"Exited with code {result.exit_code}.",
+            exit_code=result.exit_code,
+            truncated=result.truncated,
+        )
+        return result
+
+    def _run(
+        self,
+        request: ToolInvocationRequest,
+        tool: LoadedArtifact,
+        limits,
+        invocation: ToolInvocation | None,
+    ) -> ToolExecutionResult:
+        spec = tool.data
+        execution_cfg = spec["execution"]
+        kind = spec["kind"]
+        env = self._build_isolated_env(execution_cfg.get("env_allowlist", []))
+
+        if kind == "cli":
+            stdout, stderr, exit_code, truncated = self._run_cli(
+                request, execution_cfg, limits
+            )
+        elif kind in ("mcp_stdio", "mcp_http"):
+            mcp_result = call_mcp_tool(
+                kind=kind,
+                execution_cfg=execution_cfg,
+                tool_name=request.mcp_tool_name or "",
+                arguments=request.mcp_arguments or {},
+                env=env,
+                timeout_seconds=limits.timeout_seconds,
+                max_output_bytes=limits.max_output_bytes,
+                protocol_version=execution_cfg.get("protocol_version"),
+            )
+            if mcp_result.is_error:
+                stdout, stderr, exit_code = "", mcp_result.text, 1
+            else:
+                stdout, stderr, exit_code = mcp_result.text, "", 0
+            truncated = mcp_result.truncated
+        else:
+            raise ToolExecutionError(f"Unsupported transport '{kind}'.")
+
+        self._capture_evidence(invocation, stdout, stderr)
+        return ToolExecutionResult(
+            tool_id=tool.artifact_id,
+            tool_version=tool.version,
+            catalog_commit_hash=tool.git_commit_hash,
+            exit_code=exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            truncated=truncated,
+            invocation_id=str(invocation.id) if invocation else None,
+            stdout_ref=invocation.stdout_ref if invocation else None,
+            stderr_ref=invocation.stderr_ref if invocation else None,
+        )
+
+    def _run_cli(
+        self, request: ToolInvocationRequest, execution_cfg: dict, limits
+    ) -> tuple[str, str, int, bool]:
+        command = [
+            *execution_cfg["command"],
+            *(request.args or []),
+            *request.targets,
+        ]
+        isolation = execution_cfg.get("isolation", "local")
+        sandbox_spec = SandboxSpec(
+            command=command,
+            env=self._build_isolated_env(execution_cfg.get("env_allowlist", [])),
+            timeout_seconds=limits.timeout_seconds,
+            max_output_bytes=limits.max_output_bytes,
+            memory_mb=min(
+                int(execution_cfg.get("container_memory_mb", limits.max_memory_mb)),
+                limits.max_memory_mb,
+            ),
+            cpus=min(
+                float(execution_cfg.get("container_cpus", limits.max_cpus)),
+                limits.max_cpus,
+            ),
+            container_image=execution_cfg.get("container_image"),
+            container_network=execution_cfg.get("container_network", "none"),
+        )
+        sandbox = self.docker_sandbox if isolation == "docker" else self.local_sandbox
+        result = sandbox.run(sandbox_spec)
+        return (
+            result.stdout.decode("utf-8", errors="replace"),
+            result.stderr.decode("utf-8", errors="replace"),
+            result.exit_code,
+            result.truncated,
+        )

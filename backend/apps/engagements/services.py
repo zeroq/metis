@@ -1,0 +1,454 @@
+"""Engagement and scope mutation services.
+
+Business rules live here (AGENTS.md §3.1): authorization-dependent mutations
+persist an audit event, and every state change writes the versioned engagement
+document through the dedicated Git service (AGENTS.md §6).
+"""
+
+import uuid
+
+import yaml
+from apps.gitstore.service import GitStoreService
+from django.db import IntegrityError, transaction
+from rest_framework.exceptions import ValidationError
+
+from .models import (
+    Engagement,
+    EngagementAuditEvent,
+    EngagementMembership,
+    ScopeRule,
+)
+from .validators import (
+    validate_execution_policy,
+    validate_scope_pattern,
+)
+
+
+def _username(user) -> str:
+    if user is None:
+        return "metis"
+    return user.get_username()
+
+
+def _author(actor) -> tuple[str, str]:
+    name = (actor.get_full_name() or "").strip() or _username(actor)
+    email = getattr(actor, "email", "") or f"{_username(actor)}@metis.local"
+    return name, email
+
+
+def _plain(value):
+    return value.value if hasattr(value, "value") else value
+
+
+def _rule_snapshot(rule: ScopeRule) -> dict:
+    return {
+        "id": str(rule.id),
+        "rule_type": _plain(rule.rule_type),
+        "target_kind": _plain(rule.target_kind),
+        "pattern": rule.pattern,
+        "notes": rule.notes,
+        "added_by": _username(rule.added_by) if rule.added_by_id else None,
+    }
+
+
+def build_engagement_document(
+    engagement: Engagement,
+    *,
+    scope_rules: list[ScopeRule],
+    memberships: list[EngagementMembership],
+) -> dict:
+    return {
+        "schema_version": 1,
+        "id": str(engagement.id),
+        "slug": engagement.slug,
+        "name": engagement.name,
+        "description": engagement.description,
+        "status": _plain(engagement.status),
+        "allowed_tools": [_plain(tool) for tool in (engagement.allowed_tools or [])],
+        "execution_policy": engagement.execution_policy or {},
+        "created_by": _username(engagement.created_by),
+        "memberships": [
+            {
+                "user_id": str(membership.user_id),
+                "username": _username(membership.user),
+                "role": _plain(membership.role),
+            }
+            for membership in sorted(memberships, key=lambda item: _username(item.user))
+        ],
+        "scope_rules": [
+            _rule_snapshot(rule) for rule in sorted(scope_rules, key=lambda item: str(item.id))
+        ],
+    }
+
+
+def _commit_document(
+    engagement: Engagement,
+    *,
+    scope_rules: list[ScopeRule],
+    memberships: list[EngagementMembership],
+    actor,
+    message: str,
+) -> str:
+    document = build_engagement_document(
+        engagement, scope_rules=scope_rules, memberships=memberships
+    )
+    content = yaml.safe_dump(document, sort_keys=True, allow_unicode=True)
+    author_name, author_email = _author(actor)
+    result = GitStoreService().write_and_commit(
+        relative_path=f"engagements/{engagement.slug}/engagement.yaml",
+        content=content,
+        commit_message=message,
+        author_name=author_name,
+        author_email=author_email,
+    )
+    return result.commit_hash
+
+
+def _audit(
+    engagement: Engagement,
+    actor,
+    action: str,
+    *,
+    target_type: str,
+    target_id: str,
+    summary: str,
+    details: dict | None = None,
+) -> EngagementAuditEvent:
+    return EngagementAuditEvent.objects.create(
+        engagement=engagement,
+        actor=actor if getattr(actor, "is_authenticated", False) else None,
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        summary=summary,
+        details=details or {},
+    )
+
+
+def _memberships(engagement: Engagement) -> list[EngagementMembership]:
+    return list(engagement.memberships.select_related("user"))
+
+
+def _scope_rules(engagement: Engagement) -> list[ScopeRule]:
+    return list(engagement.scope_rules.select_related("added_by"))
+
+
+def create_engagement(*, actor, data: dict) -> Engagement:
+    if "execution_policy" in data:
+        validate_execution_policy(data["execution_policy"])
+
+    engagement = Engagement(
+        id=uuid.uuid4(),
+        slug=data["slug"],
+        name=data["name"],
+        description=data.get("description", ""),
+        status=data.get("status", Engagement.Status.DRAFT),
+        allowed_tools=data.get("allowed_tools", []),
+        execution_policy=data.get("execution_policy") or _default_policy(),
+        created_by=actor,
+    )
+    membership = EngagementMembership(engagement=engagement, user=actor, role="LEAD")
+
+    commit_hash = _commit_document(
+        engagement,
+        scope_rules=[],
+        memberships=[membership],
+        actor=actor,
+        message=f"Create engagement {engagement.slug}",
+    )
+    engagement.git_commit_hash = commit_hash
+
+    try:
+        with transaction.atomic():
+            engagement.save()
+            membership.save()
+            _audit(
+                engagement,
+                actor,
+                EngagementAuditEvent.Action.ENGAGEMENT_CREATED,
+                target_type="engagement",
+                target_id=str(engagement.id),
+                summary=f"Created engagement '{engagement.slug}' with initial scope.",
+                details={
+                    "slug": engagement.slug,
+                    "name": engagement.name,
+                    "status": engagement.status,
+                    "git_commit_hash": commit_hash,
+                },
+            )
+    except IntegrityError as exc:
+        raise ValidationError({"slug": "An engagement with this slug already exists."}) from exc
+    return engagement
+
+
+def _default_policy() -> dict:
+    from .models import default_execution_policy
+
+    return default_execution_policy()
+
+
+def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engagement:
+    updates = {key: value for key, value in changes.items() if key in {
+        "name",
+        "description",
+        "status",
+        "allowed_tools",
+        "execution_policy",
+    }}
+    if "execution_policy" in updates:
+        validate_execution_policy(updates["execution_policy"])
+
+    before = {key: getattr(engagement, key) for key in updates}
+    changed = {key: value for key, value in updates.items() if before[key] != value}
+    if not changed:
+        return engagement
+
+    for key, value in changed.items():
+        setattr(engagement, key, value)
+
+    scope_rules = _scope_rules(engagement)
+    memberships = _memberships(engagement)
+    commit_hash = _commit_document(
+        engagement,
+        scope_rules=scope_rules,
+        memberships=memberships,
+        actor=actor,
+        message=f"Update engagement {engagement.slug}",
+    )
+    engagement.git_commit_hash = commit_hash
+
+    try:
+        with transaction.atomic():
+            engagement.save()
+            detail_changes = {
+                key: {
+                    "before": _json_value(before[key]),
+                    "after": _json_value(value),
+                }
+                for key, value in changed.items()
+            }
+            if "status" in changed:
+                _audit(
+                    engagement,
+                    actor,
+                    EngagementAuditEvent.Action.ENGAGEMENT_STATUS_CHANGED,
+                    target_type="engagement",
+                    target_id=str(engagement.id),
+                    summary=(
+                        f"Changed engagement '{engagement.slug}' status "
+                        f"from {before['status']} to {changed['status']}."
+                    ),
+                    details={
+                        "before": before["status"],
+                        "after": changed["status"],
+                        "git_commit_hash": commit_hash,
+                    },
+                )
+            if set(changed) - {"status"}:
+                _audit(
+                    engagement,
+                    actor,
+                    EngagementAuditEvent.Action.ENGAGEMENT_UPDATED,
+                    target_type="engagement",
+                    target_id=str(engagement.id),
+                    summary=f"Updated engagement '{engagement.slug}'.",
+                    details={**detail_changes, "git_commit_hash": commit_hash},
+                )
+    except IntegrityError as exc:
+        raise ValidationError({"detail": "Engagement update violated a uniqueness constraint."}) from exc
+    return engagement
+
+
+def _json_value(value):
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    return value
+
+
+def archive_engagement(*, engagement: Engagement, actor) -> Engagement:
+    if engagement.status == Engagement.Status.ARCHIVED:
+        return engagement
+    before = _plain(engagement.status)
+    engagement.status = Engagement.Status.ARCHIVED.value
+    commit_hash = _commit_document(
+        engagement,
+        scope_rules=_scope_rules(engagement),
+        memberships=_memberships(engagement),
+        actor=actor,
+        message=f"Archive engagement {engagement.slug}",
+    )
+    engagement.git_commit_hash = commit_hash
+    with transaction.atomic():
+        engagement.save()
+        _audit(
+            engagement,
+            actor,
+            EngagementAuditEvent.Action.ENGAGEMENT_ARCHIVED,
+            target_type="engagement",
+            target_id=str(engagement.id),
+            summary=f"Archived engagement '{engagement.slug}' (soft delete; was {before}).",
+            details={"before": before, "after": engagement.status, "git_commit_hash": commit_hash},
+        )
+    return engagement
+
+
+def _assert_unique_rule(
+    *, engagement: Engagement, rule_type: str, target_kind: str, pattern: str, exclude_id=None
+) -> None:
+    query = ScopeRule.objects.filter(
+        engagement=engagement,
+        rule_type=rule_type,
+        target_kind=target_kind,
+        pattern=pattern,
+    )
+    if exclude_id is not None:
+        query = query.exclude(id=exclude_id)
+    if query.exists():
+        raise ValidationError(
+            {"pattern": "A scope rule with this type, kind, and pattern already exists."}
+        )
+
+
+def add_scope_rule(*, engagement: Engagement, actor, data: dict) -> ScopeRule:
+    pattern = validate_scope_pattern(data["target_kind"], data["pattern"])
+    _assert_unique_rule(
+        engagement=engagement,
+        rule_type=data.get("rule_type", ScopeRule.RuleType.ALLOW),
+        target_kind=data["target_kind"],
+        pattern=pattern,
+    )
+
+    rule = ScopeRule(
+        id=uuid.uuid4(),
+        engagement=engagement,
+        rule_type=data.get("rule_type", ScopeRule.RuleType.ALLOW),
+        target_kind=data["target_kind"],
+        pattern=pattern,
+        notes=data.get("notes", ""),
+        added_by=actor,
+    )
+    scope_rules = [*_scope_rules(engagement), rule]
+    commit_hash = _commit_document(
+        engagement,
+        scope_rules=scope_rules,
+        memberships=_memberships(engagement),
+        actor=actor,
+        message=f"Add scope rule to {engagement.slug}: {rule.rule_type} {rule.pattern}",
+    )
+    engagement.git_commit_hash = commit_hash
+    try:
+        with transaction.atomic():
+            rule.save()
+            engagement.save(update_fields=["git_commit_hash"])
+            _audit(
+                engagement,
+                actor,
+                EngagementAuditEvent.Action.SCOPE_RULE_ADDED,
+                target_type="scope_rule",
+                target_id=str(rule.id),
+                summary=(
+                    f"Added {rule.rule_type} scope rule ({rule.target_kind}: {rule.pattern})."
+                ),
+                details={**_rule_snapshot(rule), "git_commit_hash": commit_hash},
+            )
+    except IntegrityError as exc:
+        raise ValidationError({"pattern": "Scope rule already exists."}) from exc
+    return rule
+
+
+def update_scope_rule(*, rule: ScopeRule, actor, changes: dict) -> ScopeRule:
+    engagement = rule.engagement
+    before = _rule_snapshot(rule)
+    updates = {key: value for key, value in changes.items() if key in {
+        "rule_type",
+        "target_kind",
+        "pattern",
+        "notes",
+    }}
+    if not updates:
+        return rule
+
+    prospective = ScopeRule(
+        id=rule.id,
+        engagement=engagement,
+        rule_type=updates.get("rule_type", rule.rule_type),
+        target_kind=updates.get("target_kind", rule.target_kind),
+        pattern=updates.get("pattern", rule.pattern),
+        notes=updates.get("notes", rule.notes),
+        added_by=rule.added_by,
+    )
+    prospective.pattern = validate_scope_pattern(prospective.target_kind, prospective.pattern)
+    _assert_unique_rule(
+        engagement=engagement,
+        rule_type=prospective.rule_type,
+        target_kind=prospective.target_kind,
+        pattern=prospective.pattern,
+        exclude_id=rule.id,
+    )
+
+    for key in ("rule_type", "target_kind", "pattern", "notes"):
+        setattr(rule, key, getattr(prospective, key))
+
+    scope_rules = [
+        rule if existing.id == rule.id else existing
+        for existing in _scope_rules(engagement)
+    ]
+    commit_hash = _commit_document(
+        engagement,
+        scope_rules=scope_rules,
+        memberships=_memberships(engagement),
+        actor=actor,
+        message=f"Update scope rule in {engagement.slug}: {rule.rule_type} {rule.pattern}",
+    )
+    engagement.git_commit_hash = commit_hash
+    try:
+        with transaction.atomic():
+            rule.save()
+            engagement.save(update_fields=["git_commit_hash"])
+            _audit(
+                engagement,
+                actor,
+                EngagementAuditEvent.Action.SCOPE_RULE_UPDATED,
+                target_type="scope_rule",
+                target_id=str(rule.id),
+                summary=(
+                    f"Updated scope rule ({rule.target_kind}: {rule.pattern})."
+                ),
+                details={
+                    "before": before,
+                    "after": _rule_snapshot(rule),
+                    "git_commit_hash": commit_hash,
+                },
+            )
+    except IntegrityError as exc:
+        raise ValidationError({"pattern": "Scope rule already exists."}) from exc
+    return rule
+
+
+def delete_scope_rule(*, rule: ScopeRule, actor) -> None:
+    engagement = rule.engagement
+    snapshot = _rule_snapshot(rule)
+    scope_rules = [
+        existing for existing in _scope_rules(engagement) if existing.id != rule.id
+    ]
+    commit_hash = _commit_document(
+        engagement,
+        scope_rules=scope_rules,
+        memberships=_memberships(engagement),
+        actor=actor,
+        message=f"Remove scope rule from {engagement.slug}: {rule.rule_type} {rule.pattern}",
+    )
+    rule_id = rule.id
+    engagement.git_commit_hash = commit_hash
+    with transaction.atomic():
+        rule.delete()
+        engagement.save(update_fields=["git_commit_hash"])
+        _audit(
+            engagement,
+            actor,
+            EngagementAuditEvent.Action.SCOPE_RULE_DELETED,
+            target_type="scope_rule",
+            target_id=str(rule_id),
+            summary=f"Deleted scope rule ({snapshot['target_kind']}: {snapshot['pattern']}).",
+            details={**snapshot, "git_commit_hash": commit_hash},
+        )
