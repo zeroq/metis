@@ -1,0 +1,20 @@
+import { Route, Routes } from "react-router-dom";
+
+import { Layout } from "../components/Layout";
+import { DashboardPage } from "../pages/DashboardPage";
+import { EngagementDetailPage } from "../pages/EngagementDetailPage";
+import { EngagementsPage } from "../pages/EngagementsPage";
+import { NotFoundPage } from "../pages/NotFoundPage";
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<DashboardPage />} />
+        <Route path="engagements" element={<EngagementsPage />} />
+        <Route path="engagements/:slug" element={<EngagementDetailPage />} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Routes>
+  );
+}
