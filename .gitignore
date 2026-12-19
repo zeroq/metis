@@ -1,8 +1,9 @@
 # ==============================================================================
-# Panoptes - .gitignore
+# METIS - .gitignore
 # ==============================================================================
 
 # --- Python ---
+var/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -18,7 +19,6 @@ lib/
 lib64/
 parts/
 sdist/
-var/
 wheels/
 share/python-wheels/
 *.egg-info/
@@ -41,6 +41,9 @@ node_modules/
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 media/
 staticfiles/
 
@@ -52,7 +55,7 @@ CLAUDE.md
 opencode.json
 
 # --- Secrets & Security Credentials ---
-# Never commit vendor API keys, OAuth tokens, or Google SecOps service account JSONs
+# Never commit vendor API keys, OAuth tokens, or service account credentials
 .env.*
 !.env.example
 *.pem
@@ -61,15 +64,11 @@ opencode.json
 *service-account*.json
 *secret*.json
 
-# --- Panoptes Local Runtime & Cloned Rule Repos ---
-# Local mirror of the external detection rules Git repo
-rules_repo/
-celerybeat-schedule
-celerybeat.pid
-dump.rdb
-
 # --- Local Tool Cache (Tailwind standalone CLI) ---
 .cache/
+
+# --- Frontend build metadata ---
+*.tsbuildinfo
 
 # --- Testing, Coverage & Linters ---
 .pytest_cache/
@@ -103,4 +102,3 @@ dmypy.json
 .Trashes
 Thumbs.db
 ehthumbs.db
-
