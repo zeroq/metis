@@ -66,8 +66,8 @@ cp .env.example .env   # optional; leave VITE_API_BASE_URL empty for same-origin
 npm run dev
 ```
 
-Vite serves <http://localhost:5173> and proxies `/api` and `/admin` to
-`http://127.0.0.1:8000`. Frontend checks:
+Vite serves <http://localhost:5173> and proxies `/api`, `/admin`, and `/ws` to
+`http://127.0.0.1:8000` (or `ws://127.0.0.1:8000` for WebSockets). Frontend checks:
 
 ```bash
 npm run lint

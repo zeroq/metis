@@ -41,6 +41,9 @@ var/                  Local runtime state (ignored): SQLite DB, evidence, heartb
 
 ## Quick start (development)
 
+See [RUNME.md](RUNME.md) for step-by-step local setup, running each process,
+using the application, and troubleshooting.
+
 Prerequisites: Python 3.12+, Node.js 20+ (22 tested), npm, Git, and optionally
 the `sqlite3` CLI and Docker.
 
@@ -84,8 +87,8 @@ cp .env.example .env   # optional; defaults work for local dev
 npm run dev
 ```
 
-Open <http://localhost:5173>. The Vite dev server proxies `/api` and `/admin` to
-Django at <http://127.0.0.1:8000>. Sign in through the frontend login page with
+Open <http://localhost:5173>. The Vite dev server proxies `/api`, `/admin`, and
+`/ws` to Django at <http://127.0.0.1:8000>. Sign in through the frontend login page with
 the operator account created above. API authentication uses Django session
 cookies with CSRF protection; the SPA obtains its CSRF token from
 `GET /api/auth/session/` when it starts.
