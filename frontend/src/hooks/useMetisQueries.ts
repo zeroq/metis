@@ -86,6 +86,7 @@ export function useUpdateEngagement(slug: string) {
     onSuccess: (engagement) => {
       client.setQueryData(queryKeys.engagement(slug), engagement);
       void client.invalidateQueries({ queryKey: queryKeys.engagements });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
     },
   });
 }
@@ -97,6 +98,7 @@ export function useArchiveEngagement() {
     onSuccess: (_result, slug) => {
       void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.engagements });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
     },
   });
 }

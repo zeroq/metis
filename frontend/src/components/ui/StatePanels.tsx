@@ -64,3 +64,14 @@ export function EmptyState({ title, description, action }: EmptyStateProps) {
     </div>
   );
 }
+
+export function InlineAlert({ message }: { message: string }) {
+  return (
+    <div
+      role="alert"
+      className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900"
+    >
+      {message}
+    </div>
+  );
+}

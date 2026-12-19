@@ -1,19 +1,21 @@
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ScopeRulesPanel } from "../components/ScopeRulesPanel";
+import { Button } from "../components/ui/Button";
+import { buttonClassName } from "../components/ui/buttonStyles";
 import { Card } from "../components/ui/Card";
 import {
-  EmptyState,
   ErrorState,
+  InlineAlert,
   LoadingState,
 } from "../components/ui/StatePanels";
+import { PageHeader, StatusBadge } from "../components/ui/StatusBadge";
 import {
-  PageHeader,
-  StatusBadge,
-} from "../components/ui/StatusBadge";
-import {
+  useArchiveEngagement,
   useAuditEvents,
   useEngagement,
-  useScopeRules,
 } from "../hooks/useMetisQueries";
 import { getErrorMessage } from "../lib/errors";
 import { formatDateTime } from "../lib/format";
@@ -21,8 +23,11 @@ import { formatDateTime } from "../lib/format";
 export function EngagementDetailPage() {
   const { slug = "" } = useParams<{ slug: string }>();
   const engagementQuery = useEngagement(slug);
-  const scopeQuery = useScopeRules(slug);
   const auditQuery = useAuditEvents(slug);
+  const archiveEngagement = useArchiveEngagement();
+
+  const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
 
   if (!slug) {
     return (
@@ -31,6 +36,17 @@ export function EngagementDetailPage() {
         message="Return to the engagement list and choose an engagement."
       />
     );
+  }
+
+  async function handleConfirmArchive() {
+    setArchiveError(null);
+    try {
+      await archiveEngagement.mutateAsync(slug);
+      setShowArchiveConfirm(false);
+    } catch (error) {
+      setShowArchiveConfirm(false);
+      setArchiveError(getErrorMessage(error));
+    }
   }
 
   return (
@@ -43,6 +59,12 @@ export function EngagementDetailPage() {
           ← Back to engagements
         </Link>
       </p>
+
+      {archiveError && (
+        <div className="mb-4">
+          <InlineAlert message={archiveError} />
+        </div>
+      )}
 
       {engagementQuery.isLoading && (
         <LoadingState label="Loading engagement…" />
@@ -60,13 +82,38 @@ export function EngagementDetailPage() {
             title={engagementQuery.data.name}
             description={
               <>
-                <span className="font-mono text-xs">{engagementQuery.data.slug}</span>
+                <span className="font-mono text-xs">
+                  {engagementQuery.data.slug}
+                </span>
                 {engagementQuery.data.description
                   ? ` — ${engagementQuery.data.description}`
                   : ""}
               </>
             }
-            actions={<StatusBadge value={engagementQuery.data.status} />}
+            actions={
+              <>
+                <StatusBadge value={engagementQuery.data.status} />
+                <Link
+                  to={`/engagements/${encodeURIComponent(
+                    engagementQuery.data.slug,
+                  )}/edit`}
+                  className={buttonClassName("secondary")}
+                >
+                  Edit engagement
+                </Link>
+                {engagementQuery.data.status !== "ARCHIVED" && (
+                  <Button
+                    variant="danger"
+                    onClick={() => {
+                      setArchiveError(null);
+                      setShowArchiveConfirm(true);
+                    }}
+                  >
+                    Archive
+                  </Button>
+                )}
+              </>
+            }
           />
 
           <div className="grid gap-6 lg:grid-cols-2">
@@ -92,7 +139,7 @@ export function EngagementDetailPage() {
                   <dt className="text-xs uppercase tracking-wide text-slate-500">
                     Allowed tools
                   </dt>
-                  <dd className="mt-1 text-slate-800">
+                  <dd className="mt-1 break-all text-slate-800">
                     {engagementQuery.data.allowed_tools.length > 0
                       ? engagementQuery.data.allowed_tools.join(", ")
                       : "None"}
@@ -108,55 +155,30 @@ export function EngagementDetailPage() {
                       : "No"}
                   </dd>
                 </div>
+                <div>
+                  <dt className="text-xs uppercase tracking-wide text-slate-500">
+                    Created
+                  </dt>
+                  <dd className="mt-1 text-slate-800">
+                    <time dateTime={engagementQuery.data.created_at}>
+                      {formatDateTime(engagementQuery.data.created_at)}
+                    </time>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs uppercase tracking-wide text-slate-500">
+                    Updated
+                  </dt>
+                  <dd className="mt-1 text-slate-800">
+                    <time dateTime={engagementQuery.data.updated_at}>
+                      {formatDateTime(engagementQuery.data.updated_at)}
+                    </time>
+                  </dd>
+                </div>
               </dl>
             </Card>
 
-            <Card
-              title="Scope rules"
-              description="Explicit allowed and excluded assessment targets."
-            >
-              {scopeQuery.isLoading && (
-                <LoadingState label="Loading scope rules…" />
-              )}
-              {scopeQuery.isError && (
-                <ErrorState
-                  title="Could not load scope rules"
-                  message={getErrorMessage(scopeQuery.error)}
-                  onRetry={() => void scopeQuery.refetch()}
-                />
-              )}
-              {scopeQuery.data && scopeQuery.data.results.length === 0 && (
-                <EmptyState
-                  title="No scope rules defined"
-                  description="Scope defaults to deny until rules are added."
-                />
-              )}
-              {scopeQuery.data && scopeQuery.data.results.length > 0 && (
-                <ul className="space-y-3">
-                  {scopeQuery.data.results.map((rule) => (
-                    <li
-                      key={rule.id}
-                      className="rounded-md border border-slate-200 p-3"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StatusBadge value={rule.rule_type} />
-                        <span className="text-xs font-medium uppercase text-slate-500">
-                          {rule.target_kind}
-                        </span>
-                      </div>
-                      <p className="mt-2 break-all font-mono text-sm text-slate-900">
-                        {rule.pattern}
-                      </p>
-                      {rule.notes && (
-                        <p className="mt-1 text-sm text-slate-600">
-                          {rule.notes}
-                        </p>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Card>
+            <ScopeRulesPanel slug={slug} />
           </div>
 
           <div className="mt-6">
@@ -175,10 +197,12 @@ export function EngagementDetailPage() {
                 />
               )}
               {auditQuery.data && auditQuery.data.results.length === 0 && (
-                <EmptyState title="No audit events recorded" />
+                <p className="text-sm text-slate-600">
+                  No audit events recorded yet.
+                </p>
               )}
               {auditQuery.data && auditQuery.data.results.length > 0 && (
-                <ol className="space-y-3">
+                <ol className="space-y-3" aria-label="Audit events">
                   {auditQuery.data.results.map((event) => (
                     <li
                       key={event.id}
@@ -198,6 +222,16 @@ export function EngagementDetailPage() {
               )}
             </Card>
           </div>
+
+          <ConfirmDialog
+            open={showArchiveConfirm}
+            title="Archive engagement"
+            description={`Archive "${engagementQuery.data.name}"? Archiving is a soft delete: the engagement status becomes ARCHIVED and the change is committed to Git and recorded in the audit trail.`}
+            confirmLabel="Archive engagement"
+            isPending={archiveEngagement.isPending}
+            onConfirm={() => void handleConfirmArchive()}
+            onCancel={() => setShowArchiveConfirm(false)}
+          />
         </>
       )}
     </>

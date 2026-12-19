@@ -1,0 +1,52 @@
+import { Link, useNavigate } from "react-router-dom";
+
+import {
+  EngagementForm,
+  type EngagementFormValues,
+} from "../components/EngagementForm";
+import { PageHeader } from "../components/ui/StatusBadge";
+import { useCreateEngagement } from "../hooks/useMetisQueries";
+import { DEFAULT_EXECUTION_POLICY } from "../lib/executionPolicy";
+
+export function EngagementNewPage() {
+  const navigate = useNavigate();
+  const createEngagement = useCreateEngagement();
+
+  async function handleSubmit(values: EngagementFormValues) {
+    const created = await createEngagement.mutateAsync({
+      slug: values.slug,
+      name: values.name,
+      description: values.description,
+      status: values.status,
+      allowed_tools: values.allowedTools,
+      execution_policy: {
+        ...DEFAULT_EXECUTION_POLICY,
+        require_isolation: values.requireIsolation,
+      },
+    });
+    navigate(`/engagements/${encodeURIComponent(created.slug)}`);
+  }
+
+  return (
+    <>
+      <p className="mb-3 text-sm">
+        <Link
+          to="/engagements"
+          className="text-sky-700 hover:text-sky-900 hover:underline"
+        >
+          ← Back to engagements
+        </Link>
+      </p>
+      <PageHeader
+        title="New engagement"
+        description="Define the reviewable engagement record. Scope defaults to deny until explicit scope rules are added; execution policy limits and isolation requirements can be adjusted after creation."
+      />
+      <EngagementForm
+        mode="create"
+        isSubmitting={createEngagement.isPending}
+        onSubmit={handleSubmit}
+        cancelTo="/engagements"
+      />
+    </>
+  );
+}
