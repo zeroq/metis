@@ -1,0 +1,53 @@
+{
+  "engagement_id": "3c2448c7-e705-4b14-b051-8372110a4fef",
+  "engagement_slug": "report-eng",
+  "evidence": [
+    {
+      "agent_run_id": null,
+      "artifact_type": "HTTP_RESPONSE",
+      "captured_by": null,
+      "classification": "PUBLIC",
+      "endpoint_id": null,
+      "finding_id": "b8582251-6680-4c4c-9369-667eddffc2f5",
+      "id": "d829e708-52a4-41c5-95c2-25d0175425a8",
+      "media_type": "text/plain; charset=utf-8",
+      "provenance": {
+        "source": "manual"
+      },
+      "redaction_status": "REDACTED",
+      "sha256": "a1938f0cd0b182f5c31cad37825941b2de0047910a26151e96808b6a2890282f",
+      "size_bytes": 13,
+      "storage_ref": "evidence-report-eng/test1",
+      "target_id": null,
+      "task_id": null,
+      "tool_invocation": null
+    }
+  ],
+  "evidence_count": 1,
+  "finding_count": 1,
+  "findings": [
+    {
+      "confidence": "MEDIUM",
+      "description": "A finding used for report generation testing.",
+      "endpoint_id": null,
+      "id": "b8582251-6680-4c4c-9369-667eddffc2f5",
+      "reviewed_at": null,
+      "reviewed_by": "",
+      "severity": "HIGH",
+      "status": "CONFIRMED",
+      "target_id": null,
+      "task_ids": [],
+      "title": "Test finding for report",
+      "validation_rationale": ""
+    }
+  ],
+  "generated_at": "2026-12-20T08:36:14.525995+00:00",
+  "generated_by": "lead",
+  "manifest_path": "engagements/report-eng/reports/58bee96a-8ef7-42cc-9c14-69e58fa51383/manifest.json",
+  "report_id": "58bee96a-8ef7-42cc-9c14-69e58fa51383",
+  "report_path": "engagements/report-eng/reports/58bee96a-8ef7-42cc-9c14-69e58fa51383/report.md",
+  "schema_version": 1,
+  "source_hash": "9aafd9dae2c88436847e6a6c7bde4f47343095ab8cbf8e09704b803a2c3e56f3",
+  "template": "TECHNICAL",
+  "title": "My Custom Report Title"
+}
