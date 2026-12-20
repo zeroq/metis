@@ -26,6 +26,12 @@ class TaskSerializer(serializers.ModelSerializer):
             "assigned_agent",
             "scope",
             "depends_on",
+            "timeout_seconds",
+            "max_retries",
+            "attempt_count",
+            "claimed_by",
+            "claimed_at",
+            "lease_expires_at",
             "created_by",
             "created_at",
             "updated_at",
@@ -52,6 +58,12 @@ class TaskCreateSerializer(serializers.Serializer):
     )
     scope = serializers.CharField(
         required=False, allow_blank=True, default="", trim_whitespace=False
+    )
+    timeout_seconds = serializers.IntegerField(
+        required=False, min_value=1, max_value=3600, default=300
+    )
+    max_retries = serializers.IntegerField(
+        required=False, min_value=0, max_value=10, default=2
     )
     depends_on = serializers.PrimaryKeyRelatedField(
         queryset=Task.objects.all(), many=True, required=False
@@ -81,6 +93,12 @@ class TaskUpdateSerializer(serializers.Serializer):
     )
     scope = serializers.CharField(
         required=False, allow_blank=True, trim_whitespace=False
+    )
+    timeout_seconds = serializers.IntegerField(
+        required=False, min_value=1, max_value=3600
+    )
+    max_retries = serializers.IntegerField(
+        required=False, min_value=0, max_value=10
     )
     depends_on = serializers.PrimaryKeyRelatedField(
         queryset=Task.objects.all(), many=True, required=False

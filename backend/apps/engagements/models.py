@@ -154,6 +154,9 @@ class EngagementAuditEvent(models.Model):
         TASK_CREATED = "TASK_CREATED", "Task created"
         TASK_UPDATED = "TASK_UPDATED", "Task updated"
         TASK_STATUS_CHANGED = "TASK_STATUS_CHANGED", "Task status changed"
+        TASK_CLAIMED = "TASK_CLAIMED", "Task claimed"
+        TASK_RETRY_SCHEDULED = "TASK_RETRY_SCHEDULED", "Task retry scheduled"
+        TASK_INTERRUPTED = "TASK_INTERRUPTED", "Task interrupted"
         EVIDENCE_CAPTURED = "EVIDENCE_CAPTURED", "Evidence captured"
         EVIDENCE_DERIVED = "EVIDENCE_DERIVED", "Evidence derived"
 

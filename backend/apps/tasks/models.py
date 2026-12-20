@@ -52,6 +52,13 @@ class Task(models.Model):
     )
     assigned_agent = models.CharField(max_length=120, blank=True, default="")
     scope = models.TextField(blank=True, default="")
+    timeout_seconds = models.PositiveIntegerField(default=300)
+    max_retries = models.PositiveSmallIntegerField(default=2)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    claimed_by = models.CharField(max_length=160, blank=True, default="", db_index=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    last_heartbeat_at = models.DateTimeField(null=True, blank=True)
     depends_on = models.ManyToManyField(
         "self",
         symmetrical=False,

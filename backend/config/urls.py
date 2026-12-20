@@ -1,3 +1,4 @@
+from apps.agents.views import AgentMessageViewSet
 from apps.engagements.views import (
     AuditEventViewSet,
     EngagementViewSet,
@@ -36,6 +37,8 @@ task_list = TaskViewSet.as_view({"get": "list", "post": "create"})
 task_detail = TaskViewSet.as_view(
     {"get": "retrieve", "put": "update", "patch": "partial_update"}
 )
+message_list = AgentMessageViewSet.as_view({"get": "list"})
+message_detail = AgentMessageViewSet.as_view({"get": "retrieve"})
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -106,5 +109,15 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/tasks/<uuid:pk>/",
         task_detail,
         name="engagement-task-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/messages/",
+        message_list,
+        name="engagement-agent-message-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/messages/<uuid:pk>/",
+        message_detail,
+        name="engagement-agent-message-detail",
     ),
 ]

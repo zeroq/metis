@@ -80,7 +80,7 @@ Useful variants:
 .venv/bin/python backend/manage.py dispatch_events --once
 ```
 
-Terminal 3 (optional) — agent runtime worker heartbeat loop:
+Terminal 3 (optional) — agent runtime worker:
 
 ```bash
 cd backend
@@ -94,8 +94,16 @@ cd backend
 ../.venv/bin/python -m runtime --healthcheck
 ```
 
-> The runtime worker currently only polls and records a heartbeat. Durable
-> task claiming/execution is a later phase (issue #13).
+> The runtime worker claims queued tasks in `ACTIVE` engagements, executes
+> them through a configured model provider adapter, and records durable
+> `AgentRun` provenance, retries, timeouts, cancellation, and structured
+> progress messages. To enable real model calls, set `OPENAI_API_KEY` (or the
+> environment variable named by `METIS_OPENAI_API_KEY_ENV`) in your shell or
+> `.env`; override `METIS_DEFAULT_PROVIDER`, `METIS_DEFAULT_MODEL`, and
+> `METIS_OPENAI_BASE_URL` for an OpenAI-compatible endpoint. Never commit real
+> keys. Without a configured provider, claimed tasks fail and exhaust their
+> configured retries. Agent-proposed tool calls are recorded but not executed
+> automatically until Phase 4.
 
 ## 3. Start the frontend
 
@@ -126,13 +134,20 @@ For local development, Vite proxies `/api`, `/admin`, and `/ws` to Django at
    prefixes and `EXCLUDE` rules for anything out of bounds. Scope changes are
    recorded in the audit trail and versioned in Git.
 4. **Coordinate work with tasks** on the engagement detail page:
-   - Create tasks with title, description, priority, owner, assigned agent,
-     and scope.
+   - Create tasks with title, description, priority, owner, assigned agent
+     (for example `recon-agent`), and scope. When the worker is running, queued
+     tasks in active engagements are claimed and executed automatically using
+     the configured provider.
    - Open a task to update its fields and progress it through the workflow:
      `QUEUED → CLAIMED → RUNNING → WAITING_FOR_INPUT / WAITING_FOR_APPROVAL → COMPLETED / FAILED / CANCELLED`.
+     Attempt count, worker claim, and lease fields show runtime progress.
    - Invalid status transitions and invalid dependencies are rejected by the
-     backend.
+     backend. Set a timeout and max retries per task; failures are requeued
+     until the retry budget is exhausted.
    - Add a rationale when changing a task so the audit record explains why.
+   - Structured agent messages are available read-only at
+     `/api/engagements/<slug>/messages/` and surface as activity events; a full
+     human inbox UI is a later feature.
 5. **Follow collaboration state**:
    - *Live activity stream* shows persisted, redacted engagement events with
      actor, timestamp, event type, and correlation ID.

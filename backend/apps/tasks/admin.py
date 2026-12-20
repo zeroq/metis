@@ -12,6 +12,9 @@ class TaskAdmin(admin.ModelAdmin):
         "priority",
         "owner",
         "assigned_agent",
+        "attempt_count",
+        "claimed_by",
+        "lease_expires_at",
         "updated_at",
     )
     list_filter = ("status", "priority")

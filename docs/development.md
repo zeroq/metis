@@ -54,8 +54,46 @@ cd backend
 ../.venv/bin/python -m runtime --healthcheck
 ```
 
-`--healthcheck` verifies SQLite connectivity and heartbeat freshness. During
-Phase 2/3 the loop only polls; durable task claiming lands with issue #13.
+`--healthcheck` verifies SQLite connectivity and heartbeat freshness.
+
+Phase 3 implements durable task claiming and bounded concurrent execution:
+
+- Tasks are claimed atomically (`QUEUED -> CLAIMED -> RUNNING`) with worker
+  ID, attempt count, timeout, retry budget, and lease expiry. Dependencies must
+  be `COMPLETED`; only `ACTIVE` engagements are claimed.
+- `METIS_WORKER_MAX_CONCURRENCY` bounds active runs per worker and
+  `METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY` bounds active runs per engagement.
+- Each attempt creates an `AgentRun` with agent/skill/tool versions and commit
+  hashes, provider/model configuration (no secrets), output, usage, and
+  timestamps. Expired leases are recovered as interrupted attempts and requeued
+  while retries remain.
+- The worker invokes the configured provider adapter
+  (`METIS_DEFAULT_PROVIDER=openai_compatible`, `METIS_DEFAULT_MODEL`,
+  `METIS_OPENAI_BASE_URL`, and the API-key environment variable named by
+  `METIS_OPENAI_API_KEY_ENV`, default `OPENAI_API_KEY`). Secrets are resolved
+  from the environment or a registered secret manager, never stored.
+- Task cancellation, timeouts, and graceful `SIGINT`/`SIGTERM` shutdown are
+  recorded as run outcomes; transient provider failures are retried up to the
+  task's `max_retries`.
+- Agent-proposed tool calls are captured in run output metadata; automatic
+  tool execution/approval handling remains Phase 4 work.
+
+Example `.env` runtime variables:
+
+```bash
+METIS_DEFAULT_PROVIDER=openai_compatible
+METIS_DEFAULT_MODEL=gpt-4o-mini
+METIS_OPENAI_BASE_URL=https://api.openai.com/v1
+METIS_OPENAI_API_KEY_ENV=OPENAI_API_KEY
+OPENAI_API_KEY=<set in deployment environment or secret manager>
+METIS_WORKER_MAX_CONCURRENCY=2
+METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY=2
+METIS_WORKER_LEASE_SECONDS=600
+```
+
+Structured agent messages use `schemas/agent-message.schema.json` and are
+available read-only at `/api/engagements/<slug>/messages/` while also emitting
+durable `agent.message` events through the outbox.
 
 ### Frontend setup
 
@@ -129,7 +167,9 @@ see it. Mutations also require the appropriate engagement capability.
 | `/api/engagements/<slug>/events/` | GET | Paginated durable events; `?after=<event uuid>` returns newer events ascending for reconnect recovery |
 | `/api/engagements/<slug>/events/<uuid>/` | GET | Event detail |
 | `/api/engagements/<slug>/tasks/` | GET, POST | List (`?status=`) and create tasks |
-| `/api/engagements/<slug>/tasks/<uuid>/` | GET, PATCH, PUT | Task detail and explicit status/field transitions |
+| `/api/engagements/<slug>/tasks/<uuid>/` | GET, PATCH, PUT | Task detail and explicit status/field transitions; includes attempts/claim metadata |
+| `/api/engagements/<slug>/messages/` | GET | Read-only paginated structured agent messages; filters `?message_type=` and `?task=` |
+| `/api/engagements/<slug>/messages/<uuid>/` | GET | Structured agent message detail |
 | `/ws/engagements/<slug>/` | WebSocket | Session-authenticated live event notifications (`connection.ready`, `event`, `ping`/`pong`) |
 
 Engagement and scope mutations require the creator, an engagement `LEAD`, or
@@ -159,6 +199,13 @@ transaction.
 - Task status transitions are explicit (`QUEUED -> CLAIMED -> RUNNING ->
   WAITING_FOR_INPUT/WAITING_FOR_APPROVAL -> COMPLETED` etc.); invalid
   transitions return `400`. Audit rationale can be supplied during updates.
+- Worker lifecycle changes persist `AgentRun` provenance, task audit rows,
+  outbox events (`agent_run.started/completed/failed/timed_out/cancelled/
+  interrupted`, `task.claimed`, `task.retry_scheduled`), and structured
+  `TASK_STATUS` progress messages.
+- Structured agent messages are validated against
+  `schemas/agent-message.schema.json` and persisted with sender/recipient,
+  task/finding/run references, correlation ID, and redacted payload.
 - Audit details and event payloads are recursively redacted for sensitive keys
   and common secret patterns before persistence or API/UI display.
 

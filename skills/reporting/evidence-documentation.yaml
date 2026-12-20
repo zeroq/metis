@@ -1,0 +1,31 @@
+id: reporting-evidence-doc
+version: 1.0.0
+name: Evidence Documentation
+category: reporting
+description: Documents evidence artifacts and prepares structured evidence summaries.
+allowed_tools:
+  - mcp.fetch
+prerequisites:
+  - Engagement is ACTIVE.
+  - Associated finding or endpoint ID.
+inputs:
+  - name: finding_id
+    type: string
+    required: true
+    description: Finding ID to document evidence for.
+  - name: evidence_path
+    type: string
+    required: false
+    description: Path to evidence artifact within engagement store.
+outputs:
+  - name: evidence_summary
+    type: object
+    description: Structured evidence summary with provenance.
+safety_constraints:
+  - Never expose secrets or personal data in evidence summaries.
+  - Redact sensitive values before documentation.
+instructions: |
+  1. Verify the finding ID references an in-scope finding.
+  2. Use mcp.fetch to retrieve any associated documentation.
+  3. Produce a structured evidence summary with hash and provenance.
+  4. Ensure all secrets are redacted.

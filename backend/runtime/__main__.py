@@ -9,11 +9,11 @@ if str(BACKEND_DIR) not in sys.path:
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.dev")
 
-import django  # noqa: E402
+import django
 
 django.setup()
 
-from runtime.worker import check_worker_health, run_worker  # noqa: E402
+from runtime.worker import check_worker_health, run_worker
 
 
 def main() -> None:

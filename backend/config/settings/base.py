@@ -31,6 +31,7 @@ INSTALLED_APPS = [
     "apps.executions",
     "apps.events",
     "apps.tasks",
+    "apps.agents",
 ]
 
 MIDDLEWARE = [
@@ -59,6 +60,19 @@ DATABASES = {
         "OPTIONS": {
             "timeout": 20,  # Busy timeout in seconds
             "transaction_mode": "IMMEDIATE",
+        },
+        # Use a file-backed test database rather than Django's default
+        # in-memory shared-cache database. Shared-cache SQLite raises
+        # table-level "database table is locked" errors that ignore the busy
+        # timeout and do not match the file-backed WAL behavior used in
+        # production.
+        "TEST": {
+            "NAME": Path(
+                os.environ.get(
+                    "METIS_TEST_DB_PATH",
+                    DB_PATH.with_name(f"test_{DB_PATH.name}"),
+                )
+            ).resolve(),
         },
     }
 }
@@ -90,6 +104,30 @@ METIS_WORKER_MAX_CONCURRENCY = int(os.environ.get("METIS_WORKER_MAX_CONCURRENCY"
 METIS_WORKER_HEARTBEAT_FILE = Path(
     os.environ.get("METIS_WORKER_HEARTBEAT_FILE", REPO_ROOT / "var" / "worker.heartbeat")
 ).resolve()
+METIS_WORKER_ID = os.environ.get("METIS_WORKER_ID", "")
+METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY = int(
+    os.environ.get("METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY", "2")
+)
+METIS_WORKER_LEASE_SECONDS = float(os.environ.get("METIS_WORKER_LEASE_SECONDS", "600"))
+METIS_WORKER_SHUTDOWN_GRACE_SECONDS = float(
+    os.environ.get("METIS_WORKER_SHUTDOWN_GRACE_SECONDS", "10")
+)
+METIS_WORKER_CANCEL_POLL_INTERVAL = float(
+    os.environ.get("METIS_WORKER_CANCEL_POLL_INTERVAL", "0.2")
+)
+
+# Provider-neutral model access (secrets are resolved from env/secret manager
+# by name; never store or log secret values).
+METIS_DEFAULT_PROVIDER = os.environ.get("METIS_DEFAULT_PROVIDER", "openai_compatible")
+METIS_DEFAULT_MODEL = os.environ.get("METIS_DEFAULT_MODEL", "gpt-4o-mini")
+METIS_OPENAI_BASE_URL = os.environ.get(
+    "METIS_OPENAI_BASE_URL", "https://api.openai.com/v1"
+)
+METIS_OPENAI_API_KEY_ENV = os.environ.get("METIS_OPENAI_API_KEY_ENV", "OPENAI_API_KEY")
+METIS_PROVIDER_MAX_RETRIES = int(os.environ.get("METIS_PROVIDER_MAX_RETRIES", "2"))
+METIS_PROVIDER_TIMEOUT_SECONDS = float(
+    os.environ.get("METIS_PROVIDER_TIMEOUT_SECONDS", "60")
+)
 
 # Tool execution hardening (Sections 8.3)
 METIS_TOOL_DOCKER_BIN = os.environ.get("METIS_TOOL_DOCKER_BIN", "docker")
@@ -118,9 +156,13 @@ REST_FRAMEWORK = {
 }
 
 CORS_ALLOWED_ORIGINS = [
-    o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "http://localhost:5173").split(",") if o.strip()
+    o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()
 ]
 CORS_ALLOW_CREDENTIALS = True
+
+CSRF_TRUSTED_ORIGINS = [
+    o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()
+]
 
 # Session / CSRF cookie hardening (AGENTS.md §8.4). Enable secure cookies
 # behind HTTPS in deployment (DJANGO_SECURE_COOKIES=True).

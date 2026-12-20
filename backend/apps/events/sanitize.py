@@ -31,6 +31,15 @@ def _is_sensitive_key(key: object) -> bool:
     return any(fragment in normalized for fragment in _SENSITIVE_KEY_FRAGMENTS)
 
 
+def _is_token_metric(key: object, value: object) -> bool:
+    normalized = str(key).lower().replace("-", "_")
+    return (
+        normalized.endswith(("_tokens", "_token_count"))
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    )
+
+
 def sanitize_text(value: str, *, max_length: int | None = None) -> str:
     cleaned = _BEARER_RE.sub(lambda match: f"{match.group(1)} {REDACTED}", value)
     cleaned = _SECRET_VALUE_RE.sub(
@@ -49,7 +58,7 @@ def sanitize_data(value, *, _depth: int = 0):
         return {
             str(key): (
                 REDACTED
-                if _is_sensitive_key(key)
+                if _is_sensitive_key(key) and not _is_token_metric(key, item)
                 else sanitize_data(item, _depth=_depth + 1)
             )
             for key, item in value.items()

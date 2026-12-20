@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metis.local/schemas/agent-message.schema.json",
+  "title": "METIS Structured Agent Message",
+  "type": "object",
+  "required": ["message_type", "schema_version", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "message_type": {
+      "type": "string",
+      "enum": [
+        "OBSERVATION",
+        "QUESTION",
+        "EVIDENCE_REQUEST",
+        "TASK_ASSIGNMENT",
+        "TASK_STATUS",
+        "FINDING_CREATED",
+        "FINDING_UPDATED",
+        "CHALLENGE",
+        "VALIDATION_RESULT",
+        "DECISION",
+        "APPROVAL_REQUEST",
+        "APPROVAL_RESULT"
+      ]
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "message_type": { "const": "OBSERVATION" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["summary"],
+            "properties": { "summary": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "QUESTION" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["question"],
+            "properties": { "question": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "EVIDENCE_REQUEST" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["request"],
+            "properties": { "request": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "TASK_ASSIGNMENT" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["task_id", "summary"],
+            "properties": {
+              "task_id": { "type": "string", "minLength": 1 },
+              "summary": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "TASK_STATUS" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["task_id", "status"],
+            "properties": {
+              "task_id": { "type": "string", "minLength": 1 },
+              "status": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "FINDING_CREATED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["finding_id", "summary"],
+            "properties": {
+              "finding_id": { "type": "string", "minLength": 1 },
+              "summary": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "FINDING_UPDATED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["finding_id", "summary"],
+            "properties": {
+              "finding_id": { "type": "string", "minLength": 1 },
+              "summary": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "CHALLENGE" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["finding_id", "rationale"],
+            "properties": {
+              "finding_id": { "type": "string", "minLength": 1 },
+              "rationale": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "VALIDATION_RESULT" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["finding_id", "result"],
+            "properties": {
+              "finding_id": { "type": "string", "minLength": 1 },
+              "result": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "DECISION" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["decision", "rationale"],
+            "properties": {
+              "decision": { "type": "string", "minLength": 1 },
+              "rationale": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "APPROVAL_REQUEST" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["action", "rationale"],
+            "properties": {
+              "action": { "type": "string", "minLength": 1 },
+              "rationale": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "message_type": { "const": "APPROVAL_RESULT" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["approval_id", "decision"],
+            "properties": {
+              "approval_id": { "type": "string", "minLength": 1 },
+              "decision": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

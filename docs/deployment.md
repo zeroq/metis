@@ -51,7 +51,17 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `CSRF_TRUSTED_ORIGINS` | Trusted origins for CSRF checks | Comma-separated browser origins when required |
 | `METIS_WORKER_POLL_INTERVAL` | Worker poll interval (seconds) | Tune with DB load |
 | `METIS_WORKER_MAX_CONCURRENCY` | Worker concurrency limit | Start small on single machine |
+| `METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY` | Active runs allowed per engagement | Bounds fan-out from one engagement |
+| `METIS_WORKER_LEASE_SECONDS` | Claim lease duration | Recovered as interrupted after expiry |
+| `METIS_WORKER_SHUTDOWN_GRACE_SECONDS` | Graceful shutdown wait | Active runs interrupted after grace |
+| `METIS_WORKER_ID` | Stable worker identifier | Optional; defaults to host/pid/random |
 | `METIS_WORKER_HEARTBEAT_FILE` | Worker heartbeat path | Writable local path monitored by health checks |
+| `METIS_DEFAULT_PROVIDER` | Provider adapter ID | `openai_compatible` |
+| `METIS_DEFAULT_MODEL` | Default model ID | Provider/model specific |
+| `METIS_OPENAI_BASE_URL` | OpenAI-compatible API base URL | Use HTTPS in production |
+| `METIS_OPENAI_API_KEY_ENV` | Name of API-key environment variable | Resolve from env/secret manager; never commit value |
+| `METIS_PROVIDER_MAX_RETRIES` | Provider request retry count | Bounded; keep low |
+| `METIS_PROVIDER_TIMEOUT_SECONDS` | Provider request timeout | Per-request cap |
 | `METIS_TOOL_REQUIRE_ISOLATION` | Refuse non-Docker tools when `True` | Recommended `True` when Docker is available |
 | `METIS_TOOL_DOCKER_BIN` | Docker executable | Usually `docker` |
 | `METIS_CHANNEL_LAYER_BACKEND` | Channels layer class | Default in-memory is single-process only; use `channels_redis.core.RedisChannelLayer` for cross-process fan-out |
@@ -80,6 +90,12 @@ export METIS_DB_PATH=/var/lib/metis/metis.sqlite3
 export METIS_GIT_REPO_PATH=/opt/metis
 export METIS_EVIDENCE_DIR=/var/lib/metis/evidence
 export METIS_WORKER_HEARTBEAT_FILE=/var/lib/metis/worker.heartbeat
+export METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY=2
+export METIS_DEFAULT_PROVIDER=openai_compatible
+export METIS_DEFAULT_MODEL=gpt-4o-mini
+export METIS_OPENAI_BASE_URL=https://api.openai.com/v1
+export METIS_OPENAI_API_KEY_ENV=OPENAI_API_KEY
+# Inject OPENAI_API_KEY from the host secret manager; never commit it.
 # Optional cross-process real-time fan-out:
 # export METIS_CHANNEL_LAYER_BACKEND=channels_redis.core.RedisChannelLayer
 # export METIS_REDIS_URL=redis://127.0.0.1:6379/0

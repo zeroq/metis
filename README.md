@@ -150,17 +150,19 @@ Never commit `.env`, secrets, real customer data, or unredacted evidence.
   optional shared Channels layer, backup, and restore procedures.
 - [Architecture decisions](docs/decisions/) — ADRs for the hybrid
   Django/SQLite/Git architecture, evidence storage, tool isolation, Channels
-  transport, and event outbox/task workflow.
+  transport, event outbox/task workflow, and Phase 3 runtime/providers/messages.
 - [AGENTS.md](AGENTS.md) — engineering standards and architectural constraints.
 
 ## Current foundation status
 
-Phase 1 and Phase 2 foundations are implemented: Django/REST backend with
-session auth and engagement-level capabilities, engagement/scope API with
-Git-backed documents and audit trail, local evidence storage with integrity
-verification, controlled tool execution with MCP/CLI adapters and Docker
-sandboxing, persisted versioned events with a transactional outbox and
-dispatcher, authenticated Channels WebSocket updates, persisted tasks with a
-state machine and task board, an activity stream/whiteboard UI, and a heartbeat
-agent worker. Durable task claiming/execution in the worker, findings, and
-reporting remain later roadmap phases.
+Phase 1–3 foundations are implemented: Django/REST backend with session auth
+and engagement-level capabilities, engagement/scope API with Git-backed
+documents and audit trail, local evidence storage with integrity verification,
+controlled tool execution with MCP/CLI adapters and Docker sandboxing,
+persisted versioned events with a transactional outbox and dispatcher,
+authenticated Channels WebSocket updates, persisted tasks with a state machine
+and task board, an activity stream/whiteboard UI, and an agent runtime worker
+with atomic durable task claiming, bounded concurrency, restart recovery,
+provider-neutral model adapters, OpenAI-compatible invocation, structured
+agent messages, and run provenance. Findings, approval gates, and reporting
+remain later roadmap phases.

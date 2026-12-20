@@ -17,6 +17,7 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     ),
     Task.Status.RUNNING: frozenset(
         {
+            Task.Status.QUEUED,
             Task.Status.WAITING_FOR_INPUT,
             Task.Status.WAITING_FOR_APPROVAL,
             Task.Status.COMPLETED,
@@ -46,6 +47,10 @@ def task_snapshot(task: Task) -> dict:
         "owner": task.owner.get_username() if task.owner_id else None,
         "assigned_agent": task.assigned_agent,
         "scope": task.scope,
+        "timeout_seconds": task.timeout_seconds,
+        "max_retries": task.max_retries,
+        "attempt_count": task.attempt_count,
+        "claimed_by": task.claimed_by,
         "depends_on": sorted(str(dep_id) for dep_id in task.depends_on.values_list("id", flat=True)),
         "created_by": task.created_by.get_username() if task.created_by_id else None,
     }
@@ -89,8 +94,14 @@ def create_task(*, engagement, actor, data: dict) -> Task:
         owner=data.get("owner"),
         assigned_agent=(data.get("assigned_agent") or "").strip(),
         scope=data.get("scope", "") or "",
+        timeout_seconds=data.get("timeout_seconds", 300),
+        max_retries=data.get("max_retries", 2),
         created_by=actor if getattr(actor, "is_authenticated", False) else None,
     )
+    if not 1 <= int(task.timeout_seconds) <= 3600:
+        raise ValidationError({"timeout_seconds": "Timeout must be between 1 and 3600 seconds."})
+    if not 0 <= int(task.max_retries) <= 10:
+        raise ValidationError({"max_retries": "Max retries must be between 0 and 10."})
     dependencies = list(data.get("depends_on") or [])
     _validate_dependencies(task, dependencies)
 
@@ -137,6 +148,10 @@ def update_task(*, task: Task, actor, changes: dict, rationale: str = "") -> Tas
         updates["title"] = title
     if "assigned_agent" in updates:
         updates["assigned_agent"] = (updates["assigned_agent"] or "").strip()
+    if "timeout_seconds" in updates and not 1 <= int(updates["timeout_seconds"]) <= 3600:
+        raise ValidationError({"timeout_seconds": "Timeout must be between 1 and 3600 seconds."})
+    if "max_retries" in updates and not 0 <= int(updates["max_retries"]) <= 10:
+        raise ValidationError({"max_retries": "Max retries must be between 0 and 10."})
 
     new_status = updates.get("status", task.status)
     if new_status != task.status and new_status not in ALLOWED_TRANSITIONS.get(
@@ -159,6 +174,8 @@ def update_task(*, task: Task, actor, changes: dict, rationale: str = "") -> Tas
         "owner",
         "assigned_agent",
         "scope",
+        "timeout_seconds",
+        "max_retries",
         "status",
     )
     changed_fields = []

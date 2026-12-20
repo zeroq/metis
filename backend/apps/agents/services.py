@@ -1,0 +1,749 @@
+"""Agent runs, structured collaboration messages, and runtime lifecycle services."""
+
+import json
+import time
+import uuid
+from datetime import timedelta
+from functools import lru_cache
+from pathlib import Path
+
+from apps.engagements.audit import record_audit_event
+from apps.engagements.models import EngagementAuditEvent
+from apps.events.sanitize import sanitize_data, sanitize_text
+from apps.events.services import record_event
+from apps.tasks.models import Task
+from apps.tasks.services import task_snapshot
+from django.db import OperationalError, transaction
+from django.db.models import Case, F, IntegerField, Value, When
+from django.utils import timezone
+from jsonschema import Draft202012Validator
+from jsonschema import ValidationError as JsonSchemaValidationError
+from rest_framework.exceptions import ValidationError
+
+from .models import AgentMessage, AgentRun
+
+MESSAGE_SCHEMA_PATH = (
+    Path(__file__).resolve().parents[3] / "schemas" / "agent-message.schema.json"
+)
+
+ACTIVE_RUN_STATUSES = (
+    AgentRun.Status.CLAIMED,
+    AgentRun.Status.RUNNING,
+    AgentRun.Status.WAITING_FOR_INPUT,
+    AgentRun.Status.WAITING_FOR_APPROVAL,
+)
+
+ACTIVE_TASK_STATUSES = (Task.Status.CLAIMED, Task.Status.RUNNING)
+
+_PRIORITY_ORDER = Case(
+    When(priority=Task.Priority.CRITICAL, then=Value(0)),
+    When(priority=Task.Priority.HIGH, then=Value(1)),
+    When(priority=Task.Priority.MEDIUM, then=Value(2)),
+    When(priority=Task.Priority.LOW, then=Value(3)),
+    default=Value(4),
+    output_field=IntegerField(),
+)
+
+
+def _with_sqlite_lock_retries(callable_, *, max_retries: int = 12):
+    """Retry a short write transaction on transient SQLite lock errors.
+
+    SQLite's shared-cache test database raises ``database table is locked``
+    (not just ``database is locked``); both are transient for short writes and
+    safe to retry because callers re-read state inside a fresh transaction
+    (AGENTS.md §3.2).
+    """
+    for attempt in range(max_retries + 1):
+        try:
+            return callable_()
+        except OperationalError as exc:
+            if "locked" not in str(exc).lower() or attempt >= max_retries:
+                raise
+            time.sleep(min(0.02 * (2**attempt), 0.5))
+
+
+# --------------------------------------------------------------------- messages
+
+
+@lru_cache(maxsize=1)
+def _message_validator() -> Draft202012Validator:
+    schema = json.loads(MESSAGE_SCHEMA_PATH.read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
+
+
+def validate_agent_message(*, message_type: str, schema_version: int, payload: dict) -> None:
+    """Validate a structured message envelope and its type-specific payload."""
+    try:
+        _message_validator().validate(
+            {
+                "message_type": message_type,
+                "schema_version": schema_version,
+                "payload": payload,
+            }
+        )
+    except JsonSchemaValidationError as exc:
+        field_path = ".".join(str(part) for part in exc.absolute_path) or "payload"
+        raise ValidationError(
+            {field_path: f"Invalid structured agent message: {exc.message}"}
+        ) from exc
+
+
+def message_to_dict(message: AgentMessage) -> dict:
+    return {
+        "id": str(message.id),
+        "engagement_id": str(message.engagement_id),
+        "task_id": str(message.task_id) if message.task_id else None,
+        "finding_id": str(message.finding_id) if message.finding_id else None,
+        "agent_run_id": str(message.agent_run_id) if message.agent_run_id else None,
+        "sender_type": message.sender_type,
+        "sender": message.sender_name,
+        "recipient_type": message.recipient_type,
+        "recipient": message.recipient,
+        "message_type": message.message_type,
+        "schema_version": message.schema_version,
+        "payload": message.payload,
+        "correlation_id": message.correlation_id or None,
+        "created_at": message.created_at.isoformat(),
+    }
+
+
+def record_agent_message(
+    *,
+    engagement,
+    message_type: str,
+    payload: dict,
+    schema_version: int = 1,
+    task=None,
+    finding_id=None,
+    agent_run: AgentRun | None = None,
+    sender_type: str = AgentMessage.SenderType.SYSTEM,
+    sender_actor=None,
+    sender_name: str = "",
+    recipient_type: str = AgentMessage.RecipientType.BROADCAST,
+    recipient: str = "",
+    correlation_id: str | None = None,
+) -> AgentMessage:
+    """Validate and persist a typed message, emitting a durable outbox event."""
+    if task is not None and task.engagement_id != engagement.id:
+        raise ValidationError({"task": "Task must belong to the same engagement."})
+    if agent_run is not None and agent_run.engagement_id != engagement.id:
+        raise ValidationError({"agent_run": "Agent run must belong to the same engagement."})
+    if agent_run is not None and task is not None and agent_run.task_id not in (None, task.id):
+        raise ValidationError({"agent_run": "Agent run does not match the task."})
+    if sender_type not in AgentMessage.SenderType.values:
+        raise ValidationError({"sender_type": "Invalid sender type."})
+    if recipient_type not in AgentMessage.RecipientType.values:
+        raise ValidationError({"recipient_type": "Invalid recipient type."})
+
+    clean_payload = sanitize_data(payload)
+    if not isinstance(clean_payload, dict):
+        clean_payload = {"value": clean_payload}
+    validate_agent_message(
+        message_type=message_type,
+        schema_version=schema_version,
+        payload=clean_payload,
+    )
+
+    actor = sender_actor if getattr(sender_actor, "is_authenticated", False) else None
+    resolved_sender = (sender_name or "").strip()[:160]
+    if not resolved_sender:
+        if agent_run is not None and agent_run.agent_id:
+            resolved_sender = agent_run.agent_id
+        elif actor is not None:
+            resolved_sender = actor.get_username()
+        else:
+            resolved_sender = sender_type.lower()
+
+    actual_correlation = str(correlation_id or uuid.uuid4())[:64]
+
+    def persist():
+        with transaction.atomic():
+            message = AgentMessage.objects.create(
+                engagement=engagement,
+                task=task,
+                finding_id=finding_id,
+                agent_run=agent_run,
+                sender_type=sender_type,
+                sender_actor=actor,
+                sender_name=resolved_sender,
+                recipient_type=recipient_type,
+                recipient=(recipient or "").strip()[:160],
+                message_type=message_type,
+                schema_version=schema_version,
+                payload=clean_payload,
+                correlation_id=actual_correlation,
+            )
+            record_event(
+                engagement=engagement,
+                event_type="agent.message",
+                actor=actor,
+                payload={
+                    "message_id": str(message.id),
+                    "message_type": message.message_type,
+                    "schema_version": message.schema_version,
+                    "sender_type": message.sender_type,
+                    "sender": message.sender_name,
+                    "recipient_type": message.recipient_type,
+                    "recipient": message.recipient,
+                    "payload": message.payload,
+                    "summary": f"{message.message_type} from {message.sender_name}",
+                },
+                correlation_id=actual_correlation,
+                task_id=task.id if task is not None else None,
+                finding_id=finding_id,
+                agent_run_id=agent_run.id if agent_run is not None else None,
+            )
+            return message
+
+    return _with_sqlite_lock_retries(persist)
+
+
+def serialize_agent_message(message: AgentMessage) -> dict:
+    return message_to_dict(message)
+
+
+# ---------------------------------------------------------------- task claiming
+
+
+def _record_task_transition(
+    *,
+    task: Task,
+    before_status: str,
+    action: str,
+    event_type: str,
+    summary: str,
+    rationale: str,
+    correlation_id: str,
+    actor=None,
+    extra: dict | None = None,
+) -> None:
+    after = task_snapshot(task)
+    before = {**after, "status": before_status}
+    details = {
+        "task_id": str(task.id),
+        "before": before,
+        "after": after,
+        "changed_fields": ["status"] if before_status != task.status else [],
+        **(extra or {}),
+    }
+    record_audit_event(
+        engagement=task.engagement,
+        actor=actor,
+        action=action,
+        target_type="task",
+        target_id=str(task.id),
+        summary=summary,
+        details=details,
+        rationale=rationale,
+        correlation_id=correlation_id,
+    )
+    record_event(
+        engagement=task.engagement,
+        event_type=event_type,
+        actor=actor,
+        payload={**details, "summary": summary},
+        correlation_id=correlation_id,
+        task_id=task.id,
+    )
+
+
+def claim_next_task(
+    *,
+    worker_id: str,
+    lease_seconds: float | None = None,
+    max_per_engagement: int = 1,
+    max_for_worker: int | None = None,
+    now=None,
+    max_lock_retries: int = 8,
+) -> tuple[Task, AgentRun] | None:
+    """Atomically claim the next eligible queued task for a worker.
+
+    Eligibility requires an ACTIVE engagement, a QUEUED task, and all
+    dependencies COMPLETED. The conditional status update guarantees only one
+    worker can win a claim; a unique (task, attempt) constraint protects run
+    rows as a second line of defense. Transient SQLite lock errors are retried
+    with bounded backoff (AGENTS.md §3.2).
+    """
+    if not worker_id:
+        raise ValueError("worker_id is required")
+    if max_per_engagement < 1:
+        raise ValueError("max_per_engagement must be at least 1")
+
+    return _with_sqlite_lock_retries(
+        lambda: _claim_next_task_once(
+            worker_id=worker_id,
+            lease_seconds=lease_seconds,
+            max_per_engagement=max_per_engagement,
+            max_for_worker=max_for_worker,
+            now=now,
+        ),
+        max_retries=max_lock_retries,
+    )
+
+
+def _claim_next_task_once(
+    *,
+    worker_id: str,
+    lease_seconds: float | None,
+    max_per_engagement: int,
+    max_for_worker: int | None,
+    now,
+) -> tuple[Task, AgentRun] | None:
+    stamp = now or timezone.now()
+
+    with transaction.atomic():
+        if max_for_worker is not None:
+            worker_active = Task.objects.filter(
+                claimed_by=worker_id,
+                status__in=ACTIVE_TASK_STATUSES,
+            ).count()
+            if worker_active >= max_for_worker:
+                return None
+
+        candidates = (
+            Task.objects.select_related("engagement")
+            .filter(status=Task.Status.QUEUED, engagement__status="ACTIVE")
+            .annotate(priority_rank=_PRIORITY_ORDER)
+            .order_by("priority_rank", "created_at", "id")[:200]
+        )
+        for candidate in candidates:
+            if candidate.depends_on.exclude(status=Task.Status.COMPLETED).exists():
+                continue
+            engagement_active = Task.objects.filter(
+                engagement_id=candidate.engagement_id,
+                status__in=ACTIVE_TASK_STATUSES,
+            ).count()
+            if engagement_active >= max_per_engagement:
+                continue
+
+            lease = lease_seconds or float(candidate.timeout_seconds or 300) + 60.0
+            updated = Task.objects.filter(
+                pk=candidate.pk,
+                status=Task.Status.QUEUED,
+            ).update(
+                status=Task.Status.CLAIMED,
+                claimed_by=worker_id,
+                claimed_at=stamp,
+                lease_expires_at=stamp + timedelta(seconds=lease),
+                attempt_count=F("attempt_count") + 1,
+                updated_at=stamp,
+            )
+            if updated != 1:
+                continue
+
+            task = Task.objects.select_related("engagement").get(pk=candidate.pk)
+            correlation_id = str(uuid.uuid4())
+            run = AgentRun.objects.create(
+                engagement=task.engagement,
+                task=task,
+                agent_id=task.assigned_agent,
+                status=AgentRun.Status.CLAIMED,
+                attempt_number=task.attempt_count,
+                worker_id=worker_id,
+                correlation_id=correlation_id,
+                lease_expires_at=task.lease_expires_at,
+                metadata={
+                    "worker_id": worker_id,
+                    "lease_seconds": lease,
+                    "max_retries": task.max_retries,
+                    "timeout_seconds": task.timeout_seconds,
+                    "prior_attempts": task.attempt_count - 1,
+                },
+            )
+            _record_task_transition(
+                task=task,
+                before_status=Task.Status.QUEUED,
+                action=EngagementAuditEvent.Action.TASK_CLAIMED,
+                event_type="task.claimed",
+                summary=f"Claimed task '{task.title}' (attempt {task.attempt_count}).",
+                rationale=f"Claimed by worker {worker_id}.",
+                correlation_id=correlation_id,
+                extra={
+                    "agent_run_id": str(run.id),
+                    "attempt_number": task.attempt_count,
+                    "worker_id": worker_id,
+                },
+            )
+            return task, run
+    return None
+
+
+def mark_run_running(
+    *,
+    run: AgentRun,
+    metadata: dict | None = None,
+    lease_seconds: float | None = None,
+    agent_id: str | None = None,
+    agent_version: str | None = None,
+    agent_commit_hash: str | None = None,
+    agent_role: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    now=None,
+) -> AgentRun:
+    """Move a claimed run/task to RUNNING and record provenance metadata."""
+    run_pk = run.pk
+
+    def mark():
+        stamp = now or timezone.now()
+        with transaction.atomic():
+            run = AgentRun.objects.select_for_update().select_related("task", "engagement").get(pk=run_pk)
+            task = Task.objects.select_for_update().get(pk=run.task_id)
+            if task.status == Task.Status.CANCELLED or run.status == AgentRun.Status.CANCELLED:
+                run.status = AgentRun.Status.CANCELLED
+                run.finished_at = stamp
+                run.save(update_fields=["status", "finished_at", "updated_at"])
+                return run
+            if task.status != Task.Status.CLAIMED:
+                raise ValueError(f"Task {task.id} is {task.status}, expected CLAIMED.")
+
+            lease = lease_seconds or float(task.timeout_seconds or 300) + 60.0
+            task.status = Task.Status.RUNNING
+            task.lease_expires_at = stamp + timedelta(seconds=lease)
+            task.save(update_fields=["status", "lease_expires_at", "updated_at"])
+            run.status = AgentRun.Status.RUNNING
+            run.started_at = stamp
+            run.lease_expires_at = task.lease_expires_at
+            if agent_id is not None:
+                run.agent_id = agent_id
+            if agent_version is not None:
+                run.agent_version = agent_version
+            if agent_commit_hash is not None:
+                run.agent_commit_hash = agent_commit_hash
+            if agent_role is not None:
+                run.agent_role = agent_role
+            if provider is not None:
+                run.provider = provider
+            if model is not None:
+                run.model = model
+            if metadata:
+                run.metadata = {**(run.metadata or {}), **sanitize_data(metadata)}
+            run.save(
+                update_fields=[
+                    "status",
+                    "started_at",
+                    "lease_expires_at",
+                    "metadata",
+                    "agent_id",
+                    "agent_version",
+                    "agent_commit_hash",
+                    "agent_role",
+                    "provider",
+                    "model",
+                    "updated_at",
+                ]
+            )
+            correlation_id = str(run.correlation_id)
+            _record_task_transition(
+                task=task,
+                before_status=Task.Status.CLAIMED,
+                action=EngagementAuditEvent.Action.TASK_STATUS_CHANGED,
+                event_type="task.status_changed",
+                summary=f"Started task '{task.title}' (attempt {run.attempt_number}).",
+                rationale=f"Agent run {run.id} started by {run.worker_id}.",
+                correlation_id=correlation_id,
+                extra={"agent_run_id": str(run.id), "attempt_number": run.attempt_number},
+            )
+            record_event(
+                engagement=task.engagement,
+                event_type="agent_run.started",
+                payload={
+                    "run_id": str(run.id),
+                    "task_id": str(task.id),
+                    "agent_id": run.agent_id,
+                    "agent_version": run.agent_version,
+                    "provider": run.provider,
+                    "model": run.model,
+                    "attempt_number": run.attempt_number,
+                    "summary": f"Agent run started for task '{task.title}'.",
+                },
+                correlation_id=correlation_id,
+                task_id=task.id,
+                agent_run_id=run.id,
+            )
+            run.task = task
+            return run
+
+    return _with_sqlite_lock_retries(mark)
+
+
+def _finish_run(
+    *,
+    run_id,
+    run_status: str,
+    event_type: str,
+    outcome: str,
+    output: dict | None = None,
+    usage: dict | None = None,
+    error_message: str = "",
+    retryable: bool = False,
+    now=None,
+) -> AgentRun:
+    def finish():
+        stamp = now or timezone.now()
+        with transaction.atomic():
+            run = AgentRun.objects.select_for_update().select_related("task", "engagement").get(pk=run_id)
+            task = Task.objects.select_for_update().get(pk=run.task_id)
+            correlation_id = str(run.correlation_id)
+            error_text = sanitize_text(error_message or "", max_length=4000)
+
+            run.status = run_status
+            run.finished_at = stamp
+            run.error_message = error_text
+            if output is not None:
+                run.output = sanitize_data(output)
+            if usage is not None:
+                run.usage = sanitize_data(usage)
+            run.save(
+                update_fields=[
+                    "status",
+                    "finished_at",
+                    "error_message",
+                    "output",
+                    "usage",
+                    "updated_at",
+                ]
+            )
+
+            if task.status == Task.Status.CANCELLED:
+                # A human cancelled the task while the provider call was in flight.
+                was_active = run.status != AgentRun.Status.CANCELLED
+                if was_active:
+                    run.status = AgentRun.Status.CANCELLED
+                    run.error_message = run.error_message or "Task was cancelled."
+                    run.save(update_fields=["status", "error_message", "updated_at"])
+                record_event(
+                    engagement=task.engagement,
+                    event_type="agent_run.cancelled",
+                    payload={
+                        "run_id": str(run.id),
+                        "task_id": str(task.id),
+                        "status": run.status,
+                        "error": run.error_message,
+                        "summary": f"Agent run cancelled for task '{task.title}'.",
+                    },
+                    correlation_id=correlation_id,
+                    task_id=task.id,
+                    agent_run_id=run.id,
+                )
+                return run
+
+            before_status = task.status
+            will_retry = retryable and task.attempt_count <= task.max_retries
+            if run_status == AgentRun.Status.COMPLETED:
+                task.status = Task.Status.COMPLETED
+                task.claimed_by = ""
+                task.lease_expires_at = None
+                task.save(update_fields=["status", "claimed_by", "lease_expires_at", "updated_at"])
+                summary = f"Completed task '{task.title}' (attempt {run.attempt_number})."
+                action = EngagementAuditEvent.Action.TASK_STATUS_CHANGED
+                next_event_type = "task.status_changed"
+                rationale = f"Agent run {run.id} completed successfully."
+            elif will_retry:
+                task.status = Task.Status.QUEUED
+                task.claimed_by = ""
+                task.claimed_at = None
+                task.lease_expires_at = None
+                task.save(
+                    update_fields=[
+                        "status",
+                        "claimed_by",
+                        "claimed_at",
+                        "lease_expires_at",
+                        "updated_at",
+                    ]
+                )
+                summary = (
+                    f"Requeued task '{task.title}' after attempt {run.attempt_number} "
+                    f"({outcome})."
+                )
+                action = EngagementAuditEvent.Action.TASK_RETRY_SCHEDULED
+                next_event_type = "task.retry_scheduled"
+                rationale = (
+                    f"Attempt {run.attempt_number} of {task.max_retries + 1} failed: "
+                    f"{error_text or outcome}."
+                )
+            else:
+                task.status = Task.Status.FAILED
+                task.claimed_by = ""
+                task.lease_expires_at = None
+                task.save(update_fields=["status", "claimed_by", "lease_expires_at", "updated_at"])
+                summary = f"Task '{task.title}' failed after attempt {run.attempt_number} ({outcome})."
+                action = EngagementAuditEvent.Action.TASK_STATUS_CHANGED
+                next_event_type = "task.status_changed"
+                rationale = error_text or f"Agent run ended with {outcome}."
+
+            _record_task_transition(
+                task=task,
+                before_status=before_status,
+                action=action,
+                event_type=next_event_type,
+                summary=summary,
+                rationale=rationale,
+                correlation_id=correlation_id,
+                extra={
+                    "agent_run_id": str(run.id),
+                    "attempt_number": run.attempt_number,
+                    "outcome": outcome,
+                    "will_retry": will_retry,
+                },
+            )
+            record_event(
+                engagement=task.engagement,
+                event_type=event_type,
+                payload={
+                    "run_id": str(run.id),
+                    "task_id": str(task.id),
+                    "status": run.status,
+                    "attempt_number": run.attempt_number,
+                    "will_retry": will_retry,
+                    "output": run.output,
+                    "usage": run.usage,
+                    "error": run.error_message,
+                    "summary": summary,
+                },
+                correlation_id=correlation_id,
+                task_id=task.id,
+                agent_run_id=run.id,
+            )
+            return run
+
+    return _with_sqlite_lock_retries(finish)
+
+
+def complete_run(*, run_id, output: dict | None = None, usage: dict | None = None) -> AgentRun:
+    return _finish_run(
+        run_id=run_id,
+        run_status=AgentRun.Status.COMPLETED,
+        event_type="agent_run.completed",
+        outcome="completed",
+        output=output or {},
+        usage=usage or {},
+    )
+
+
+def fail_run(*, run_id, error_message: str, output: dict | None = None) -> AgentRun:
+    return _finish_run(
+        run_id=run_id,
+        run_status=AgentRun.Status.FAILED,
+        event_type="agent_run.failed",
+        outcome="failed",
+        output=output or {},
+        error_message=error_message,
+        retryable=True,
+    )
+
+
+def timeout_run(*, run_id, error_message: str = "Agent run timed out.") -> AgentRun:
+    return _finish_run(
+        run_id=run_id,
+        run_status=AgentRun.Status.TIMED_OUT,
+        event_type="agent_run.timed_out",
+        outcome="timed out",
+        error_message=error_message,
+        retryable=True,
+    )
+
+
+def cancel_run(*, run_id, error_message: str = "Task was cancelled.") -> AgentRun:
+    return _finish_run(
+        run_id=run_id,
+        run_status=AgentRun.Status.CANCELLED,
+        event_type="agent_run.cancelled",
+        outcome="cancelled",
+        error_message=error_message,
+        retryable=False,
+    )
+
+
+def interrupt_run(*, run_id, reason: str = "Worker interrupted.") -> AgentRun:
+    return _finish_run(
+        run_id=run_id,
+        run_status=AgentRun.Status.INTERRUPTED,
+        event_type="agent_run.interrupted",
+        outcome="interrupted",
+        error_message=reason,
+        retryable=True,
+    )
+
+
+def recover_stale_runs(*, now=None, limit: int = 100) -> list[str]:
+    """Detect expired leases from crashed/restarted workers and requeue tasks."""
+    stamp = now or timezone.now()
+    stale_ids = list(
+        AgentRun.objects.filter(
+            status__in=ACTIVE_RUN_STATUSES,
+            lease_expires_at__lt=stamp,
+        )
+        .order_by("lease_expires_at")
+        .values_list("id", flat=True)[:limit]
+    )
+    interrupted = []
+    for run_id in stale_ids:
+        run = AgentRun.objects.filter(pk=run_id).first()
+        if run is None or run.status not in ACTIVE_RUN_STATUSES:
+            continue
+        interrupt_run(
+            run_id=run_id,
+            reason="Worker lease expired; run interrupted and task recovered.",
+        )
+        interrupted.append(str(run_id))
+    return interrupted
+
+
+def renew_leases(*, worker_id: str, run_ids: list, lease_seconds: float, now=None) -> int:
+    """Refresh leases for currently executing runs owned by a worker."""
+    if not run_ids:
+        return 0
+    stamp = now or timezone.now()
+    expires = stamp + timedelta(seconds=lease_seconds)
+    run_ids = list(run_ids)
+
+    def renew():
+        with transaction.atomic():
+            run_count = AgentRun.objects.filter(
+                id__in=run_ids,
+                worker_id=worker_id,
+                status__in=ACTIVE_RUN_STATUSES,
+            ).update(lease_expires_at=expires, updated_at=stamp)
+            task_ids = list(
+                AgentRun.objects.filter(
+                    id__in=run_ids,
+                    worker_id=worker_id,
+                    status__in=ACTIVE_RUN_STATUSES,
+                ).values_list("task_id", flat=True)
+            )
+            Task.objects.filter(
+                id__in=[task_id for task_id in task_ids if task_id],
+                claimed_by=worker_id,
+                status__in=ACTIVE_TASK_STATUSES,
+            ).update(lease_expires_at=expires, last_heartbeat_at=stamp)
+            return run_count
+
+    return _with_sqlite_lock_retries(renew)
+
+
+def record_run_progress(
+    *,
+    run: AgentRun,
+    summary: str,
+    progress: dict | None = None,
+) -> AgentMessage:
+    """Publish a structured progress/status message and outbox event for a run."""
+    payload = {"summary": summary, **(progress or {})}
+    return record_agent_message(
+        engagement=run.engagement,
+        message_type=AgentMessage.MessageType.TASK_STATUS,
+        payload={
+            "task_id": str(run.task_id),
+            "status": run.task.status,
+            **payload,
+        },
+        task=run.task,
+        agent_run=run,
+        sender_type=AgentMessage.SenderType.AGENT,
+        sender_name=run.agent_id or "agent",
+        recipient_type=AgentMessage.RecipientType.BROADCAST,
+        correlation_id=str(run.correlation_id),
+    )
