@@ -1,0 +1,17 @@
+{
+  "engagement_id": "4a8b2d6c-cdc4-4d71-9fa7-c0fd67420ff7",
+  "engagement_slug": "report-eng",
+  "evidence": [],
+  "evidence_count": 0,
+  "finding_count": 0,
+  "findings": [],
+  "generated_at": "2026-12-20T08:36:15.166962+00:00",
+  "generated_by": "lead",
+  "manifest_path": "engagements/report-eng/reports/b2a56344-42ee-4831-88d5-6ca1a9e5a413/manifest.json",
+  "report_id": "b2a56344-42ee-4831-88d5-6ca1a9e5a413",
+  "report_path": "engagements/report-eng/reports/b2a56344-42ee-4831-88d5-6ca1a9e5a413/report.md",
+  "schema_version": 1,
+  "source_hash": "7aea104ab3483cd98a88acf201b21513eacf5351dcba4b493204d34b16b3e94f",
+  "template": "TECHNICAL",
+  "title": "report-eng \u2013 Technical Report"
+}
