@@ -18,12 +18,14 @@ dev = [
     "pytest>=8.3,<9.0",
     "pytest-django>=4.9,<5.0",
     "ruff>=0.6,<1.0",
+    "pytest-xdist",
 ]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.settings.dev"
 pythonpath = ["backend"]
 testpaths = ["backend/tests"]
+addopts = "-n auto --dist loadscope"
 
 [tool.ruff]
 line-length = 100
