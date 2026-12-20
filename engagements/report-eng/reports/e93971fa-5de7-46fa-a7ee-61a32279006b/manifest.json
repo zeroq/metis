@@ -1,0 +1,85 @@
+{
+  "engagement_id": "2fd5f3ab-fcd7-4978-a74c-6c9b4b962f10",
+  "engagement_slug": "report-eng",
+  "evidence": [
+    {
+      "agent_run_id": null,
+      "artifact_type": "HTTP_RESPONSE",
+      "captured_by": null,
+      "classification": "PUBLIC",
+      "endpoint_id": null,
+      "finding_id": "e6fd5103-3554-45a6-92e7-2743e85562ec",
+      "id": "4e68bc9d-84a6-491a-a403-633205942743",
+      "media_type": "text/plain; charset=utf-8",
+      "provenance": {
+        "source": "manual"
+      },
+      "redaction_status": "REDACTED",
+      "sha256": "a1938f0cd0b182f5c31cad37825941b2de0047910a26151e96808b6a2890282f",
+      "size_bytes": 13,
+      "storage_ref": "evidence-report-eng/test1",
+      "target_id": null,
+      "task_id": null,
+      "tool_invocation": null
+    },
+    {
+      "agent_run_id": null,
+      "artifact_type": "LOG",
+      "captured_by": null,
+      "classification": "INTERNAL",
+      "endpoint_id": null,
+      "finding_id": "6f2410f3-cff2-4ef6-a163-5d7b300309ae",
+      "id": "582f11d2-a035-4b91-9232-fc5af2fc0283",
+      "media_type": "text/plain",
+      "provenance": {},
+      "redaction_status": "NOT_REQUIRED",
+      "sha256": "47a9ace910344b224060d691e058430b06275e148268a423e19633296d2916b2",
+      "size_bytes": 11,
+      "storage_ref": "evidence-report-eng/test2",
+      "target_id": null,
+      "task_id": null,
+      "tool_invocation": null
+    }
+  ],
+  "evidence_count": 2,
+  "finding_count": 2,
+  "findings": [
+    {
+      "confidence": "HIGH",
+      "description": "Another finding for report generation.",
+      "endpoint_id": null,
+      "id": "6f2410f3-cff2-4ef6-a163-5d7b300309ae",
+      "reviewed_at": null,
+      "reviewed_by": "",
+      "severity": "MEDIUM",
+      "status": "CONFIRMED",
+      "target_id": null,
+      "task_ids": [],
+      "title": "Second test finding",
+      "validation_rationale": ""
+    },
+    {
+      "confidence": "MEDIUM",
+      "description": "A finding used for report generation testing.",
+      "endpoint_id": null,
+      "id": "e6fd5103-3554-45a6-92e7-2743e85562ec",
+      "reviewed_at": null,
+      "reviewed_by": "",
+      "severity": "HIGH",
+      "status": "CONFIRMED",
+      "target_id": null,
+      "task_ids": [],
+      "title": "Test finding for report",
+      "validation_rationale": ""
+    }
+  ],
+  "generated_at": "2026-12-20T08:36:14.031232+00:00",
+  "generated_by": "lead",
+  "manifest_path": "engagements/report-eng/reports/e93971fa-5de7-46fa-a7ee-61a32279006b/manifest.json",
+  "report_id": "e93971fa-5de7-46fa-a7ee-61a32279006b",
+  "report_path": "engagements/report-eng/reports/e93971fa-5de7-46fa-a7ee-61a32279006b/report.md",
+  "schema_version": 1,
+  "source_hash": "5f610d08982163e14b1a589f193c395e11eea032f1fa56b1ca941ad77db47472",
+  "template": "EXECUTIVE",
+  "title": "Executive Summary"
+}
