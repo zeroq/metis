@@ -56,6 +56,7 @@ def create_evidence_artifact(
     task_id=None,
     finding_id=None,
     endpoint_id=None,
+    target_id=None,
     derived_from: EvidenceArtifact | None = None,
     derivation_reason: str = "",
     evidence_id: str | uuid.UUID | None = None,
@@ -115,6 +116,37 @@ def create_evidence_artifact(
         evidence_id=str(artifact_id),
     )
 
+    def _validate_existing_link(model, value, field_name):
+        """Reject references to records that exist in another engagement.
+
+        Nonexistent IDs remain accepted for forward-compatible artifact
+        ingestion, but an existing record must match the artifact's
+        engagement (AGENTS.md §7.3, §8.4).
+        """
+        if value is None:
+            return None
+        try:
+            value_uuid = value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValidationError({field_name: "Must be a valid UUID."}) from exc
+        record = model.objects.filter(pk=value_uuid).first()
+        if record is not None and getattr(record, "engagement_id", None) != engagement.id:
+            raise ValidationError(
+                {field_name: "Linked record must belong to the same engagement."}
+            )
+        return value_uuid
+
+    from apps.tasks.models import Task
+
+    task_id = _validate_existing_link(Task, task_id, "task_id")
+    finding_id = _validate_existing_link(EvidenceArtifact._meta.apps.get_model("findings", "Finding"), finding_id, "finding_id")
+    endpoint_id = _validate_existing_link(
+        EvidenceArtifact._meta.apps.get_model("targets", "Endpoint"), endpoint_id, "endpoint_id"
+    )
+    target_id = _validate_existing_link(
+        EvidenceArtifact._meta.apps.get_model("targets", "Target"), target_id, "target_id"
+    )
+
     artifact = EvidenceArtifact(
         id=artifact_id,
         engagement=engagement,
@@ -135,6 +167,7 @@ def create_evidence_artifact(
         task_id=task_id,
         finding_id=finding_id,
         endpoint_id=endpoint_id,
+        target_id=target_id,
         derived_from=derived_from,
         derivation_reason=derivation_reason,
     )
@@ -161,6 +194,7 @@ def create_evidence_artifact(
         "task_id": str(task_id) if task_id else None,
         "finding_id": str(finding_id) if finding_id else None,
         "endpoint_id": str(endpoint_id) if endpoint_id else None,
+        "target_id": str(target_id) if target_id else None,
     }
 
     def optional_uuid(value):
@@ -213,6 +247,11 @@ def create_tool_output_artifact(
     invocation,
     stream: str,
     content: str,
+    task_id=None,
+    finding_id=None,
+    endpoint_id=None,
+    target_id=None,
+    agent_run_id=None,
     storage: LocalEvidenceStorage | None = None,
 ) -> EvidenceArtifact:
     """Capture stdout/stderr from a tool invocation as original evidence."""
@@ -237,6 +276,11 @@ def create_tool_output_artifact(
         tool_invocation=invocation,
         tool_id=invocation.tool_id,
         tool_version=invocation.tool_version,
+        task_id=task_id,
+        finding_id=finding_id,
+        endpoint_id=endpoint_id,
+        target_id=target_id,
+        agent_run_id=agent_run_id,
         storage=storage,
     )
 
@@ -248,6 +292,10 @@ def create_agent_output_artifact(
     content: str,
     stream_label: str = "output",
     captured_by=None,
+    task_id=None,
+    finding_id=None,
+    endpoint_id=None,
+    target_id=None,
     storage: LocalEvidenceStorage | None = None,
 ) -> EvidenceArtifact:
     """Capture agent-run output as original evidence linked to the agent run ID."""
@@ -264,6 +312,10 @@ def create_agent_output_artifact(
         captured_by=captured_by,
         capture_source=EvidenceArtifact.CaptureSource.AGENT,
         agent_run_id=agent_run_id,
+        task_id=task_id,
+        finding_id=finding_id,
+        endpoint_id=endpoint_id,
+        target_id=target_id,
         storage=storage,
     )
 

@@ -119,6 +119,44 @@ export function EngagementDetailPage() {
             }
           />
 
+          <nav
+            aria-label="Engagement workspaces"
+            className="mb-6 flex flex-wrap gap-2"
+          >
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
+              )}/targets`}
+              className={buttonClassName("secondary")}
+            >
+              Targets &amp; endpoints
+            </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
+              )}/evidence`}
+              className={buttonClassName("secondary")}
+            >
+              Evidence browser
+            </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
+              )}/findings`}
+              className={buttonClassName("secondary")}
+            >
+              Findings
+            </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
+              )}/approvals`}
+              className={buttonClassName("secondary")}
+            >
+              Approvals
+            </Link>
+          </nav>
+
           <div className="grid gap-6 lg:grid-cols-2">
             <Card title="Engagement metadata">
               <dl className="grid gap-4 text-sm sm:grid-cols-2">

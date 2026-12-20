@@ -2,13 +2,17 @@ import { Route, Routes } from "react-router-dom";
 
 import { Layout } from "../components/Layout";
 import { RequireAuth } from "../components/RequireAuth";
+import { ApprovalsPage } from "../pages/ApprovalsPage";
 import { DashboardPage } from "../pages/DashboardPage";
 import { EngagementDetailPage } from "../pages/EngagementDetailPage";
 import { EngagementEditPage } from "../pages/EngagementEditPage";
 import { EngagementNewPage } from "../pages/EngagementNewPage";
 import { EngagementsPage } from "../pages/EngagementsPage";
+import { EvidencePage } from "../pages/EvidencePage";
+import { FindingsPage } from "../pages/FindingsPage";
 import { LoginPage } from "../pages/LoginPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
+import { TargetsPage } from "../pages/TargetsPage";
 import { TaskDetailPage } from "../pages/TaskDetailPage";
 
 export function AppRoutes() {
@@ -28,6 +32,22 @@ export function AppRoutes() {
           <Route
             path="engagements/:slug/tasks/:taskId"
             element={<TaskDetailPage />}
+          />
+          <Route
+            path="engagements/:slug/targets"
+            element={<TargetsPage />}
+          />
+          <Route
+            path="engagements/:slug/evidence"
+            element={<EvidencePage />}
+          />
+          <Route
+            path="engagements/:slug/findings"
+            element={<FindingsPage />}
+          />
+          <Route
+            path="engagements/:slug/approvals"
+            element={<ApprovalsPage />}
           />
           <Route path="*" element={<NotFoundPage />} />
         </Route>

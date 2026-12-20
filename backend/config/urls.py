@@ -1,4 +1,5 @@
 from apps.agents.views import AgentMessageViewSet
+from apps.approvals.views import ApprovalRequestViewSet
 from apps.engagements.views import (
     AuditEventViewSet,
     EngagementViewSet,
@@ -6,6 +7,8 @@ from apps.engagements.views import (
 )
 from apps.events.views import EventViewSet
 from apps.evidence.views import EvidenceViewSet
+from apps.findings.views import FindingViewSet
+from apps.targets.views import EndpointViewSet, TargetViewSet
 from apps.tasks.views import TaskViewSet
 from django.contrib import admin
 from django.http import JsonResponse
@@ -31,6 +34,26 @@ evidence_detail = EvidenceViewSet.as_view({"get": "retrieve"})
 evidence_verify = EvidenceViewSet.as_view({"get": "verify"})
 evidence_content = EvidenceViewSet.as_view({"get": "content"})
 evidence_derive = EvidenceViewSet.as_view({"post": "derive"})
+target_list = TargetViewSet.as_view({"get": "list", "post": "create"})
+target_detail = TargetViewSet.as_view(
+    {"get": "retrieve", "put": "update", "patch": "partial_update"}
+)
+endpoint_list = EndpointViewSet.as_view({"get": "list", "post": "create"})
+endpoint_detail = EndpointViewSet.as_view(
+    {"get": "retrieve", "put": "update", "patch": "partial_update"}
+)
+finding_list = FindingViewSet.as_view({"get": "list", "post": "create"})
+finding_detail = FindingViewSet.as_view(
+    {"get": "retrieve", "put": "update", "patch": "partial_update"}
+)
+finding_transition = FindingViewSet.as_view({"post": "transition"})
+finding_transitions = FindingViewSet.as_view({"get": "transitions"})
+finding_challenges = FindingViewSet.as_view({"get": "challenges", "post": "challenges"})
+finding_challenge_resolve = FindingViewSet.as_view({"post": "resolve_challenge"})
+approval_list = ApprovalRequestViewSet.as_view({"get": "list", "post": "create"})
+approval_detail = ApprovalRequestViewSet.as_view({"get": "retrieve"})
+approval_decide = ApprovalRequestViewSet.as_view({"post": "decide"})
+approval_cancel = ApprovalRequestViewSet.as_view({"post": "cancel"})
 event_list = EventViewSet.as_view({"get": "list"})
 event_detail = EventViewSet.as_view({"get": "retrieve"})
 task_list = TaskViewSet.as_view({"get": "list", "post": "create"})
@@ -89,6 +112,76 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/content/",
         evidence_content,
         name="engagement-evidence-content",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/targets/",
+        target_list,
+        name="engagement-target-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/targets/<uuid:pk>/",
+        target_detail,
+        name="engagement-target-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/endpoints/",
+        endpoint_list,
+        name="engagement-endpoint-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/endpoints/<uuid:pk>/",
+        endpoint_detail,
+        name="engagement-endpoint-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/findings/",
+        finding_list,
+        name="engagement-finding-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/findings/<uuid:pk>/",
+        finding_detail,
+        name="engagement-finding-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/findings/<uuid:pk>/transition/",
+        finding_transition,
+        name="engagement-finding-transition",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/findings/<uuid:pk>/transitions/",
+        finding_transitions,
+        name="engagement-finding-transitions",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/findings/<uuid:pk>/challenges/",
+        finding_challenges,
+        name="engagement-finding-challenges",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/findings/<uuid:pk>/challenges/<uuid:challenge_id>/resolve/",
+        finding_challenge_resolve,
+        name="engagement-finding-challenge-resolve",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/approvals/",
+        approval_list,
+        name="engagement-approval-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/approvals/<uuid:pk>/",
+        approval_detail,
+        name="engagement-approval-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/approvals/<uuid:pk>/decide/",
+        approval_decide,
+        name="engagement-approval-decide",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/approvals/<uuid:pk>/cancel/",
+        approval_cancel,
+        name="engagement-approval-cancel",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/events/",

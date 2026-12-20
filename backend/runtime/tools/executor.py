@@ -3,6 +3,8 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from apps.approvals import services as approval_services
+from apps.approvals.services import ApprovalError
 from apps.engagements.models import Engagement
 from apps.engagements.scope import ScopeValidator
 from apps.evidence.services import create_tool_output_artifact
@@ -37,6 +39,12 @@ class ToolInvocationRequest:
     mcp_tool_name: str | None = None
     mcp_arguments: dict[str, Any] | None = None
     approved: bool = False
+    approval_request_id: str | None = None
+    task_id: str | None = None
+    finding_id: str | None = None
+    endpoint_id: str | None = None
+    target_id: str | None = None
+    agent_run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -128,10 +136,28 @@ class ToolExecutor:
             )
 
         # 3. Human approval gate (Section 8.2)
-        if spec["requires_approval"] and not request.approved:
-            raise ToolPolicyViolation(
-                f"Tool '{request.tool_id}' requires explicit human approval before execution."
-            )
+        approval_request = None
+        if spec["requires_approval"]:
+            if request.approval_request_id:
+                action = approval_services.canonical_tool_action(
+                    tool_id=request.tool_id,
+                    targets=request.targets,
+                    args=request.args,
+                    mcp_tool_name=request.mcp_tool_name,
+                    mcp_arguments=request.mcp_arguments,
+                )
+                try:
+                    approval_request = approval_services.resolve_approval_for_action(
+                        engagement=self.engagement,
+                        approval_request_id=request.approval_request_id,
+                        action=action,
+                    )
+                except ApprovalError as exc:
+                    raise ToolPolicyViolation(str(exc)) from exc
+            elif not request.approved:
+                raise ToolPolicyViolation(
+                    f"Tool '{request.tool_id}' requires explicit human approval before execution."
+                )
 
         # 4. Deterministic scope check (Section 8.1)
         if len(request.targets) > limits.max_targets:
@@ -155,7 +181,7 @@ class ToolExecutor:
                 f"Tool '{request.tool_id}' declares unsupported isolation '{isolation}'."
             )
 
-        return limits
+        return limits, approval_request
 
     def _validate_mcp_request(
         self, request: ToolInvocationRequest, spec: dict
@@ -225,6 +251,11 @@ class ToolExecutor:
                     "mcp_arguments": request.mcp_arguments or {},
                 },
                 approved=request.approved,
+                task_id=request.task_id,
+                finding_id=request.finding_id,
+                endpoint_id=request.endpoint_id,
+                target_id=request.target_id,
+                agent_run_id=request.agent_run_id,
             )
         except Exception:
             logger.exception("Failed to persist tool invocation audit record.")
@@ -262,6 +293,11 @@ class ToolExecutor:
                     invocation=invocation,
                     stream=stream,
                     content=content,
+                    task_id=invocation.task_id,
+                    finding_id=invocation.finding_id,
+                    endpoint_id=invocation.endpoint_id,
+                    target_id=invocation.target_id,
+                    agent_run_id=invocation.agent_run_id,
                     storage=storage,
                 )
                 setattr(invocation, f"{stream}_ref", artifact.storage_ref)
@@ -326,7 +362,13 @@ class ToolExecutor:
         try:
             tool = self._load_tool(request)
             self._record_tool_metadata(invocation, tool, request)
-            limits = self._validate_request(request, tool)
+            limits, approval_request = self._validate_request(request, tool)
+            if invocation is not None and approval_request is not None:
+                invocation.approval_request = approval_request
+                invocation.approved = True
+                self._save_invocation(
+                    invocation, ["approval_request", "approved"]
+                )
             result = self._run(request, tool, limits, invocation)
         except ToolPolicyViolation as exc:
             self._finish_invocation(invocation, status=ToolInvocation.Status.BLOCKED, error_message=str(exc))

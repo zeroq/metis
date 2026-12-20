@@ -24,7 +24,10 @@ class Capability:
     READ_EVIDENCE = "evidence.read"
     CAPTURE_EVIDENCE = "evidence.capture"
     MANAGE_TASKS = "tasks.manage"
+    MANAGE_TARGETS = "targets.manage"
+    MANAGE_FINDINGS = "findings.manage"
     REVIEW_FINDINGS = "findings.review"
+    APPROVE_ACTIONS = "approvals.decide"
 
 
 ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
@@ -37,7 +40,10 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
             Capability.READ_EVIDENCE,
             Capability.CAPTURE_EVIDENCE,
             Capability.MANAGE_TASKS,
+            Capability.MANAGE_TARGETS,
+            Capability.MANAGE_FINDINGS,
             Capability.REVIEW_FINDINGS,
+            Capability.APPROVE_ACTIONS,
         }
     ),
     EngagementRole.OPERATOR: frozenset(
@@ -47,6 +53,8 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
             Capability.READ_EVIDENCE,
             Capability.CAPTURE_EVIDENCE,
             Capability.MANAGE_TASKS,
+            Capability.MANAGE_TARGETS,
+            Capability.MANAGE_FINDINGS,
         }
     ),
     EngagementRole.REVIEWER: frozenset(
@@ -157,6 +165,21 @@ def can_review_findings(user, engagement) -> bool:
 def can_manage_tasks(user, engagement) -> bool:
     """Whether the user may create tasks and change task state."""
     return has_engagement_capability(user, engagement, Capability.MANAGE_TASKS)
+
+
+def can_manage_targets(user, engagement) -> bool:
+    """Whether the user may discover or update targets and endpoints."""
+    return has_engagement_capability(user, engagement, Capability.MANAGE_TARGETS)
+
+
+def can_manage_findings(user, engagement) -> bool:
+    """Whether the user may create or edit candidate findings."""
+    return has_engagement_capability(user, engagement, Capability.MANAGE_FINDINGS)
+
+
+def can_approve_actions(user, engagement) -> bool:
+    """Whether the user may decide action-bound approval requests."""
+    return has_engagement_capability(user, engagement, Capability.APPROVE_ACTIONS)
 
 
 class EngagementObjectPermission(BasePermission):

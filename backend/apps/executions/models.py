@@ -39,6 +39,18 @@ class ToolInvocation(models.Model):
     targets = models.JSONField(default=list, blank=True)
     arguments = models.JSONField(default=dict, blank=True)
     approved = models.BooleanField(default=False)
+    approval_request = models.ForeignKey(
+        "approvals.ApprovalRequest",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="tool_invocations",
+    )
+    task_id = models.UUIDField(null=True, blank=True, db_index=True)
+    finding_id = models.UUIDField(null=True, blank=True, db_index=True)
+    endpoint_id = models.UUIDField(null=True, blank=True, db_index=True)
+    target_id = models.UUIDField(null=True, blank=True, db_index=True)
+    agent_run_id = models.UUIDField(null=True, blank=True, db_index=True)
 
     status = models.CharField(
         max_length=20,

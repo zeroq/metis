@@ -17,6 +17,8 @@ from dataclasses import asdict, replace
 
 from apps.agents import services as agent_services
 from apps.agents.models import AgentRun
+from apps.events.sanitize import sanitize_data
+from apps.evidence.services import create_agent_output_artifact
 from apps.gitstore.catalog import CatalogRegistry
 from apps.tasks.models import Task
 from django.conf import settings
@@ -428,4 +430,14 @@ def execute_agent_run(
     usage = {}
     if response.usage is not None:
         usage = asdict(response.usage)
+    try:
+        create_agent_output_artifact(
+            engagement=run.engagement,
+            agent_run_id=run.id,
+            content=json.dumps(sanitize_data(output), sort_keys=True, default=str),
+            stream_label="structured_output",
+            task_id=task.id,
+        )
+    except Exception:
+        logger.exception("Failed to capture agent run output evidence.")
     return agent_services.complete_run(run_id=run.id, output=output, usage=usage)

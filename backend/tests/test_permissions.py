@@ -78,6 +78,8 @@ def test_engagement_role_capability_matrix(people, engagement):
             Capability.READ_EVIDENCE,
             Capability.CAPTURE_EVIDENCE,
             Capability.MANAGE_TASKS,
+            Capability.MANAGE_TARGETS,
+            Capability.MANAGE_FINDINGS,
         },
         "reviewer": {
             Capability.VIEW_ENGAGEMENT,

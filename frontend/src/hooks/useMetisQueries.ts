@@ -2,10 +2,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { metisApi } from "../services/metisApi";
 import type {
+  ApprovalCreateInput,
   CreateEngagementInput,
+  EndpointCreateInput,
   EvidenceCreateInput,
+  FindingCreateInput,
+  FindingTransitionInput,
   LoginInput,
   ScopeRuleInput,
+  TargetCreateInput,
   TaskCreateInput,
   TaskStatus,
   TaskUpdateInput,
@@ -27,6 +32,10 @@ export const queryKeys = {
     ["engagements", slug, "tasks", { status: status ?? null }] as const,
   task: (slug: string, taskId: string) =>
     ["engagements", slug, "task", taskId] as const,
+  targets: (slug: string) => ["engagements", slug, "targets"] as const,
+  endpoints: (slug: string) => ["engagements", slug, "endpoints"] as const,
+  findings: (slug: string) => ["engagements", slug, "findings"] as const,
+  approvals: (slug: string) => ["engagements", slug, "approvals"] as const,
 };
 
 export function useSession() {
@@ -125,10 +134,20 @@ export function useTask(slug: string, taskId: string) {
   });
 }
 
-export function useEvidence(slug: string) {
+export function useEvidence(
+  slug: string,
+  options: { target_id?: string; finding_id?: string; classification?: string } = {},
+) {
   return useQuery({
-    queryKey: queryKeys.evidence(slug),
-    queryFn: () => metisApi.listEvidence(slug),
+    queryKey: [
+      ...queryKeys.evidence(slug),
+      {
+        target_id: options.target_id ?? null,
+        finding_id: options.finding_id ?? null,
+        classification: options.classification ?? null,
+      },
+    ],
+    queryFn: () => metisApi.listEvidence(slug, options),
     enabled: Boolean(slug),
   });
 }
@@ -263,6 +282,179 @@ export function useVerifyEvidence(slug: string) {
       metisApi.verifyEvidence(slug, evidenceId),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: queryKeys.evidence(slug) });
+    },
+  });
+}
+
+export function useTargets(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.targets(slug),
+    queryFn: () => metisApi.listTargets(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useEndpoints(slug: string, targetId?: string) {
+  return useQuery({
+    queryKey: [...queryKeys.endpoints(slug), { targetId: targetId ?? null }],
+    queryFn: () => metisApi.listEndpoints(slug, targetId),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useCreateTarget(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: TargetCreateInput) => metisApi.createTarget(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.targets(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useCreateEndpoint(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: EndpointCreateInput) =>
+      metisApi.createEndpoint(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.endpoints(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.targets(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useFindings(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.findings(slug),
+    queryFn: () => metisApi.listFindings(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useCreateFinding(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: FindingCreateInput) =>
+      metisApi.createFinding(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.findings(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useTransitionFinding(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      findingId,
+      input,
+    }: {
+      findingId: string;
+      input: FindingTransitionInput;
+    }) => metisApi.transitionFinding(slug, findingId, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.findings(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useCreateFindingChallenge(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      findingId,
+      input,
+    }: {
+      findingId: string;
+      input: { message: string; kind?: string; agent_name?: string };
+    }) => metisApi.createFindingChallenge(slug, findingId, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.findings(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useResolveFindingChallenge(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      findingId,
+      challengeId,
+      input,
+    }: {
+      findingId: string;
+      challengeId: string;
+      input: { resolution: string; status?: string };
+    }) => metisApi.resolveFindingChallenge(slug, findingId, challengeId, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.findings(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useApprovals(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.approvals(slug),
+    queryFn: () => metisApi.listApprovals(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useCreateApproval(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ApprovalCreateInput) =>
+      metisApi.createApproval(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.approvals(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useDecideApproval(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      approvalId,
+      input,
+    }: {
+      approvalId: string;
+      input: { decision: "APPROVED" | "DENIED"; rationale?: string };
+    }) => metisApi.decideApproval(slug, approvalId, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.approvals(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useCancelApproval(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (approvalId: string) => metisApi.cancelApproval(slug, approvalId),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.approvals(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
     },
   });
 }

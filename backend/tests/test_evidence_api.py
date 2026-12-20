@@ -289,3 +289,137 @@ def test_evidence_integrity_verification_and_content(client, users, engagement, 
         f"/api/engagements/evidence-eng/evidence/{artifact_id}/verify/"
     )
     assert gone.data["valid"] is False
+
+
+def test_evidence_links_filters_derived_inheritance_and_cross_engagement_guards(
+    client, users, engagement, metis_repos
+):
+    from apps.targets import services as target_services
+    from apps.tasks.models import Task
+
+    client.force_authenticate(user=users["operator"])
+    task = Task.objects.create(engagement=engagement, title="Capture proof")
+
+    target_response = client.post(
+        "/api/engagements/evidence-eng/targets/",
+        {"kind": "DOMAIN", "identifier": "app.evidence-eng.local"},
+        format="json",
+    )
+    assert target_response.status_code == 201, target_response.data
+    target_id = target_response.data["id"]
+
+    finding_response = client.post(
+        "/api/engagements/evidence-eng/findings/",
+        {
+            "title": "Verbose error leak",
+            "severity": "LOW",
+            "confidence": "MEDIUM",
+            "target_id": target_id,
+        },
+        format="json",
+    )
+    assert finding_response.status_code == 201, finding_response.data
+    finding_id = finding_response.data["id"]
+
+    captured = client.post(
+        "/api/engagements/evidence-eng/evidence/",
+        {
+            "text": "500 stack trace token=secret",
+            "artifact_type": "LOG",
+            "classification": "SENSITIVE",
+            "target_id": target_id,
+            "finding_id": finding_id,
+            "task_id": str(task.id),
+        },
+        format="json",
+    )
+    assert captured.status_code == 201, captured.data
+    assert captured.data["target_id"] == target_id
+    assert captured.data["finding_id"] == finding_id
+    assert captured.data["task_id"] == str(task.id)
+
+    other_artifact = client.post(
+        "/api/engagements/evidence-eng/evidence/",
+        {
+            "text": "public banner",
+            "artifact_type": "OTHER",
+            "classification": "PUBLIC",
+        },
+        format="json",
+    )
+    assert other_artifact.status_code == 201, other_artifact.data
+
+    by_target = client.get(
+        "/api/engagements/evidence-eng/evidence/", {"target_id": target_id}
+    )
+    assert by_target.status_code == 200
+    assert [item["id"] for item in by_target.data["results"]] == [captured.data["id"]]
+
+    by_finding = client.get(
+        "/api/engagements/evidence-eng/evidence/", {"finding_id": finding_id}
+    )
+    assert [item["id"] for item in by_finding.data["results"]] == [
+        captured.data["id"]
+    ]
+
+    by_classification = client.get(
+        "/api/engagements/evidence-eng/evidence/", {"classification": "PUBLIC"}
+    )
+    assert [item["id"] for item in by_classification.data["results"]] == [
+        other_artifact.data["id"]
+    ]
+
+    derived = client.post(
+        "/api/engagements/evidence-eng/evidence/derive/",
+        {
+            "text": "500 stack trace token=[REDACTED]",
+            "artifact_type": "LOG",
+            "classification": "SENSITIVE",
+            "derived_from": captured.data["id"],
+            "derivation_reason": "Redact credential before sharing.",
+        },
+        format="json",
+    )
+    assert derived.status_code == 201, derived.data
+    assert derived.data["derived_from"] == captured.data["id"]
+    assert derived.data["target_id"] == target_id
+    assert derived.data["finding_id"] == finding_id
+    assert derived.data["task_id"] == str(task.id)
+    assert derived.data["agent_run_id"] == captured.data["agent_run_id"]
+
+    other = Engagement.objects.create(
+        slug="cross-link-eng",
+        name="Cross engagement",
+        status=Engagement.Status.ACTIVE,
+        created_by=users["lead"],
+    )
+    other_target, _ = target_services.discover_target(
+        engagement=other,
+        actor=users["lead"],
+        data={"kind": "DOMAIN", "identifier": "other.cross-link.local"},
+    )
+    other_endpoint, _ = target_services.discover_endpoint(
+        engagement=other,
+        actor=users["lead"],
+        data={"target_id": other_target.id, "path": "/"},
+    )
+    for field, value in (
+        ("target_id", str(other_target.id)),
+        ("endpoint_id", str(other_endpoint.id)),
+    ):
+        rejected = client.post(
+            "/api/engagements/evidence-eng/evidence/",
+            {"text": "cross-link attempt", field: value},
+            format="json",
+        )
+        assert rejected.status_code == 400, rejected.data
+        assert field in rejected.data
+
+    other_task = Task.objects.create(engagement=other, title="Other work")
+    rejected_task = client.post(
+        "/api/engagements/evidence-eng/evidence/",
+        {"text": "cross task", "task_id": str(other_task.id)},
+        format="json",
+    )
+    assert rejected_task.status_code == 400
+    assert "task_id" in rejected_task.data

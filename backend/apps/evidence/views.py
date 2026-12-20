@@ -48,6 +48,7 @@ class EvidenceArtifactSerializer(serializers.ModelSerializer):
             "task_id",
             "finding_id",
             "endpoint_id",
+            "target_id",
             "derived_from",
             "derivation_reason",
             "created_at",
@@ -82,6 +83,7 @@ class EvidenceCreateSerializer(serializers.Serializer):
     task_id = serializers.UUIDField(required=False, allow_null=True)
     finding_id = serializers.UUIDField(required=False, allow_null=True)
     endpoint_id = serializers.UUIDField(required=False, allow_null=True)
+    target_id = serializers.UUIDField(required=False, allow_null=True)
     derived_from = serializers.UUIDField(required=False, allow_null=True)
     derivation_reason = serializers.CharField(
         required=False, allow_blank=True, default=""
@@ -132,9 +134,22 @@ class EvidenceViewSet(
             raise PermissionDenied("You do not have access to this engagement.")
 
     def get_queryset(self):
-        return self.engagement.evidence_artifacts.select_related(
-            "captured_by", "derived_from"
+        queryset = self.engagement.evidence_artifacts.select_related(
+            "captured_by", "derived_from", "tool_invocation"
         ).order_by("-created_at")
+        for param, field in (
+            ("task_id", "task_id"),
+            ("finding_id", "finding_id"),
+            ("endpoint_id", "endpoint_id"),
+            ("target_id", "target_id"),
+            ("artifact_type", "artifact_type"),
+            ("classification", "classification"),
+            ("capture_source", "capture_source"),
+        ):
+            value = self.request.query_params.get(param)
+            if value:
+                queryset = queryset.filter(**{field: value})
+        return queryset
 
     def get_serializer_class(self):
         if self.action == "create":
@@ -173,6 +188,7 @@ class EvidenceViewSet(
                 task_id=data.get("task_id"),
                 finding_id=data.get("finding_id"),
                 endpoint_id=data.get("endpoint_id"),
+                target_id=data.get("target_id"),
                 derived_from=derived_from,
                 derivation_reason=data.get("derivation_reason", ""),
             )
@@ -223,6 +239,11 @@ class EvidenceViewSet(
                 provenance=data.get("provenance"),
                 captured_by=request.user,
                 capture_source=EvidenceArtifact.CaptureSource.HUMAN,
+                task_id=data.get("task_id", original.task_id),
+                finding_id=data.get("finding_id", original.finding_id),
+                endpoint_id=data.get("endpoint_id", original.endpoint_id),
+                target_id=data.get("target_id", original.target_id),
+                agent_run_id=data.get("agent_run_id", original.agent_run_id),
                 derived_from=original,
                 derivation_reason=data["derivation_reason"],
             )

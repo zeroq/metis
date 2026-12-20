@@ -1,12 +1,21 @@
 import { apiRequest, buildQuery } from "../lib/apiClient";
 import type {
+  ApprovalCreateInput,
+  ApprovalRequest,
   AuditEvent,
   CollaborationEvent,
   CreateEngagementInput,
   Engagement,
   EvidenceArtifact,
   EvidenceCreateInput,
+  Endpoint,
+  EndpointCreateInput,
   EvidenceVerification,
+  Finding,
+  FindingChallenge,
+  FindingCreateInput,
+  FindingTransition,
+  FindingTransitionInput,
   HealthStatus,
   LoginInput,
   PaginatedResponse,
@@ -16,6 +25,8 @@ import type {
   Task,
   TaskCreateInput,
   TaskStatus,
+  Target,
+  TargetCreateInput,
   TaskUpdateInput,
   UpdateEngagementInput,
 } from "../types/api";
@@ -135,9 +146,20 @@ export const metisApi = {
       { method: "PATCH", body: input },
     ),
 
-  listEvidence: (slug: string, page?: number) =>
+  listEvidence: (
+    slug: string,
+    options: {
+      page?: number;
+      task_id?: string;
+      finding_id?: string;
+      endpoint_id?: string;
+      target_id?: string;
+      classification?: string;
+      capture_source?: string;
+    } = {},
+  ) =>
     apiRequest<PaginatedResponse<EvidenceArtifact>>(
-      `${engagementPath(slug)}/evidence/${listParams(page)}`,
+      `${engagementPath(slug)}/evidence/${buildQuery(options)}`,
     ),
 
   getEvidence: (slug: string, evidenceId: string) =>
@@ -166,5 +188,105 @@ export const metisApi = {
     apiRequest<Blob>(
       `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/content/`,
       { responseType: "blob" },
+    ),
+
+  listTargets: (slug: string) =>
+    apiRequest<PaginatedResponse<Target>>(
+      `${engagementPath(slug)}/targets/`,
+    ),
+
+  createTarget: (slug: string, input: TargetCreateInput) =>
+    apiRequest<Target>(`${engagementPath(slug)}/targets/`, {
+      method: "POST",
+      body: input,
+    }),
+
+  listEndpoints: (slug: string, targetId?: string) =>
+    apiRequest<PaginatedResponse<Endpoint>>(
+      `${engagementPath(slug)}/endpoints/${buildQuery({ target: targetId })}`,
+    ),
+
+  createEndpoint: (slug: string, input: EndpointCreateInput) =>
+    apiRequest<Endpoint>(`${engagementPath(slug)}/endpoints/`, {
+      method: "POST",
+      body: input,
+    }),
+
+  listFindings: (slug: string) =>
+    apiRequest<PaginatedResponse<Finding>>(
+      `${engagementPath(slug)}/findings/`,
+    ),
+
+  createFinding: (slug: string, input: FindingCreateInput) =>
+    apiRequest<Finding>(`${engagementPath(slug)}/findings/`, {
+      method: "POST",
+      body: input,
+    }),
+
+  transitionFinding: (
+    slug: string,
+    findingId: string,
+    input: FindingTransitionInput,
+  ) =>
+    apiRequest<Finding>(
+      `${engagementPath(slug)}/findings/${encodeURIComponent(findingId)}/transition/`,
+      { method: "POST", body: input },
+    ),
+
+  listFindingTransitions: (slug: string, findingId: string) =>
+    apiRequest<FindingTransition[]>(
+      `${engagementPath(slug)}/findings/${encodeURIComponent(findingId)}/transitions/`,
+    ),
+
+  createFindingChallenge: (
+    slug: string,
+    findingId: string,
+    input: { message: string; kind?: string; agent_name?: string },
+  ) =>
+    apiRequest<FindingChallenge>(
+      `${engagementPath(slug)}/findings/${encodeURIComponent(findingId)}/challenges/`,
+      { method: "POST", body: input },
+    ),
+
+  resolveFindingChallenge: (
+    slug: string,
+    findingId: string,
+    challengeId: string,
+    input: { resolution: string; status?: string },
+  ) =>
+    apiRequest<FindingChallenge>(
+      `${engagementPath(slug)}/findings/${encodeURIComponent(findingId)}/challenges/${encodeURIComponent(challengeId)}/resolve/`,
+      { method: "POST", body: input },
+    ),
+
+  listApprovals: (slug: string) =>
+    apiRequest<PaginatedResponse<ApprovalRequest>>(
+      `${engagementPath(slug)}/approvals/`,
+    ),
+
+  createApproval: (slug: string, input: ApprovalCreateInput) =>
+    apiRequest<ApprovalRequest>(`${engagementPath(slug)}/approvals/`, {
+      method: "POST",
+      body: input,
+    }),
+
+  decideApproval: (
+    slug: string,
+    approvalId: string,
+    input: {
+      decision: "APPROVED" | "DENIED";
+      rationale?: string;
+      constraints?: Record<string, unknown>;
+    },
+  ) =>
+    apiRequest<ApprovalRequest>(
+      `${engagementPath(slug)}/approvals/${encodeURIComponent(approvalId)}/decide/`,
+      { method: "POST", body: input },
+    ),
+
+  cancelApproval: (slug: string, approvalId: string) =>
+    apiRequest<ApprovalRequest>(
+      `${engagementPath(slug)}/approvals/${encodeURIComponent(approvalId)}/cancel/`,
+      { method: "POST" },
     ),
 };

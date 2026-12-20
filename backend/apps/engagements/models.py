@@ -159,6 +159,18 @@ class EngagementAuditEvent(models.Model):
         TASK_INTERRUPTED = "TASK_INTERRUPTED", "Task interrupted"
         EVIDENCE_CAPTURED = "EVIDENCE_CAPTURED", "Evidence captured"
         EVIDENCE_DERIVED = "EVIDENCE_DERIVED", "Evidence derived"
+        TARGET_DISCOVERED = "TARGET_DISCOVERED", "Target discovered"
+        TARGET_UPDATED = "TARGET_UPDATED", "Target updated"
+        ENDPOINT_DISCOVERED = "ENDPOINT_DISCOVERED", "Endpoint discovered"
+        ENDPOINT_UPDATED = "ENDPOINT_UPDATED", "Endpoint updated"
+        FINDING_CREATED = "FINDING_CREATED", "Finding created"
+        FINDING_UPDATED = "FINDING_UPDATED", "Finding updated"
+        FINDING_TRANSITIONED = "FINDING_TRANSITIONED", "Finding transitioned"
+        FINDING_CHALLENGED = "FINDING_CHALLENGED", "Finding challenged"
+        FINDING_CHALLENGE_RESOLVED = "FINDING_CHALLENGE_RESOLVED", "Finding challenge resolved"
+        APPROVAL_REQUESTED = "APPROVAL_REQUESTED", "Approval requested"
+        APPROVAL_DECIDED = "APPROVAL_DECIDED", "Approval decided"
+        APPROVAL_EXPIRED = "APPROVAL_EXPIRED", "Approval expired"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     engagement = models.ForeignKey(

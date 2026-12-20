@@ -91,6 +91,7 @@ class EvidenceArtifact(models.Model):
     task_id = models.UUIDField(null=True, blank=True, db_index=True)
     finding_id = models.UUIDField(null=True, blank=True, db_index=True)
     endpoint_id = models.UUIDField(null=True, blank=True, db_index=True)
+    target_id = models.UUIDField(null=True, blank=True, db_index=True)
 
     # Derived artifacts (e.g. redactions) reference the untouched original.
     derived_from = models.ForeignKey(

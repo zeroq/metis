@@ -32,6 +32,9 @@ INSTALLED_APPS = [
     "apps.events",
     "apps.tasks",
     "apps.agents",
+    "apps.targets",
+    "apps.findings",
+    "apps.approvals",
 ]
 
 MIDDLEWARE = [
@@ -127,6 +130,11 @@ METIS_OPENAI_API_KEY_ENV = os.environ.get("METIS_OPENAI_API_KEY_ENV", "OPENAI_AP
 METIS_PROVIDER_MAX_RETRIES = int(os.environ.get("METIS_PROVIDER_MAX_RETRIES", "2"))
 METIS_PROVIDER_TIMEOUT_SECONDS = float(
     os.environ.get("METIS_PROVIDER_TIMEOUT_SECONDS", "60")
+)
+
+# Action-bound approval requests expire even if a human never responds.
+METIS_APPROVAL_TTL_SECONDS = float(
+    os.environ.get("METIS_APPROVAL_TTL_SECONDS", "86400")
 )
 
 # Tool execution hardening (Sections 8.3)
