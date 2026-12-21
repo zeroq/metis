@@ -169,6 +169,7 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
     # The model received validated tool schemas and the tool result in turn 2.
     first_request = provider.requests[0]
     assert first_request.tool_choice == "auto"
+    assert first_request.response_format is None
     assert [tool["name"] for tool in first_request.tools] == ["httpx", "mcp__fetch"]
     httpx_def = next(tool for tool in first_request.tools if tool["name"] == "httpx")
     assert "targets" in httpx_def["parameters"]["required"]

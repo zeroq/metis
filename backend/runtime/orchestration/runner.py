@@ -673,7 +673,10 @@ def execute_agent_run(
         )
         if tool_definitions:
             request = replace(request, tools=tool_definitions, tool_choice="auto")
-        if structured_supported:
+        elif structured_supported:
+            # Some providers/models suppress tool calls when a strict JSON
+            # response_format is supplied alongside tools. Prefer real tool
+            # execution and parse the final JSON text from the prompt contract.
             request = replace(
                 request,
                 response_format={
