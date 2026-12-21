@@ -207,6 +207,8 @@ export interface Task {
   priority: TaskPriority;
   owner: string | null;
   assigned_agent: string;
+  provider: string;
+  model: string;
   scope: string;
   depends_on: string[];
   created_by: string | null;
@@ -220,6 +222,8 @@ export interface TaskCreateInput {
   priority?: TaskPriority;
   owner?: string | null;
   assigned_agent?: string;
+  provider?: string;
+  model?: string;
   scope?: string;
   depends_on?: string[];
 }
@@ -230,6 +234,8 @@ export interface TaskUpdateInput {
   priority?: TaskPriority;
   owner?: string | null;
   assigned_agent?: string;
+  provider?: string;
+  model?: string;
   scope?: string;
   depends_on?: string[];
   status?: TaskStatus;

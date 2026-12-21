@@ -119,7 +119,7 @@ class Worker:
             if shutdown_grace_seconds is None
             else shutdown_grace_seconds
         )
-        self.provider_factory = provider_factory or (lambda: get_provider())
+        self.provider_factory = provider_factory or get_provider
         self.catalog = catalog
         self.heartbeat_path = heartbeat_path or settings.METIS_WORKER_HEARTBEAT_FILE
         self._executor: ThreadPoolExecutor | None = None

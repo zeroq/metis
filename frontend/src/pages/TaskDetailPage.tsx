@@ -11,6 +11,7 @@ import {
 import { PageHeader, StatusBadge } from "../components/ui/StatusBadge";
 import { useTask, useTasks, useUpdateTask } from "../hooks/useMetisQueries";
 import { getErrorMessage } from "../lib/errors";
+import { openRouterModels, providerOptions } from "../lib/providers";
 import { formatDateTime } from "../lib/format";
 import type { Task, TaskPriority, TaskStatus } from "../types/api";
 
@@ -37,6 +38,8 @@ function TaskDetailForm({ slug, task }: { slug: string; task: Task }) {
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
   const [owner, setOwner] = useState(task.owner ?? "");
   const [assignedAgent, setAssignedAgent] = useState(task.assigned_agent);
+  const [provider, setProvider] = useState(task.provider ?? "");
+  const [modelName, setModelName] = useState(task.model ?? "");
   const [scope, setScope] = useState(task.scope);
   const [dependsOn, setDependsOn] = useState<string[]>(task.depends_on);
   const [rationale, setRationale] = useState("");
@@ -57,6 +60,8 @@ function TaskDetailForm({ slug, task }: { slug: string; task: Task }) {
         priority,
         owner: owner.trim() ? owner.trim() : null,
         assigned_agent: assignedAgent,
+        provider,
+        model: modelName,
         scope,
         depends_on: dependsOn,
         rationale,
@@ -179,6 +184,55 @@ function TaskDetailForm({ slug, task }: { slug: string; task: Task }) {
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <label
+                htmlFor="task-detail-provider"
+                className="mb-1 block text-sm font-medium text-slate-700"
+              >
+                Provider
+              </label>
+              <select
+                id="task-detail-provider"
+                value={provider}
+                onChange={(event) => setProvider(event.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              >
+                {providerOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="task-detail-model"
+                className="mb-1 block text-sm font-medium text-slate-700"
+              >
+                Model
+              </label>
+              <input
+                id="task-detail-model"
+                value={modelName}
+                list={
+                  provider === "openrouter"
+                    ? "task-detail-openrouter-models"
+                    : undefined
+                }
+                onChange={(event) => setModelName(event.target.value)}
+                placeholder={
+                  provider === "openrouter"
+                    ? "Select or type an OpenRouter model"
+                    : "Worker/default model"
+                }
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              />
+              <datalist id="task-detail-openrouter-models">
+                {openRouterModels.map((modelId) => (
+                  <option key={modelId} value={modelId} />
+                ))}
+              </datalist>
             </div>
             <div>
               <label

@@ -35,7 +35,9 @@ Generate a local Django secret and replace `DJANGO_SECRET_KEY` in `.env`:
 python3 -c "import secrets; print(secrets.token_urlsafe(50))"
 ```
 
-Keep the default development paths in `.env` unless you need otherwise:
+Keep the default development paths in `.env` unless you need otherwise.
+Relative paths in `.env` are resolved against the repository root, regardless
+of the directory you launch a process from:
 
 - `METIS_DB_PATH=./var/metis.sqlite3`
 - `METIS_EVIDENCE_DIR=./var/evidence`
@@ -80,30 +82,30 @@ Useful variants:
 .venv/bin/python backend/manage.py dispatch_events --once
 ```
 
-Terminal 3 (optional) — agent runtime worker:
+Terminal 3 (optional) — agent runtime worker (run from the repository root):
 
 ```bash
-cd backend
-../.venv/bin/python -m runtime
+PYTHONPATH=backend .venv/bin/python -m runtime
 ```
 
 Check worker health from another terminal:
 
 ```bash
-cd backend
-../.venv/bin/python -m runtime --healthcheck
+PYTHONPATH=backend .venv/bin/python -m runtime --healthcheck
 ```
 
 > The runtime worker claims queued tasks in `ACTIVE` engagements, executes
 > them through a configured model provider adapter, and records durable
 > `AgentRun` provenance, retries, timeouts, cancellation, and structured
-> progress messages. To enable real model calls, set `OPENAI_API_KEY` (or the
-> environment variable named by `METIS_OPENAI_API_KEY_ENV`) in your shell or
-> `.env`; override `METIS_DEFAULT_PROVIDER`, `METIS_DEFAULT_MODEL`, and
-> `METIS_OPENAI_BASE_URL` for an OpenAI-compatible endpoint. Never commit real
-> keys. Without a configured provider, claimed tasks fail and exhaust their
-> configured retries. Agent-proposed tool calls are recorded but not executed
-> automatically until Phase 4.
+> progress messages. Configure at least one provider in `.env`: set
+> `OPENAI_API_KEY` (or the variable named by `METIS_OPENAI_API_KEY_ENV`) for
+> OpenAI-compatible calls, or `OPENROUTER_API_KEY` for OpenRouter. Individual
+> tasks can select `provider` (`openai_compatible` or `openrouter`) and `model`
+> from the task board/detail UI; leave them blank to use
+> `METIS_DEFAULT_PROVIDER` / `METIS_DEFAULT_MODEL`. Never commit real keys.
+> Without a configured provider, claimed tasks fail and exhaust their
+> configured retries. Model-proposed tool calls are checked against engagement
+> scope, execution policy, and approval requirements before execution.
 
 ## 3. Start the frontend
 
@@ -135,9 +137,10 @@ For local development, Vite proxies `/api`, `/admin`, and `/ws` to Django at
    recorded in the audit trail and versioned in Git.
 4. **Coordinate work with tasks** on the engagement detail page:
    - Create tasks with title, description, priority, owner, assigned agent
-     (for example `recon-agent`), and scope. When the worker is running, queued
-     tasks in active engagements are claimed and executed automatically using
-     the configured provider.
+     (for example `recon-agent`), scope, and optional provider/model selection.
+     When the worker is running, queued tasks in active engagements are claimed
+     and executed automatically using the selected provider (or the worker
+     default when left blank).
    - Open a task to update its fields and progress it through the workflow:
      `QUEUED → CLAIMED → RUNNING → WAITING_FOR_INPUT / WAITING_FOR_APPROVAL → COMPLETED / FAILED / CANCELLED`.
      Attempt count, worker claim, and lease fields show runtime progress.
@@ -215,8 +218,10 @@ npm run build
 
 ## Troubleshooting
 
-- **`No module named runtime`**: run it from `backend/`
-  (`cd backend && ../.venv/bin/python -m runtime`) or set `PYTHONPATH=backend`.
+- **`No module named runtime`**: run from the repository root with
+  `PYTHONPATH=backend .venv/bin/python -m runtime` (or `cd backend` and run
+  `../.venv/bin/python -m runtime`; relative `.env` paths still resolve against
+  the repository root).
 - **403 on API calls / login does not stick**: confirm you are using
   <http://localhost:5173> with the Vite proxy, and that
   `CORS_ALLOWED_ORIGINS` matches the frontend origin if calling the API
@@ -226,6 +231,11 @@ npm run build
   `ws://127.0.0.1:8000`.
 - **SQLite `database is locked`**: keep write operations short and avoid
   conflicting write processes; the configured busy timeout is 20 seconds.
+- **Wrong/empty database or missing engagement data**: verify
+  `METIS_DB_PATH` in `.env`; relative paths resolve to the repository root.
+  Run `.venv/bin/python backend/manage.py showmigrations tasks` and
+  `.venv/bin/python backend/manage.py migrate` from the repository root after
+  pulling schema changes.
 - **Docker tool blocked**: install/start Docker and verify
   `METIS_TOOL_DOCKER_BIN` points to the Docker executable, or disable
   isolation requirements only in non-production development.

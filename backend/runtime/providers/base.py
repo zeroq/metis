@@ -25,6 +25,7 @@ class ProviderRole(Enum):
     """Role identifying the model provider."""
 
     OPENAI_COMPATIBLE = "openai_compatible"
+    OPENROUTER = "openrouter"
     ANTHROPIC = "anthropic"
     GOOGLE = "google"
     COHERE = "cohere"

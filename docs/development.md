@@ -85,6 +85,12 @@ Phase 3 implements durable task claiming and bounded concurrent execution:
   `METIS_OPENAI_BASE_URL`, and the API-key environment variable named by
   `METIS_OPENAI_API_KEY_ENV`, default `OPENAI_API_KEY`). Secrets are resolved
   from the environment or a registered secret manager, never stored.
+- Individual tasks may select `provider` (`openai_compatible` or `openrouter`)
+  and `model` from the task board/detail UI or API. The worker instantiates that
+  provider for the run and records the effective provider/model in `AgentRun`
+  provenance. OpenRouter reads `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL`,
+  `OPENROUTER_APP_NAME`, `OPENROUTER_SITE_URL`, and optional
+  `METIS_OPENROUTER_MODEL`.
 - Task cancellation, timeouts, and graceful `SIGINT`/`SIGTERM` shutdown are
   recorded as run outcomes; transient provider failures are retried up to the
   task's `max_retries`.
@@ -99,6 +105,12 @@ METIS_DEFAULT_MODEL=gpt-4o-mini
 METIS_OPENAI_BASE_URL=https://api.openai.com/v1
 METIS_OPENAI_API_KEY_ENV=OPENAI_API_KEY
 OPENAI_API_KEY=<set in deployment environment or secret manager>
+# Optional OpenRouter selection per task
+OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+OPENROUTER_API_KEY=<set in deployment environment or secret manager>
+OPENROUTER_APP_NAME=METIS
+OPENROUTER_SITE_URL=http://localhost:5173
+METIS_OPENROUTER_MODEL=openrouter/auto
 METIS_WORKER_MAX_CONCURRENCY=2
 METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY=2
 METIS_WORKER_LEASE_SECONDS=600

@@ -458,3 +458,44 @@ def test_knowledge_provenance_recorded_on_run(engagement):
     assert "api_key" not in str(metadata).lower()
     assert "secret" not in str(metadata).lower()
     assert "token" not in str(metadata).lower()
+
+@pytest.mark.django_db(transaction=True)
+def test_worker_uses_task_provider_and_model_selection(engagement):
+    task = _task(
+        engagement,
+        title="OpenRouter task",
+        timeout_seconds=30,
+        max_retries=0,
+        provider="openrouter",
+        model="anthropic/claude-sonnet-4",
+    )
+    provider = ScriptedProvider(model="anthropic/claude-sonnet-4")
+    provider.config = SimpleNamespace(
+        provider_id=ProviderRole.OPENROUTER,
+        default_model="anthropic/claude-sonnet-4",
+        base_url="https://openrouter.ai/api/v1",
+    )
+    seen = {}
+
+    def factory(*, provider_id=None, model=None):
+        seen["provider_id"] = provider_id
+        seen["model"] = model
+        return provider
+
+    worker = Worker(
+        worker_id="test-worker",
+        provider_factory=factory,
+        poll_interval=0.01,
+    )
+    assert worker.run_once() == 1
+    assert worker.wait_for_idle(timeout=10)
+
+    assert seen == {
+        "provider_id": "openrouter",
+        "model": "anthropic/claude-sonnet-4",
+    }
+    run = AgentRun.objects.get(task=task)
+    assert run.provider == "openrouter"
+    assert run.model == "anthropic/claude-sonnet-4"
+    assert provider.requests[0].model == "anthropic/claude-sonnet-4"
+    assert run.metadata["provider"]["id"] == "openrouter"

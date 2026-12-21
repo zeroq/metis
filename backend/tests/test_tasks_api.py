@@ -236,3 +236,41 @@ def test_task_cycle_detection(people, engagement):
     )
     assert cycle.status_code == 400
     assert "depends_on" in cycle.data
+
+
+def test_task_provider_and_model_selection_is_persisted_and_audited(
+    people, engagement, metis_repos
+):
+    client = APIClient()
+    client.force_authenticate(user=people["operator"])
+    created = _create_task(
+        client,
+        {
+            "title": "Probe Juice Shop",
+            "assigned_agent": "web-testing-agent",
+            "provider": "openrouter",
+            "model": "anthropic/claude-sonnet-4",
+        },
+    )
+    assert created.status_code == 201, created.data
+    assert created.data["provider"] == "openrouter"
+    assert created.data["model"] == "anthropic/claude-sonnet-4"
+
+    url = f"/api/engagements/task-eng/tasks/{created.data['id']}/"
+    updated = client.patch(
+        url,
+        {"provider": "openai_compatible", "model": "gpt-4o-mini"},
+        format="json",
+    )
+    assert updated.status_code == 200, updated.data
+    assert updated.data["provider"] == "openai_compatible"
+    assert updated.data["model"] == "gpt-4o-mini"
+
+    invalid = client.patch(url, {"provider": "bogus"}, format="json")
+    assert invalid.status_code == 400
+    audit = EngagementAuditEvent.objects.filter(
+        engagement=engagement,
+        action=EngagementAuditEvent.Action.TASK_UPDATED,
+        target_id=created.data["id"],
+    ).order_by("-created_at").first()
+    assert "provider" in audit.details["after"]

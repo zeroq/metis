@@ -218,6 +218,28 @@ def _call_provider_with_controls(
         raise payload
 
 
+def _create_provider(provider_factory, provider_id: str, model: str):
+    """Instantiate a provider while supporting zero-argument test factories."""
+    factory = provider_factory or get_provider
+    has_override = bool(provider_id or model)
+    if not has_override:
+        return factory()
+    try:
+        import inspect
+
+        params = inspect.signature(factory).parameters
+        accepts_overrides = (
+            "provider_id" in params
+            or "model" in params
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        )
+    except (TypeError, ValueError):
+        accepts_overrides = False
+    if accepts_overrides:
+        return factory(provider_id=provider_id or None, model=model or None)
+    return factory()
+
+
 def execute_agent_run(
     *,
     run_id,
@@ -248,8 +270,12 @@ def execute_agent_run(
             error_message=f"Catalog error: {type(exc).__name__}: {exc}",
         )
 
+    requested_provider = (getattr(task, "provider", "") or "").strip()
+    requested_model = (getattr(task, "model", "") or "").strip()
     try:
-        provider = provider or (provider_factory or get_provider)()
+        provider = provider or _create_provider(
+            provider_factory, requested_provider, requested_model
+        )
     except Exception as exc:  # noqa: BLE001 - persisted without secrets
         return agent_services.fail_run(
             run_id=run.id,
@@ -267,9 +293,12 @@ def execute_agent_run(
         )
         if hasattr(provider_id, "value"):
             provider_id = provider_id.value
-    provider_id = str(provider_id or settings.METIS_DEFAULT_PROVIDER)
+    provider_id = str(
+        provider_id or requested_provider or settings.METIS_DEFAULT_PROVIDER
+    )
     model = (
-        str(getattr(provider, "model", "") or "")
+        requested_model
+        or str(getattr(provider, "model", "") or "")
         or settings.METIS_DEFAULT_MODEL
     )
 

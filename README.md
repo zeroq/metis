@@ -163,6 +163,7 @@ persisted versioned events with a transactional outbox and dispatcher,
 authenticated Channels WebSocket updates, persisted tasks with a state machine
 and task board, an activity stream/whiteboard UI, and an agent runtime worker
 with atomic durable task claiming, bounded concurrency, restart recovery,
-provider-neutral model adapters, OpenAI-compatible invocation, structured
-agent messages, and run provenance. Findings, approval gates, and reporting
+provider-neutral model adapters, OpenAI-compatible and OpenRouter invocation,
+per-task provider/model selection, structured agent messages, and run
+provenance. Findings, approval gates, and reporting
 remain later roadmap phases.

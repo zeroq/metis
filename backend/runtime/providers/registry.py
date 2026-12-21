@@ -4,47 +4,36 @@ Reads configuration from environment variables and instantiates the
 appropriate concrete provider adapter.
 
 Environment variables read:
-  - ``METIS_PROVIDER``         : Provider role identifier (e.g. "openai_compatible").
-  - ``OPENAI_API_KEY``        : API key for OpenAI-compatible providers.
-  - ``METIS_OPENAI_BASE_URL``  : Base URL for the provider API endpoint.
-  - ``METIS_OPENAI_MODEL``     : Default model name.
-  - ``METIS_OPENAI_API_KEY_ENV``: Optional override for the API key environment variable name.
+  - ``METIS_DEFAULT_PROVIDER`` / ``METIS_PROVIDER``: Default provider ID.
+  - ``METIS_DEFAULT_MODEL`` / ``METIS_OPENAI_MODEL``: Default model name.
+  - ``OPENAI_API_KEY`` / ``METIS_OPENAI_API_KEY_ENV``: OpenAI-compatible secret.
+  - ``METIS_OPENAI_BASE_URL``: OpenAI-compatible API endpoint.
+  - ``OPENROUTER_API_KEY``: OpenRouter secret.
+  - ``OPENROUTER_BASE_URL``: OpenRouter origin or API base URL.
 """
 
+from __future__ import annotations
+
 import os
+from dataclasses import replace
 
-from .base import (
-    ProviderConfigurationError,
-    ProviderRole,
-)
-from .openai_compatible import (
-    OpenAICompatibleProvider,
-    _parse_config,
-)
+from .base import ProviderConfigurationError, ProviderRole
+from .openai_compatible import OpenAICompatibleProvider, _parse_config
+from .openrouter import OpenRouterProvider, OpenRouterProviderConfig, _openrouter_default_model
 
 
-def get_provider(provider_id: str | None = None) -> OpenAICompatibleProvider:
-    """Get (or create) a provider adapter for the given ``provider_id``.
+def get_provider(provider_id: str | None = None, model: str | None = None):
+    """Create a provider adapter for ``provider_id``, optionally overriding ``model``.
 
-    The ``provider_id`` is looked up in order:
+    ``provider_id`` resolution order:
       1. Explicit ``provider_id`` argument.
-      2. ``METIS_PROVIDER`` environment variable.
-      3. Fallback to ``"openai_compatible"``.
+      2. ``METIS_DEFAULT_PROVIDER`` environment variable.
+      3. ``METIS_PROVIDER`` environment variable.
+      4. Fallback to ``"openai_compatible"``.
 
-    The returned adapter is configured from environment variables; if the
-    required API key is missing, a ``ProviderConfigurationError`` is raised.
-
-    Args:
-        provider_id: Provider role string, e.g. ``ProviderRole.OPENAI_COMPATIBLE``.
-                     If ``None``, the ``METIS_PROVIDER`` env var is read.
-
-    Returns:
-        An instantiated ``OpenAICompatibleProvider`` configured from env vars.
-
-    Raises:
-        ``ProviderConfigurationError``: If the API key cannot be resolved.
+    Raises ``ProviderConfigurationError`` for unknown providers or missing
+    credentials.
     """
-    # Determine the provider ID.
     if provider_id is None:
         provider_id = (
             os.environ.get("METIS_DEFAULT_PROVIDER")
@@ -52,27 +41,32 @@ def get_provider(provider_id: str | None = None) -> OpenAICompatibleProvider:
             or "openai_compatible"
         )
 
-    # Parse configuration from environment.
-    cfg = _parse_config()
-
-    # If the caller asked for a specific provider that isn't openai_compatible,
-    # we currently only support openai_compatible; raise a clear error.
     try:
         role = ProviderRole(provider_id)
     except ValueError:
+        supported = [member.value for member in ProviderRole]
         raise ProviderConfigurationError(
-            f"Unknown provider ID: '{provider_id}'. Supported providers: {list(ProviderRole)}."
+            f"Unknown provider ID: '{provider_id}'. Supported providers: {supported}."
         )
 
-    # For now, always return an OpenAI-compatible provider; the registry
-    # pattern allows future extensions to swap in other adapter types.
-    if role != ProviderRole.OPENAI_COMPATIBLE:
-        raise ProviderConfigurationError(
-            f"Provider '{role}' is not yet supported in the registry. "
-            "Only 'openai_compatible' is available."
-        )
+    requested_model = (model or "").strip() or None
 
-    # The OpenAICompatibleProvider constructor will raise ProviderConfigurationError
-    # if the API key is missing.
-    provider = OpenAICompatibleProvider(config=cfg)
-    return provider
+    if role == ProviderRole.OPENROUTER:
+        cfg = OpenRouterProviderConfig(
+            base_url=os.environ.get("OPENROUTER_BASE_URL", "").rstrip("/"),
+            default_model=requested_model or _openrouter_default_model(),
+            timeout_seconds=float(os.environ.get("METIS_PROVIDER_TIMEOUT_SECONDS", "60")),
+            max_retries=int(os.environ.get("METIS_PROVIDER_MAX_RETRIES", "2")),
+        )
+        return OpenRouterProvider(config=cfg, model=requested_model)
+
+    if role == ProviderRole.OPENAI_COMPATIBLE:
+        cfg = _parse_config()
+        if requested_model:
+            cfg = replace(cfg, default_model=requested_model)
+        return OpenAICompatibleProvider(config=cfg)
+
+    raise ProviderConfigurationError(
+        f"Provider '{role.value}' is not yet supported in the registry. "
+        "Supported providers: openai_compatible, openrouter."
+    )

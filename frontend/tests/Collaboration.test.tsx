@@ -247,4 +247,69 @@ describe("Phase 2 collaboration UI", () => {
     });
     fetchMock.mockRestore();
   });
+
+  it("submits selected provider and model when creating a task", async () => {
+    let posted: Record<string, unknown> | null = null;
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (url === "/api/engagements/acme-web/" && method === "GET") {
+          return jsonResponse(engagement);
+        }
+        if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/tasks/" && method === "GET") {
+          return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/tasks/" && method === "POST") {
+          posted = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return jsonResponse(
+            {
+              ...queuedTask,
+              title: String(posted.title),
+              provider: String(posted.provider ?? ""),
+              model: String(posted.model ?? ""),
+              status: "QUEUED",
+            },
+            201,
+          );
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, { route: "/engagements/acme-web" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "New task" }));
+    fireEvent.change(screen.getByLabelText("Task title"), {
+      target: { value: "Probe Juice Shop" },
+    });
+    fireEvent.change(screen.getByLabelText("Provider"), {
+      target: { value: "openrouter" },
+    });
+    fireEvent.change(screen.getByLabelText("Model"), {
+      target: { value: "anthropic/claude-sonnet-4" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+
+    await waitFor(() => {
+      expect(posted).toMatchObject({
+        title: "Probe Juice Shop",
+        provider: "openrouter",
+        model: "anthropic/claude-sonnet-4",
+      });
+    });
+    fetchMock.mockRestore();
+  });
 });

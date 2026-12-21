@@ -46,6 +46,8 @@ def task_snapshot(task: Task) -> dict:
         "priority": task.priority,
         "owner": task.owner.get_username() if task.owner_id else None,
         "assigned_agent": task.assigned_agent,
+        "provider": task.provider,
+        "model": task.model,
         "scope": task.scope,
         "timeout_seconds": task.timeout_seconds,
         "max_retries": task.max_retries,
@@ -93,6 +95,8 @@ def create_task(*, engagement, actor, data: dict) -> Task:
         priority=data.get("priority", Task.Priority.MEDIUM),
         owner=data.get("owner"),
         assigned_agent=(data.get("assigned_agent") or "").strip(),
+        provider=(data.get("provider") or "").strip(),
+        model=(data.get("model") or "").strip(),
         scope=data.get("scope", "") or "",
         timeout_seconds=data.get("timeout_seconds", 300),
         max_retries=data.get("max_retries", 2),
@@ -148,6 +152,10 @@ def update_task(*, task: Task, actor, changes: dict, rationale: str = "") -> Tas
         updates["title"] = title
     if "assigned_agent" in updates:
         updates["assigned_agent"] = (updates["assigned_agent"] or "").strip()
+    if "provider" in updates:
+        updates["provider"] = (updates["provider"] or "").strip()
+    if "model" in updates:
+        updates["model"] = (updates["model"] or "").strip()
     if "timeout_seconds" in updates and not 1 <= int(updates["timeout_seconds"]) <= 3600:
         raise ValidationError({"timeout_seconds": "Timeout must be between 1 and 3600 seconds."})
     if "max_retries" in updates and not 0 <= int(updates["max_retries"]) <= 10:
@@ -173,6 +181,8 @@ def update_task(*, task: Task, actor, changes: dict, rationale: str = "") -> Tas
         "priority",
         "owner",
         "assigned_agent",
+        "provider",
+        "model",
         "scope",
         "timeout_seconds",
         "max_retries",

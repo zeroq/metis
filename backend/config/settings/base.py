@@ -56,7 +56,15 @@ ASGI_APPLICATION = "config.asgi.application"
 WSGI_APPLICATION = "config.wsgi.application"
 
 # SQLite Operational Database (Section 3.2)
-DB_PATH = Path(os.environ.get("METIS_DB_PATH", REPO_ROOT / "var" / "metis.sqlite3")).resolve()
+def _env_path(name: str, default: Path) -> Path:
+    raw = os.environ.get(name)
+    path = Path(raw) if raw else default
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    return path.resolve()
+
+
+DB_PATH = _env_path("METIS_DB_PATH", REPO_ROOT / "var" / "metis.sqlite3")
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 DATABASES = {
@@ -100,17 +108,17 @@ TEMPLATES = [
 
 
 # Hybrid Storage Locations
-METIS_GIT_REPO_PATH = Path(os.environ.get("METIS_GIT_REPO_PATH", REPO_ROOT)).resolve()
+METIS_GIT_REPO_PATH = _env_path("METIS_GIT_REPO_PATH", REPO_ROOT)
 METIS_DB_PATH = DB_PATH
-METIS_EVIDENCE_DIR = Path(os.environ.get("METIS_EVIDENCE_DIR", REPO_ROOT / "var" / "evidence")).resolve()
+METIS_EVIDENCE_DIR = _env_path("METIS_EVIDENCE_DIR", REPO_ROOT / "var" / "evidence")
 METIS_EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
 
 # Agent Runtime Settings (Sections 4.1 & 9)
 METIS_WORKER_POLL_INTERVAL = float(os.environ.get("METIS_WORKER_POLL_INTERVAL", "2.0"))
 METIS_WORKER_MAX_CONCURRENCY = int(os.environ.get("METIS_WORKER_MAX_CONCURRENCY", "2"))
-METIS_WORKER_HEARTBEAT_FILE = Path(
-    os.environ.get("METIS_WORKER_HEARTBEAT_FILE", REPO_ROOT / "var" / "worker.heartbeat")
-).resolve()
+METIS_WORKER_HEARTBEAT_FILE = _env_path(
+    "METIS_WORKER_HEARTBEAT_FILE", REPO_ROOT / "var" / "worker.heartbeat"
+)
 METIS_WORKER_ID = os.environ.get("METIS_WORKER_ID", "")
 METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY = int(
     os.environ.get("METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY", "2")
@@ -211,3 +219,10 @@ if CHANNEL_LAYER_BACKEND.endswith("channels_redis.core.RedisChannelLayer"):
 else:
     CHANNEL_LAYERS = {"default": {"BACKEND": CHANNEL_LAYER_BACKEND}}
 
+# Model Provider Settings (Section 4.2)
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+OPENROUTER_BASE_URL = os.environ.get(
+    "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
+)
+OPENROUTER_APP_NAME = os.environ.get("OPENROUTER_APP_NAME", "METIS")
+OPENROUTER_SITE_URL = os.environ.get("OPENROUTER_SITE_URL", "http://localhost:5173")

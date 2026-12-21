@@ -24,6 +24,8 @@ class TaskSerializer(serializers.ModelSerializer):
             "priority",
             "owner",
             "assigned_agent",
+            "provider",
+            "model",
             "scope",
             "depends_on",
             "timeout_seconds",
@@ -55,6 +57,15 @@ class TaskCreateSerializer(serializers.Serializer):
     )
     assigned_agent = serializers.CharField(
         max_length=120, required=False, allow_blank=True, default=""
+    )
+    provider = serializers.ChoiceField(
+        choices=["openai_compatible", "openrouter"],
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    model = serializers.CharField(
+        max_length=160, required=False, allow_blank=True, default=""
     )
     scope = serializers.CharField(
         required=False, allow_blank=True, default="", trim_whitespace=False
@@ -90,6 +101,14 @@ class TaskUpdateSerializer(serializers.Serializer):
     )
     assigned_agent = serializers.CharField(
         max_length=120, required=False, allow_blank=True
+    )
+    provider = serializers.ChoiceField(
+        choices=["openai_compatible", "openrouter"],
+        required=False,
+        allow_blank=True,
+    )
+    model = serializers.CharField(
+        max_length=160, required=False, allow_blank=True
     )
     scope = serializers.CharField(
         required=False, allow_blank=True, trim_whitespace=False

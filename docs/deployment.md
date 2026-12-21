@@ -57,10 +57,15 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `METIS_WORKER_SHUTDOWN_GRACE_SECONDS` | Graceful shutdown wait | Active runs interrupted after grace |
 | `METIS_WORKER_ID` | Stable worker identifier | Optional; defaults to host/pid/random |
 | `METIS_WORKER_HEARTBEAT_FILE` | Worker heartbeat path | Writable local path monitored by health checks |
-| `METIS_DEFAULT_PROVIDER` | Provider adapter ID | `openai_compatible` |
+| `METIS_DEFAULT_PROVIDER` | Provider adapter ID | `openai_compatible` or `openrouter` |
 | `METIS_DEFAULT_MODEL` | Default model ID | Provider/model specific |
 | `METIS_OPENAI_BASE_URL` | OpenAI-compatible API base URL | Use HTTPS in production |
 | `METIS_OPENAI_API_KEY_ENV` | Name of API-key environment variable | Resolve from env/secret manager; never commit value |
+| `OPENROUTER_API_KEY` | OpenRouter API key | Inject from host secret manager; never commit |
+| `OPENROUTER_BASE_URL` | OpenRouter origin or `/api/v1` URL | Defaults to `https://openrouter.ai/api/v1` |
+| `OPENROUTER_APP_NAME` | OpenRouter `X-Title` header | Deployment/app label |
+| `OPENROUTER_SITE_URL` | OpenRouter `HTTP-Referer` header | Public METIS URL |
+| `METIS_OPENROUTER_MODEL` | Default model when a task selects `openrouter` without one | Defaults to `openrouter/auto` |
 | `METIS_PROVIDER_MAX_RETRIES` | Provider request retry count | Bounded; keep low |
 | `METIS_PROVIDER_TIMEOUT_SECONDS` | Provider request timeout | Per-request cap |
 | `METIS_TOOL_REQUIRE_ISOLATION` | Refuse non-Docker tools when `True` | Recommended `True` when Docker is available |
@@ -97,6 +102,12 @@ export METIS_DEFAULT_MODEL=gpt-4o-mini
 export METIS_OPENAI_BASE_URL=https://api.openai.com/v1
 export METIS_OPENAI_API_KEY_ENV=OPENAI_API_KEY
 # Inject OPENAI_API_KEY from the host secret manager; never commit it.
+# Optional OpenRouter provider (select per task in the UI/API):
+export OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+export OPENROUTER_APP_NAME=METIS
+export OPENROUTER_SITE_URL=https://metis.example.internal
+# Inject OPENROUTER_API_KEY from the host secret manager; never commit it.
+# export METIS_OPENROUTER_MODEL=openrouter/auto
 # Optional cross-process real-time fan-out:
 # export METIS_CHANNEL_LAYER_BACKEND=channels_redis.core.RedisChannelLayer
 # export METIS_REDIS_URL=redis://127.0.0.1:6379/0

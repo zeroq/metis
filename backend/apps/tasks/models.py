@@ -51,6 +51,8 @@ class Task(models.Model):
         blank=True,
     )
     assigned_agent = models.CharField(max_length=120, blank=True, default="")
+    provider = models.CharField(max_length=80, blank=True, default="")
+    model = models.CharField(max_length=160, blank=True, default="")
     scope = models.TextField(blank=True, default="")
     timeout_seconds = models.PositiveIntegerField(default=300)
     max_retries = models.PositiveSmallIntegerField(default=2)
