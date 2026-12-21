@@ -977,6 +977,20 @@ Keep the platform auditable, provider-independent, scope-constrained,
 human-governed, and deployable on a single self-hosted machine. Add
 complexity only when a demonstrated requirement justifies it.
 
+## Codebase Navigation & Impact Analysis (GitNexus)
+
+Use standard search (`rg` / `git grep`) and direct file reads as your default tools for locating symbols, strings, tests, and single-file edits. Do **not** call GitNexus MCP tools for routine lookups.
+
+Reserve GitNexus MCP tools strictly for high-leverage cross-app analysis:
+- **Before modifying shared services, models, serializers, or signal handlers:** Run `gitnexus_impact` on the target symbol to trace callers and downstream consumers across Django apps (`alerts`, `cases`, `observables`, `ingest`, `mcp_server`, `identity`).
+- **Before renaming or deleting public functions, classes, or API fields:** Run `gitnexus_impact` to verify full blast radius before editing.
+- **When tracing multi-step execution flows across apps** (e.g., webhook ingestion -> observable extraction -> Celery playbook dispatch): Use `gitnexus_context` or `gitnexus_query` instead of guessing file paths.
+
+Index hygiene:
+- Always pass `--skip-agents-md` when running `gitnexus analyze` so this file is never overwritten.
+- If results appear stale after branch switches or `git commit --amend`, refresh with `gitnexus analyze --skip-agents-md --force` (or fall back to `rg`).
+
+
 <!-- gitnexus:start -->
 ## GitNexus — Code Intelligence
 
@@ -985,19 +999,8 @@ This project is indexed by GitNexus as **metis** (431 symbols, 824 relationships
 > Index stale? Run `node .gitnexus/run.cjs analyze --index-only`. No `.gitnexus/run.cjs`? Bootstrap with `npx`, `bunx`, or `pnpm dlx`; e.g. `bunx gitnexus@latest analyze` (#1939).
 > On query/context/impact/cypher object results, read staleness.status and branch/lastCommit. Re-analyze only for behind or diverged — current is clone HEAD, not main.
 
-### Always Do
-
-- **MUST run impact before code/config/test edits.** Use `impact({target: "symbolName", direction: "upstream"})` or `node .gitnexus/run.cjs impact "symbolName" --direction upstream --repo .`; report callers/processes/risk. Never substitute grep for graph analysis. Docs-only exempt.
-- **`detect_changes` is optional/manual.** Run `detect_changes({scope: "all"})` or `node .gitnexus/run.cjs detect-changes --scope all --repo .` only when you want extra regression analysis (for example, before a risky commit or PR review). It is not required before committing. If you do run it, `partial: true` or `truncated: true` means the check is inconclusive; re-run or verify by other means rather than treating zero as all-clear. For regression review against a branch, compute the merge base locally and pass that SHA to `detect_changes({scope: "compare", base_ref: "<merge-base SHA>"})`.
-- MUST warn on HIGH/CRITICAL `risk` pre-edit; never use `riskSharedAxes` to waive a HIGH/CRITICAL `risk` warning. Compare File/symbol: MCP File omits axes; Graph-RAG expands File.
-- **MUST treat `risk: UNKNOWN` as unresolved, not as low.** An empty caller set is not evidence the symbol is unused — it can also mean the callers are not resolvable by the index (plain-object property access, dynamic dispatch, cross-language calls). `impact` pairs `UNKNOWN` with a `riskNote` saying so. Confirm with a text search before treating the symbol as safe to change or delete; do not proceed on the strength of a zero.
-- **MUST use `query({search_query: "concept"})` for concepts/flows, `context({name: "symbolName"})` for a named symbol, or `impact` for blast radius, on read-only callers, dependencies, imports, or execution flow.** Graph first; text search only for empty/`UNKNOWN`/literals.
-- For security review, `explain({target: "fileOrSymbol"})` lists taint findings (source→sink flows; needs `analyze --pdg`).
-
 ### Never Do
 
-- NEVER edit code/config/tests without MCP/CLI impact.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis, and never read `UNKNOWN` as an all-clear — it means the walk could not answer, which is the one verdict that requires confirming by other means.
 - NEVER rename symbols with find-and-replace — use `rename` with `dry_run: true`, review semantic spans and coverage, then apply with `dry_run: false` and its `plan_token`.
 
 ### Resources
