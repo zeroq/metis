@@ -6,6 +6,7 @@ with no host mounts (AGENTS.md §8.3).
 """
 
 import subprocess
+import tempfile
 import uuid
 from dataclasses import dataclass
 
@@ -43,14 +44,18 @@ class LocalSandbox:
 
     def run(self, spec: SandboxSpec) -> SandboxResult:
         try:
-            completed = subprocess.run(
-                spec.command,
-                env=spec.env,
-                capture_output=True,
-                shell=False,
-                timeout=spec.timeout_seconds,
-                check=False,
-            )
+            # Run in an isolated scratch directory so tools cannot write into
+            # the repository/working directory of the worker process.
+            with tempfile.TemporaryDirectory(prefix="metis-tool-") as workdir:
+                completed = subprocess.run(
+                    spec.command,
+                    env=spec.env,
+                    cwd=workdir,
+                    capture_output=True,
+                    shell=False,
+                    timeout=spec.timeout_seconds,
+                    check=False,
+                )
         except subprocess.TimeoutExpired as exc:
             raise ToolTimeoutError(
                 f"Tool timed out after {spec.timeout_seconds}s."
