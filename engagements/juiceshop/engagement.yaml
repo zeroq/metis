@@ -21,6 +21,12 @@ memberships:
   username: admin
 name: OWASP Juice Shop
 schema_version: 1
-scope_rules: []
+scope_rules:
+- added_by: admin
+  id: 0a54dee8-d24f-449e-af04-c8bee47aa167
+  notes: ''
+  pattern: http://192.168.178.39:3000/
+  rule_type: ALLOW
+  target_kind: URL_PREFIX
 slug: juiceshop
 status: DRAFT
