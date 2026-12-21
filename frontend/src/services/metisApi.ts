@@ -29,6 +29,13 @@ import type {
   TargetCreateInput,
   TaskUpdateInput,
   UpdateEngagementInput,
+  KnowledgeCreateInput,
+  KnowledgeEntry,
+  KnowledgeProposal,
+  KnowledgeReviewInput,
+  Report,
+  ReportCreateInput,
+  ReportListItem,
 } from "../types/api";
 
 function engagementPath(slug: string): string {
@@ -289,4 +296,77 @@ export const metisApi = {
       `${engagementPath(slug)}/approvals/${encodeURIComponent(approvalId)}/cancel/`,
       { method: "POST" },
     ),
+
+  // Reports
+  listReports: (slug: string) =>
+    apiRequest<ReportListItem[]>(
+      `${engagementPath(slug)}/reports/`,
+    ),
+
+  createReport: (slug: string, input: ReportCreateInput) =>
+    apiRequest<Report>(`${engagementPath(slug)}/reports/`, {
+      method: "POST",
+      body: input,
+    }),
+
+  getReport: (slug: string, reportId: string) =>
+    apiRequest<Report>(
+      `${engagementPath(slug)}/reports/${encodeURIComponent(reportId)}/`,
+    ),
+
+  exportReport: (
+    slug: string,
+    reportId: string,
+    format: "markdown" | "json",
+  ) =>
+    apiRequest<Blob>(
+      `${engagementPath(slug)}/reports/${encodeURIComponent(reportId)}/export/?format=${format}`,
+      { responseType: "blob" },
+    ),
+
+  // Knowledge
+  listKnowledgeProposals: (slug: string) =>
+    apiRequest<KnowledgeProposal[]>(
+      `${engagementPath(slug)}/knowledge/`,
+    ),
+
+  createKnowledgeProposal: (slug: string, input: KnowledgeCreateInput) =>
+    apiRequest<KnowledgeProposal>(`${engagementPath(slug)}/knowledge/`, {
+      method: "POST",
+      body: input,
+    }),
+
+  getKnowledgeProposal: (slug: string, proposalId: string) =>
+    apiRequest<KnowledgeProposal>(
+      `${engagementPath(slug)}/knowledge/${encodeURIComponent(proposalId)}/`,
+    ),
+
+  updateKnowledgeProposal: (
+    slug: string,
+    proposalId: string,
+    input: Partial<KnowledgeCreateInput>,
+  ) =>
+    apiRequest<KnowledgeProposal>(
+      `${engagementPath(slug)}/knowledge/${encodeURIComponent(proposalId)}/`,
+      { method: "PATCH", body: input },
+    ),
+
+  submitKnowledgeProposal: (slug: string, proposalId: string) =>
+    apiRequest<KnowledgeProposal>(
+      `${engagementPath(slug)}/knowledge/${encodeURIComponent(proposalId)}/submit/`,
+      { method: "POST" },
+    ),
+
+  reviewKnowledgeProposal: (
+    slug: string,
+    proposalId: string,
+    input: KnowledgeReviewInput,
+  ) =>
+    apiRequest<KnowledgeProposal>(
+      `${engagementPath(slug)}/knowledge/${encodeURIComponent(proposalId)}/review/`,
+      { method: "POST", body: input },
+    ),
+
+  listKnowledgeEntries: () =>
+    apiRequest<KnowledgeEntry[]>("/api/knowledge/catalog/"),
 };

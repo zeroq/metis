@@ -1,0 +1,37 @@
+id: tech-php
+version: "2.0.1"
+title: "PHP Technology Profile"
+category: technology
+summary: "Common PHP version patterns, configuration defaults, and known behaviors."
+tags: ["php", "technology", "web"]
+safety_notes: ["Validate all PHP input to prevent injection attacks", "Test PHP configuration changes in staging environments first"]
+provenance:
+  source: "initial-knowledge-base-setup"
+  curated_by: "system-bootstrap"
+  curated_at: "2026-01-01T00:00:00Z"
+content: |
+  PHP is a widely-used open-source server-side scripting language. Key aspects for security
+  testing and engagement work:
+
+  Version patterns:
+  - PHP 8.x: Latest features, JIT compilation, improved type system
+  - PHP 7.x: Legacy support, still widely deployed
+  - PHP 5.x: End-of-life, significant security risks
+
+  Common configuration defaults:
+  - `display_errors`: Often enabled in development, disabled in production
+  - `error_reporting`: May suppress certain error classes
+  - `open_basedir`: Restricts file access paths
+  - `disable_functions`: Can disable dangerous functions (exec, shell_exec, etc.)
+
+  Known behaviors:
+  - Superglobals ($_GET, $_POST, $_REQUEST, $_SERVER) are always available
+  - Register_globals is deprecated and removed in PHP 8.1+
+  - Autoloading via composer.json is the standard for dependencies
+
+  Security considerations:
+  - Always validate and sanitize $_GET, $_POST, and $_COOKIE data
+  - Use prepared statements for database interactions
+  - Be aware of PHP object injection via session deserialization
+metadata:
+  knowledge_test: true

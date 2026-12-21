@@ -56,6 +56,19 @@ cd backend
 
 `--healthcheck` verifies SQLite connectivity and heartbeat freshness.
 
+Django API health checks (unauthenticated):
+
+```bash
+# Liveness probe
+curl http://127.0.0.1:8000/api/health/
+# Returns: {"status": "ok", "service": "metis-web"}
+
+# Readiness probe
+curl http://127.0.0.1:8000/api/health/ready/
+# Returns: 200 {"status":"ok","service":"metis-web","checks":{...}}
+# or 503 with safe error status if any check fails.
+```
+
 Phase 3 implements durable task claiming and bounded concurrent execution:
 
 - Tasks are claimed atomically (`QUEUED -> CLAIMED -> RUNNING`) with worker
@@ -126,6 +139,20 @@ npm run build
 
 # Lint
 .venv/bin/ruff check backend
+```
+
+### Health check testing
+
+```bash
+# Test liveness endpoint
+curl http://127.0.0.1:8000/api/health/
+
+# Test readiness endpoint
+curl http://127.0.0.1:8000/api/health/ready/
+
+# Test worker healthcheck
+cd backend
+../.venv/bin/python -m runtime --healthcheck
 ```
 
 Guidelines:
@@ -228,6 +255,23 @@ Git repository. Manifest changes are covered by `backend/tests/test_catalog.py`
 and runtime policy tests. Docker-isolated tools require Docker on the worker
 host; tests stub sandboxes and must not run intrusive tools against external
 systems.
+
+### Backup and restore management commands
+
+```bash
+# Create a backup (from the backend directory)
+python backend/manage.py backup_metis --target /path/to/backup --force
+
+# Verify a backup
+python backend/manage.py verify_metis /path/to/backup
+
+# Restore from a backup
+python backend/manage.py restore_metis /path/to/backup --force
+```
+
+These commands test the backup/restore pipeline as part of development
+workflow. See `docs/deployment.md` for full procedural notes.
+
 
 ## Development caveats
 

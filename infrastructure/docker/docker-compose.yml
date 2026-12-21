@@ -1,0 +1,72 @@
+# METIS single-machine container composition (optional deployment helper).
+#
+# Usage from the repository root:
+#   cp .env.example .env   # edit values; never commit .env
+#   docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up -d --build
+#
+# The browser-facing reverse proxy is expected on the host (or added here) and
+# forwards /api, /admin, /static and /ws to the web service. Build the frontend
+# on the host or in your static-serving image.
+#
+# All services share one persistent SQLite database, Git workspace, evidence
+# store, and backup directory. Run web/worker/events with a single replica each;
+# SQLite has one writer and the worker claims tasks atomically.
+
+services:
+  web:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile
+    image: metis:local
+    restart: unless-stopped
+    env_file: ../../.env
+    environment:
+      METIS_DB_PATH: /var/lib/metis/metis.sqlite3
+      METIS_EVIDENCE_DIR: /var/lib/metis/evidence
+      METIS_GIT_REPO_PATH: /var/lib/metis/git
+      METIS_WORKER_HEARTBEAT_FILE: /var/lib/metis/worker.heartbeat
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - metis-data:/var/lib/metis
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready/', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  worker:
+    image: metis:local
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    env_file: ../../.env
+    environment:
+      METIS_DB_PATH: /var/lib/metis/metis.sqlite3
+      METIS_EVIDENCE_DIR: /var/lib/metis/evidence
+      METIS_GIT_REPO_PATH: /var/lib/metis/git
+      METIS_WORKER_HEARTBEAT_FILE: /var/lib/metis/worker.heartbeat
+    command: ["python", "-m", "runtime"]
+    volumes:
+      - metis-data:/var/lib/metis
+
+  events:
+    image: metis:local
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    env_file: ../../.env
+    environment:
+      METIS_DB_PATH: /var/lib/metis/metis.sqlite3
+      METIS_EVIDENCE_DIR: /var/lib/metis/evidence
+      METIS_GIT_REPO_PATH: /var/lib/metis/git
+      METIS_WORKER_HEARTBEAT_FILE: /var/lib/metis/worker.heartbeat
+    command: ["python", "manage.py", "dispatch_events", "--interval", "1.0"]
+    volumes:
+      - metis-data:/var/lib/metis
+
+volumes:
+  metis-data:

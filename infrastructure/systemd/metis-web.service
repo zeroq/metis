@@ -1,0 +1,29 @@
+[Unit]
+Description=METIS web application (Django)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=metis
+Group=metis
+WorkingDirectory=/opt/metis/backend
+EnvironmentFile=/opt/metis/.env
+Environment=DJANGO_SETTINGS_MODULE=config.settings.dev
+ExecStartPre=/bin/mkdir -p /var/lib/metis /var/lib/metis/evidence /var/lib/metis/backups
+ExecStart=/opt/metis/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:8000 --workers 2 --timeout 120
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGTERM
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/metis /opt/metis
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

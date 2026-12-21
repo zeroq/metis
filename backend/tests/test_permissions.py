@@ -4,12 +4,15 @@ from apps.accounts.permissions import (
     Capability,
     accessible_engagements,
     can_contribute_evidence,
+    can_generate_reports,
     can_manage_engagement,
     can_manage_scope,
     can_manage_tasks,
     can_read_audit,
+    can_propose_knowledge,
     can_read_evidence,
     can_review_findings,
+    can_review_knowledge,
     get_engagement_capabilities,
     has_engagement_access,
     has_engagement_capability,
@@ -80,12 +83,16 @@ def test_engagement_role_capability_matrix(people, engagement):
             Capability.MANAGE_TASKS,
             Capability.MANAGE_TARGETS,
             Capability.MANAGE_FINDINGS,
+            Capability.GENERATE_REPORTS,
+            Capability.PROPOSE_KNOWLEDGE,
         },
         "reviewer": {
             Capability.VIEW_ENGAGEMENT,
             Capability.READ_AUDIT,
             Capability.READ_EVIDENCE,
             Capability.REVIEW_FINDINGS,
+            Capability.PROPOSE_KNOWLEDGE,
+            Capability.REVIEW_KNOWLEDGE,
         },
         "observer": {
             Capability.VIEW_ENGAGEMENT,
@@ -121,6 +128,15 @@ def test_engagement_role_capability_matrix(people, engagement):
         ), name
         assert can_review_findings(user, engagement) == (
             Capability.REVIEW_FINDINGS in capabilities
+        ), name
+        assert can_generate_reports(user, engagement) == (
+            Capability.GENERATE_REPORTS in capabilities
+        ), name
+        assert can_propose_knowledge(user, engagement) == (
+            Capability.PROPOSE_KNOWLEDGE in capabilities
+        ), name
+        assert can_review_knowledge(user, engagement) == (
+            Capability.REVIEW_KNOWLEDGE in capabilities
         ), name
 
     assert get_engagement_capabilities(AnonymousUser(), engagement) == frozenset()

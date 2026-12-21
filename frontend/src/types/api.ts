@@ -487,3 +487,126 @@ export interface ApprovalCreateInput {
   agent_run_id?: string | null;
   expires_at?: string | null;
 }
+
+export type ReportTemplate = "TECHNICAL" | "EXECUTIVE";
+
+export interface Report {
+  id: string;
+  engagement: string;
+  title: string;
+  template: ReportTemplate;
+  template_name: string;
+  status: string;
+  status_name: string;
+  generated_by: string;
+  git_commit_hash: string;
+  git_path: string;
+  manifest_path: string;
+  sha256: string;
+  manifest_sha256: string;
+  finding_count: number;
+  evidence_count: number;
+  source_hash: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ReportListItem {
+  id: string;
+  title: string;
+  template: ReportTemplate;
+  template_name: string;
+  status: string;
+  status_name: string;
+  generated_by: string;
+  finding_count: number;
+  evidence_count: number;
+  source_hash: string;
+  sha256: string;
+  manifest_sha256: string;
+  git_commit_hash: string;
+  git_path: string;
+  manifest_path: string;
+  created_at: string;
+}
+
+export interface ReportCreateInput {
+  title?: string;
+  template?: ReportTemplate;
+}
+
+export type KnowledgeCategory =
+  | "vulnerability-pattern"
+  | "testing-methodology"
+  | "technology"
+  | "payload-knowledge"
+  | "lesson-learned";
+
+export interface KnowledgeProvenance {
+  source: string;
+  engagement_slug?: string;
+  finding_ids: string[];
+  curated_by: string;
+  curated_at: string;
+}
+
+export interface KnowledgeEntry {
+  id: string;
+  version: string;
+  title: string;
+  category: KnowledgeCategory;
+  summary: string;
+  content: string;
+  tags: string[];
+  safety_notes: string[];
+  provenance: KnowledgeProvenance;
+  path: string;
+  commit_hash: string;
+}
+
+export interface KnowledgeProposal {
+  id: string;
+  engagement: string;
+  entry_id: string;
+  version: string;
+  title: string;
+  category: KnowledgeCategory;
+  category_name: string;
+  summary: string;
+  content: string;
+  tags: string[];
+  safety_notes: string[];
+  provenance: KnowledgeProvenance;
+  status: string;
+  status_name: string;
+  submitted_by: string;
+  submitted_at: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_rationale: string;
+  git_commit_hash: string;
+  git_path: string;
+  published_at: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KnowledgeCreateInput {
+  entry_id: string;
+  version: string;
+  title: string;
+  category: KnowledgeCategory;
+  summary: string;
+  content: string;
+  tags?: string[];
+  safety_notes?: string[];
+  source?: string;
+  finding_ids?: string[];
+  submit?: boolean;
+}
+
+export interface KnowledgeReviewInput {
+  decision: "APPROVE" | "REJECT" | "REQUEST_CHANGES";
+  rationale?: string;
+}

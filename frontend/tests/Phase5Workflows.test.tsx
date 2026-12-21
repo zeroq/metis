@@ -1,0 +1,229 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { AppRoutes } from "../src/app/AppRoutes";
+import {
+  authenticatedSession,
+  jsonResponse,
+  renderWithProviders,
+} from "./testUtils";
+
+const report = {
+  id: "99999999-9999-9999-9999-999999999999",
+  title: "Acme Technical Report",
+  template: "TECHNICAL",
+  template_name: "Technical",
+  status: "GENERATED",
+  status_name: "Generated",
+  generated_by: "lead",
+  finding_count: 2,
+  evidence_count: 3,
+  source_hash: "a".repeat(64),
+  sha256: "b".repeat(64),
+  manifest_sha256: "c".repeat(64),
+  git_commit_hash: "d".repeat(40),
+  git_path: "engagements/acme-web/reports/report.md",
+  manifest_path: "engagements/acme-web/reports/manifest.json",
+  created_at: "2026-12-19T10:00:00Z",
+};
+
+const proposal = {
+  id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+  engagement: "11111111-1111-1111-1111-111111111111",
+  entry_id: "sqli-pattern",
+  version: "1.0.0",
+  title: "SQL injection pattern",
+  category: "vulnerability-pattern",
+  category_name: "Vulnerability pattern",
+  summary: "Detect error-based SQL injection.",
+  content: "Details",
+  tags: [],
+  safety_notes: [],
+  provenance: {
+    source: "engagement:acme-web",
+    engagement_slug: "acme-web",
+    finding_ids: [],
+    curated_by: "lead",
+    curated_at: "2026-12-19T10:00:00Z",
+  },
+  status: "PENDING_REVIEW",
+  status_name: "Pending review",
+  submitted_by: "lead",
+  submitted_at: "2026-12-19T10:00:00Z",
+  reviewed_by: null,
+  reviewed_at: null,
+  review_rationale: "",
+  git_commit_hash: "",
+  git_path: "",
+  published_at: null,
+  metadata: {},
+  created_at: "2026-12-19T10:00:00Z",
+  updated_at: "2026-12-19T10:00:00Z",
+};
+
+const entry = {
+  id: "sqli-pattern",
+  version: "1.0.0",
+  title: "SQL injection pattern",
+  category: "vulnerability-pattern",
+  summary: "Detect error-based SQL injection.",
+  tags: [],
+  safety_notes: [],
+  provenance: {
+    source: "engagement:acme-web",
+    engagement_slug: "acme-web",
+    finding_ids: [],
+    curated_by: "lead",
+    curated_at: "2026-12-19T10:00:00Z",
+  },
+  path: "knowledge-base/vulnerability-pattern/sqli-pattern.yaml",
+  commit_hash: "e".repeat(40),
+};
+
+function setupFetch(routes: Record<string, (method: string, body: unknown) => Response>) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (url === "/api/auth/session/") {
+      return jsonResponse(authenticatedSession);
+    }
+    const handler = routes[`${method} ${url}`];
+    if (!handler) {
+      return jsonResponse({ detail: `Unexpected ${method} ${url}` }, 404);
+    }
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    return handler(method, body);
+  });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("Phase 5 reports workflow", () => {
+  it("shows an empty state when there are no reports", async () => {
+    setupFetch({
+      "GET /api/engagements/acme-web/reports/": () => jsonResponse([]),
+    });
+    renderWithProviders(<AppRoutes />, { route: "/engagements/acme-web/reports" });
+    expect(await screen.findByText("No reports")).toBeTruthy();
+  });
+
+  it("generates and exports a report", async () => {
+    const posted: unknown[] = [];
+    const exported: string[] = [];
+    setupFetch({
+      "GET /api/engagements/acme-web/reports/": () => jsonResponse([report]),
+      "POST /api/engagements/acme-web/reports/": (_method, body) => {
+        posted.push(body);
+        return jsonResponse(report, 201);
+      },
+      [`GET /api/engagements/acme-web/reports/${report.id}/export/?format=markdown`]: () => {
+        exported.push("markdown");
+        return new Response("# Report", {
+          status: 200,
+          headers: { "Content-Type": "text/markdown" },
+        });
+      },
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:report");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    renderWithProviders(<AppRoutes />, { route: "/engagements/acme-web/reports" });
+    expect(await screen.findByText("Acme Technical Report")).toBeTruthy();
+    expect(screen.getByText(/Confirmed findings: 2/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Title"), {
+      target: { value: "New report" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate Report" }));
+    await waitFor(() =>
+      expect(posted).toEqual([{ title: "New report", template: "TECHNICAL" }]),
+    );
+
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Export Markdown" })[0],
+    );
+    await waitFor(() => expect(exported).toEqual(["markdown"]));
+  });
+
+  it("shows an error state with retry when reports fail to load", async () => {
+    setupFetch({
+      "GET /api/engagements/acme-web/reports/": () =>
+        jsonResponse({ detail: "You do not have access." }, 403),
+    });
+    renderWithProviders(<AppRoutes />, { route: "/engagements/acme-web/reports" });
+    expect(await screen.findByText("Could not load reports")).toBeTruthy();
+    expect(await screen.findByText(/You do not have access/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+});
+
+describe("Phase 5 knowledge workflow", () => {
+  it("creates a proposal, reviews it, and shows catalog entries", async () => {
+    const reviewPosts: unknown[] = [];
+    setupFetch({
+      "GET /api/engagements/acme-web/knowledge/": () => jsonResponse([proposal]),
+      "GET /api/knowledge/catalog/": () => jsonResponse([entry]),
+      "POST /api/engagements/acme-web/knowledge/": () => jsonResponse(proposal, 201),
+      [`POST /api/engagements/acme-web/knowledge/${proposal.id}/review/`]: (
+        _method,
+        body,
+      ) => {
+        reviewPosts.push(body);
+        return jsonResponse({ ...proposal, status: "PUBLISHED" });
+      },
+    });
+
+    renderWithProviders(<AppRoutes />, {
+      route: "/engagements/acme-web/knowledge",
+    });
+
+    expect((await screen.findAllByText("SQL injection pattern")).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/knowledge-base\/vulnerability-pattern\/sqli-pattern.yaml/),
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Entry ID"), {
+      target: { value: "new-pattern" },
+    });
+    fireEvent.change(screen.getByLabelText("Title"), {
+      target: { value: "New pattern" },
+    });
+    fireEvent.change(screen.getByLabelText("Summary"), {
+      target: { value: "A summary" },
+    });
+    fireEvent.change(screen.getByLabelText("Content"), {
+      target: { value: "Details" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Proposal" }));
+    await waitFor(() =>
+      expect(
+        screen.getAllByText("SQL injection pattern").length,
+      ).toBeGreaterThan(0),
+    );
+
+    fireEvent.change(screen.getByLabelText("Decision"), {
+      target: { value: "APPROVE" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Submit Review" }));
+    await waitFor(() =>
+      expect(reviewPosts).toEqual([{ decision: "APPROVE", rationale: "" }]),
+    );
+  });
+
+  it("shows empty proposal and catalog states", async () => {
+    setupFetch({
+      "GET /api/engagements/acme-web/knowledge/": () => jsonResponse([]),
+      "GET /api/knowledge/catalog/": () => jsonResponse([]),
+    });
+    renderWithProviders(<AppRoutes />, {
+      route: "/engagements/acme-web/knowledge",
+    });
+    expect(
+      await screen.findByText(/No proposals yet/),
+    ).toBeTruthy();
+    expect(screen.getByText("No published entries")).toBeTruthy();
+  });
+});

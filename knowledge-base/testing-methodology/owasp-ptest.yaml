@@ -1,0 +1,38 @@
+id: test-owasp-ptest
+version: "1.1.0"
+title: "OWASP Penetration Testing Methodology"
+category: testing-methodology
+summary: "Structured OWASP-aligned penetration testing workflow for web applications."
+tags: ["owasp", "penetration-testing", "methodology"]
+safety_notes: ["Only perform penetration testing on systems you own or have explicit written permission to test", "Follow rules of engagement and legal boundaries at all times"]
+provenance:
+  source: "initial-knowledge-base-setup"
+  curated_by: "system-bootstrap"
+  curated_at: "2026-01-01T00:00:00Z"
+content: |
+  The OWASP penetration testing methodology provides a systematic approach to assessing
+  web application security. Key phases include:
+
+  1. Planning and Scoping
+     - Define engagement scope, rules of engagement, and legal boundaries
+     - Identify target assets, technologies, and authentication requirements
+
+  2. Intelligence Gathering
+     - Discover subdomains, endpoints, and technologies
+     - Map the attack surface using reconnaissance techniques
+
+  3. Threat Modeling
+     - Identify potential threat vectors and attack paths
+     - Prioritize testing based on risk and business impact
+
+  4. Vulnerability Analysis
+     - Perform automated and manual testing against identified vectors
+     - Validate findings with exploit attempts where safe
+
+  5. Reporting
+     - Document findings with evidence, reproducibility steps, and risk ratings
+     - Provide remediation guidance and validation procedures
+
+  This methodology ensures consistent, thorough, and repeatable security assessments.
+metadata:
+  knowledge_test: true

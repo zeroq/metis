@@ -2,8 +2,9 @@
 
 This guide targets the initial deployment model: a **single self-hosted
 machine** running the Django web process, the agent runtime worker, and a
-static/reverse-proxy frontend. It is container-friendly, but no Docker Compose
-or orchestration stack is required or bundled yet.
+static/reverse-proxy frontend. It is container-friendly; optional systemd units
+and a single-host Docker Compose helper are provided under `infrastructure/`,
+but neither is required.
 
 ## Topology
 
@@ -120,46 +121,38 @@ proxy, leave `VITE_API_BASE_URL` empty.
 Use a process supervisor (systemd, supervisord, or container runtime) so web
 and worker are independently startable and restartable.
 
-Illustrative systemd units (adjust user, paths, and WSGI server):
+Ready-to-copy systemd units are provided in `infrastructure/systemd/`
+(`metis-web.service`, `metis-worker.service`, `metis-events.service`). They
+assume the application is installed at `/opt/metis` with a virtualenv at
+`/opt/metis/.venv`, configuration in `/opt/metis/.env`, and persistent data in
+`/var/lib/metis`. Adjust paths, user, and settings module for your host.
 
-```ini
-# /etc/systemd/system/metis-web.service
-[Unit]
-Description=METIS web application
-After=network.target
-
-[Service]
-User=metis
-Group=metis
-WorkingDirectory=/opt/metis/backend
-EnvironmentFile=/opt/metis/.env
-Environment=DJANGO_SETTINGS_MODULE=config.settings.dev
-ExecStart=/opt/metis/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:8000 --workers 2
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
+```bash
+sudo cp infrastructure/systemd/metis-*.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now metis-web metis-worker metis-events
 ```
 
-```ini
-# /etc/systemd/system/metis-worker.service
-[Unit]
-Description=METIS agent runtime worker
-After=network.target metis-web.service
+Each unit hardens the service with `NoNewPrivileges=yes`,
+`ProtectSystem=strict`, `PrivateTmp=yes`, and `ReadWritePaths=/var/lib/metis
+/opt/metis`. The web unit serves WSGI via Gunicorn; the worker unit runs
+`python -m runtime`; the events unit runs `manage.py dispatch_events`
+continuously. All three read the same `.env` and persistent data paths.
 
-[Service]
-User=metis
-Group=metis
-WorkingDirectory=/opt/metis/backend
-EnvironmentFile=/opt/metis/.env
-Environment=DJANGO_SETTINGS_MODULE=config.settings.dev
-ExecStart=/opt/metis/.venv/bin/python -m runtime
-Restart=on-failure
-KillSignal=SIGTERM
+A container-based option is also provided in `infrastructure/docker/`:
 
-[Install]
-WantedBy=multi-user.target
+```bash
+cp .env.example .env   # edit values; never commit .env
+docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up -d --build
 ```
+
+The image includes the Django backend and Gunicorn; build the frontend on the
+host (`cd frontend && npm ci && npm run build`) and serve `frontend/dist` from
+your reverse proxy. Compose defines `web`, `worker`, and `events` services
+sharing a persistent `metis-data` volume for SQLite, Git workspace, evidence,
+heartbeats, and backups, with a readiness-based health check. Run one replica
+of each service; SQLite has a single writer. Put secrets in the host `.env` or
+a secret manager, never in the image or Git.
 
 Notes:
 
@@ -174,7 +167,12 @@ Notes:
 - `runserver` is for development only.
 - Health checks:
   - Web/API: `GET /api/health/` should return `{"status": "ok", "service": "metis-web"}`.
+  - Readiness: `GET /api/health/ready/` checks database connectivity (`SELECT 1`), Git repo path validity, and evidence directory existence/writability. Returns 200 with `{"status":"ok","service":"metis-web","checks":{...}}` or 503 with safe error statuses.
   - Worker: `cd /opt/metis/backend && ../.venv/bin/python -m runtime --healthcheck`.
+- Management commands:
+  - `python backend/manage.py backup_metis --target /path/to/backup --force`
+  - `python backend/manage.py verify_metis /path/to/backup`
+  - `python backend/manage.py restore_metis /path/to/backup --force`.
 - Run migrations before starting a new release:
   `.venv/bin/python backend/manage.py migrate`.
 - Ensure the service account can read/write the Git repository, evidence
@@ -239,8 +237,21 @@ Back up these together as one recovery point:
 
 ### Backup procedure
 
-Prefer a maintenance window or pause the worker so evidence and Git writes are
-quiescent; SQLite `.backup` is safe online for the database itself.
+The recommended path is the built-in management command, which creates a
+single verified recovery point containing a consistent SQLite copy (online
+backup API), a full Git bundle, an evidence archive, and a `manifest.json` of
+SHA-256 checksums:
+
+```bash
+cd /opt/metis
+.venv/bin/python backend/manage.py backup_metis --target /var/lib/metis/backups/<timestamp>
+.venv/bin/python backend/manage.py verify_metis /var/lib/metis/backups/<timestamp>
+```
+
+Review the manifest and copy the backup directory to encrypted off-host
+storage. For ad-hoc backups, prefer a maintenance window or pause the worker so
+evidence and Git writes are quiescent; SQLite `.backup` is safe online for the
+database itself.
 
 ```bash
 set -euo pipefail
@@ -273,6 +284,23 @@ engagement data). Test restores periodically.
 Stop web and worker processes before restoring so no writes occur mid-restore.
 Restore **all** components from the same recovery point; mixing database,
 Git, and evidence from different timestamps can break provenance.
+
+The built-in restore command verifies the manifest and every checksum before
+extracting, rejects unsafe archive members, and stages into a fresh directory
+rather than overwriting live data in place:
+
+```bash
+.venv/bin/python backend/manage.py verify_metis /var/lib/metis/backups/<timestamp>
+.venv/bin/python backend/manage.py restore_metis /var/lib/metis/backups/<timestamp> \
+  --target /var/lib/metis/restore-<timestamp>
+```
+
+Then stop services, review the staged `metis.sqlite3`, Git repository, and
+evidence directory, and move them into place (or point `METIS_DB_PATH`,
+`METIS_GIT_REPO_PATH`, and `METIS_EVIDENCE_DIR` at them) before restarting and
+running the post-restore checks below.
+
+Manual restore from an ad-hoc backup follows the same order:
 
 ```bash
 set -euo pipefail
@@ -321,7 +349,8 @@ sudo systemctl start metis-web metis-worker
 
 Post-restore checks:
 
-- `GET /api/health/` returns `ok`.
+- `GET /api/health/` returns `ok` and `GET /api/health/ready/` reports `ok`
+  for database, Git repository, and evidence directory.
 - Worker `--healthcheck` passes and logs show a fresh heartbeat.
 - Sample engagement API reads show scope/audit records.
 - Evidence verification reports no invalid artifacts.

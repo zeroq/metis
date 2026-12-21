@@ -155,6 +155,22 @@ export function EngagementDetailPage() {
             >
               Approvals
             </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
+              )}/reports`}
+              className={buttonClassName("secondary")}
+            >
+              Reports
+            </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
+              )}/knowledge`}
+              className={buttonClassName("secondary")}
+            >
+              Knowledge
+            </Link>
           </nav>
 
           <div className="grid gap-6 lg:grid-cols-2">

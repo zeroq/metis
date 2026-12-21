@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metis.local/schemas/knowledge.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "version",
+    "title",
+    "category",
+    "summary",
+    "content",
+    "tags",
+    "safety_notes",
+    "provenance"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Unique identifier for the entry (must be globally unique across all categories)."
+    },
+    "version": {
+      "type": "string",
+      "description": "SemVer version (e.g., \"1.0.0\")."
+    },
+    "title": {
+      "type": "string",
+      "description": "Human-readable title."
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "vulnerability-pattern",
+        "testing-methodology",
+        "technology",
+        "payload-knowledge",
+        "lesson-learned"
+      ],
+      "description": "Category of the knowledge entry."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Brief summary (1-2 sentences)."
+    },
+    "content": {
+      "type": "string",
+      "description": "Full description/content."
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Keywords for searching/categorization."
+    },
+    "safety_notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Safety warnings, PPE, legal, or constraints for usage."
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "Required. Human-readable source description (e.g., engagement slug, report name, or \"internal\")."
+        },
+        "engagement_slug": {
+          "type": "string",
+          "description": "Optional. Slug of the engagement this entry originated from, if applicable."
+        },
+        "finding_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional. UUIDs of findings that inspired this entry."
+        },
+        "curated_by": {
+          "type": "string",
+          "description": "Required. Username or system identifier of the person/curator who validated this entry."
+        },
+        "curated_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Required. ISO-8601 timestamp of when the entry was curated/published."
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Optional. Arbitrary metadata key-value pairs for curator use."
+    }
+  }
+}

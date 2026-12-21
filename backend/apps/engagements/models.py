@@ -171,6 +171,10 @@ class EngagementAuditEvent(models.Model):
         APPROVAL_REQUESTED = "APPROVAL_REQUESTED", "Approval requested"
         APPROVAL_DECIDED = "APPROVAL_DECIDED", "Approval decided"
         APPROVAL_EXPIRED = "APPROVAL_EXPIRED", "Approval expired"
+        REPORT_GENERATED = "REPORT_GENERATED", "Report generated"
+        KNOWLEDGE_SUBMITTED = "KNOWLEDGE_SUBMITTED", "Knowledge proposal submitted"
+        KNOWLEDGE_REVIEWED = "KNOWLEDGE_REVIEWED", "Knowledge proposal reviewed"
+        KNOWLEDGE_PUBLISHED = "KNOWLEDGE_PUBLISHED", "Knowledge entry published"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     engagement = models.ForeignKey(

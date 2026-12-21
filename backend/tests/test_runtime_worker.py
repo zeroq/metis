@@ -423,3 +423,38 @@ def test_run_forever_heartbeats_and_stops_gracefully(
     thread.join(timeout=5)
     assert not thread.is_alive()
     assert not heartbeat.exists()
+
+
+# ---------------------------------------------------------------------------
+# Knowledge provenance tests (Phase 5 #24)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_knowledge_provenance_recorded_on_run(engagement):
+    """Knowledge provenance must be recorded on run.metadata["knowledge"].
+
+    This proves versioned knowledge is loaded into the agent run context and
+    its Git provenance (version, commit_hash, path) is persisted for audit.
+    No secrets leak into metadata.
+    """
+    task = _task(engagement, title="Knowledge provenance task")
+    provider = ScriptedProvider()
+    worker = _worker(provider)
+    assert worker.run_once() == 1
+    assert worker.wait_for_idle(timeout=10)
+
+    task.refresh_from_db()
+    run = AgentRun.objects.get(task=task, attempt_number=1)
+    metadata = run.metadata or {}
+    assert "knowledge" in metadata, metadata
+    knowledge = metadata["knowledge"]
+    assert isinstance(knowledge, dict) and len(knowledge) >= 1
+    for entry_id, prov in knowledge.items():
+        assert "version" in prov
+        assert "commit_hash" in prov
+        assert "path" in prov
+        assert prov["path"].startswith("knowledge-base/")
+    assert "api_key" not in str(metadata).lower()
+    assert "secret" not in str(metadata).lower()
+    assert "token" not in str(metadata).lower()

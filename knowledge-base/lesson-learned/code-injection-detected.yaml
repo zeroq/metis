@@ -1,0 +1,30 @@
+id: lesson-code-injection-detected
+version: "1.0.0"
+title: "Code Injection Detection in Engagement"
+category: lesson-learned
+summary: "Lessons learned from detecting and validating a code injection finding."
+tags: ["lesson-learned", "code-injection", "validation"]
+safety_notes: ["Only validate code injection vectors in authorized engagement contexts with proper approvals", "Never execute untrusted code payloads in production environments"]
+provenance:
+  source: "initial-knowledge-base-setup"
+  curated_by: "system-bootstrap"
+  curated_at: "2026-01-01T00:00:00Z"
+content: |
+  During an engagement, a candidate finding reported potential code injection through a
+  web parameter. The initial claim was validated through the following steps:
+
+  1. Reproduced the vector in a staging environment with controlled inputs
+  2. Confirmed the injection payload executed outside the intended sandbox boundary
+  3. Identified the root cause: insufficient input validation on the admin endpoint
+  4. Documented the validation rationale and supporting evidence
+  5. Applied remediation: implemented allowlist validation and parameterized processing
+
+  Key takeaways:
+  - Always reproduce candidate findings before confirmation
+  - Maintain clear validation rationale linked to evidence
+  - Code injection vectors are often context-dependent; test with multiple payloads
+  - Admin-facing endpoints may have different validation expectations than user-facing ones
+
+  This lesson has been captured as a knowledge base entry for future engagement reference.
+metadata:
+  knowledge_test: true

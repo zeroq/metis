@@ -10,8 +10,10 @@ import { EngagementNewPage } from "../pages/EngagementNewPage";
 import { EngagementsPage } from "../pages/EngagementsPage";
 import { EvidencePage } from "../pages/EvidencePage";
 import { FindingsPage } from "../pages/FindingsPage";
+import { KnowledgePage } from "../pages/KnowledgePage";
 import { LoginPage } from "../pages/LoginPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
+import { ReportsPage } from "../pages/ReportsPage";
 import { TargetsPage } from "../pages/TargetsPage";
 import { TaskDetailPage } from "../pages/TaskDetailPage";
 
@@ -44,6 +46,14 @@ export function AppRoutes() {
           <Route
             path="engagements/:slug/findings"
             element={<FindingsPage />}
+          />
+          <Route
+            path="engagements/:slug/reports"
+            element={<ReportsPage />}
+          />
+          <Route
+            path="engagements/:slug/knowledge"
+            element={<KnowledgePage />}
           />
           <Route
             path="engagements/:slug/approvals"

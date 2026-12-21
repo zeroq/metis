@@ -1,0 +1,27 @@
+[Unit]
+Description=METIS durable event dispatcher
+After=network-online.target metis-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=metis
+Group=metis
+WorkingDirectory=/opt/metis/backend
+EnvironmentFile=/opt/metis/.env
+Environment=DJANGO_SETTINGS_MODULE=config.settings.dev
+ExecStart=/opt/metis/.venv/bin/python manage.py dispatch_events --interval 1.0
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+KillSignal=SIGTERM
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/metis /opt/metis
+
+[Install]
+WantedBy=multi-user.target

@@ -35,6 +35,9 @@ INSTALLED_APPS = [
     "apps.targets",
     "apps.findings",
     "apps.approvals",
+    "apps.reports",
+    "apps.knowledge",
+    "apps.operations",
 ]
 
 MIDDLEWARE = [
@@ -98,6 +101,7 @@ TEMPLATES = [
 
 # Hybrid Storage Locations
 METIS_GIT_REPO_PATH = Path(os.environ.get("METIS_GIT_REPO_PATH", REPO_ROOT)).resolve()
+METIS_DB_PATH = DB_PATH
 METIS_EVIDENCE_DIR = Path(os.environ.get("METIS_EVIDENCE_DIR", REPO_ROOT / "var" / "evidence")).resolve()
 METIS_EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
 

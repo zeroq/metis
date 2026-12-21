@@ -8,7 +8,10 @@ import type {
   EvidenceCreateInput,
   FindingCreateInput,
   FindingTransitionInput,
+  KnowledgeCreateInput,
+  KnowledgeReviewInput,
   LoginInput,
+  ReportCreateInput,
   ScopeRuleInput,
   TargetCreateInput,
   TaskCreateInput,
@@ -36,6 +39,10 @@ export const queryKeys = {
   endpoints: (slug: string) => ["engagements", slug, "endpoints"] as const,
   findings: (slug: string) => ["engagements", slug, "findings"] as const,
   approvals: (slug: string) => ["engagements", slug, "approvals"] as const,
+  reports: (slug: string) => ["engagements", slug, "reports"] as const,
+  knowledgeProposals: (slug: string) =>
+    ["engagements", slug, "knowledge-proposals"] as const,
+  knowledgeEntries: ["knowledge", "entries"] as const,
 };
 
 export function useSession() {
@@ -456,5 +463,92 @@ export function useCancelApproval(slug: string) {
       void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
     },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Reports
+// ---------------------------------------------------------------------------
+
+export function useReports(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.reports(slug),
+    queryFn: () => metisApi.listReports(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useCreateReport(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ReportCreateInput) => metisApi.createReport(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.reports(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge proposals
+// ---------------------------------------------------------------------------
+
+export function useKnowledgeProposals(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.knowledgeProposals(slug),
+    queryFn: () => metisApi.listKnowledgeProposals(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useCreateKnowledgeProposal(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: KnowledgeCreateInput) =>
+      metisApi.createKnowledgeProposal(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.knowledgeProposals(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useReviewKnowledgeProposal(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      proposalId,
+      input,
+    }: {
+      proposalId: string;
+      input: KnowledgeReviewInput;
+    }) => metisApi.reviewKnowledgeProposal(slug, proposalId, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.knowledgeProposals(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useSubmitKnowledgeProposal(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (proposalId: string) =>
+      metisApi.submitKnowledgeProposal(slug, proposalId),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.knowledgeProposals(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useKnowledgeEntries() {
+  return useQuery({
+    queryKey: queryKeys.knowledgeEntries,
+    queryFn: () => metisApi.listKnowledgeEntries(),
   });
 }

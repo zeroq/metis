@@ -1,9 +1,9 @@
+import fcntl
+import subprocess
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-import fcntl
 from pathlib import Path
-import subprocess
-from typing import Iterator
 
 from django.conf import settings
 
@@ -128,4 +128,53 @@ class GitStoreService:
             commit_hash = self._run_git(["rev-parse", "HEAD"])
 
         return GitCommitResult(commit_hash=commit_hash, relative_path=clean_rel_path)
+
+    def write_multiple_files_and_commit(
+        self,
+        *,
+        files: list[tuple[str, str]],  # (relative_path, content)
+        commit_message: str,
+        author_name: str = "METIS System",
+        author_email: str = "metis@localhost",
+    ) -> GitCommitResult:
+        """Atomically write multiple files, stage them, and create one attributable commit.
+
+        All files are written, staged, and committed in a single lock-protected
+        operation. The commit contains all staged paths.
+        """
+        if not files:
+            raise ValueError("At least one file must be provided.")
+
+        with self._write_lock():
+            # Write all files and collect their resolved clean paths
+            clean_paths: list[str] = []
+            for relative_path, content in files:
+                target = self.resolve_repo_path(relative_path)
+                clean_rel_path = target.relative_to(self.repo_root).as_posix()
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+                clean_paths.append(clean_rel_path)
+
+            # Stage all files
+            for clean_path in clean_paths:
+                self._run_git(["add", "--", clean_path])
+
+            # Commit all staged paths with one attributable commit
+            commit_args: list[str] = [
+                "-c",
+                f"user.name={author_name}",
+                "-c",
+                f"user.email={author_email}",
+                "commit",
+                "--only",
+                "-m",
+                commit_message,
+                "--",
+            ] + clean_paths
+
+            self._run_git(commit_args)
+
+            commit_hash = self._run_git(["rev-parse", "HEAD"])
+
+        return GitCommitResult(commit_hash=commit_hash, relative_path="")
 

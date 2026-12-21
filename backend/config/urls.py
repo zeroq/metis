@@ -8,17 +8,14 @@ from apps.engagements.views import (
 from apps.events.views import EventViewSet
 from apps.evidence.views import EvidenceViewSet
 from apps.findings.views import FindingViewSet
+from apps.knowledge.views import KnowledgeCatalogView, KnowledgeProposalViewSet
+from apps.operations.health import live_health_view, ready_health_view
+from apps.reports.views import ReportViewSet
 from apps.targets.views import EndpointViewSet, TargetViewSet
 from apps.tasks.views import TaskViewSet
 from django.contrib import admin
-from django.http import JsonResponse
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-
-
-def health_check(request):
-    return JsonResponse({"status": "ok", "service": "metis-web"})
-
 
 router = DefaultRouter()
 router.register("engagements", EngagementViewSet, basename="engagement")
@@ -62,10 +59,23 @@ task_detail = TaskViewSet.as_view(
 )
 message_list = AgentMessageViewSet.as_view({"get": "list"})
 message_detail = AgentMessageViewSet.as_view({"get": "retrieve"})
+report_list = ReportViewSet.as_view({"get": "list", "post": "create"})
+report_detail = ReportViewSet.as_view({"get": "retrieve"})
+report_export = ReportViewSet.as_view({"get": "export"})
+knowledge_list = KnowledgeProposalViewSet.as_view({"get": "list", "post": "create"})
+knowledge_detail = KnowledgeProposalViewSet.as_view(
+    {"get": "retrieve", "patch": "partial_update", "put": "partial_update"}
+)
+knowledge_submit = KnowledgeProposalViewSet.as_view({"post": "submit"})
+knowledge_review = KnowledgeProposalViewSet.as_view({"post": "review"})
+knowledge_catalog = KnowledgeCatalogView.as_view()
 
 urlpatterns = [
     path("admin/", admin.site.urls),
-    path("api/health/", health_check, name="health-check"),
+    path("api/health/", live_health_view, name="health-check"),
+    path("api/health/live/", live_health_view, name="health-live"),
+    path("api/health/ready/", ready_health_view, name="health-ready"),
+    path("api/knowledge/catalog/", knowledge_catalog, name="knowledge-catalog"),
     path("api/auth/", include("apps.accounts.urls")),
     path("api/", include(router.urls)),
     path(
@@ -212,5 +222,40 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/messages/<uuid:pk>/",
         message_detail,
         name="engagement-agent-message-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/",
+        report_list,
+        name="engagement-report-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/<uuid:pk>/",
+        report_detail,
+        name="engagement-report-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/<uuid:pk>/export/",
+        report_export,
+        name="engagement-report-export",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/knowledge/",
+        knowledge_list,
+        name="engagement-knowledge-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/",
+        knowledge_detail,
+        name="engagement-knowledge-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/submit/",
+        knowledge_submit,
+        name="engagement-knowledge-submit",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/review/",
+        knowledge_review,
+        name="engagement-knowledge-review",
     ),
 ]

@@ -28,6 +28,9 @@ class Capability:
     MANAGE_FINDINGS = "findings.manage"
     REVIEW_FINDINGS = "findings.review"
     APPROVE_ACTIONS = "approvals.decide"
+    GENERATE_REPORTS = "reports.generate"
+    PROPOSE_KNOWLEDGE = "knowledge.propose"
+    REVIEW_KNOWLEDGE = "knowledge.review"
 
 
 ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
@@ -44,6 +47,9 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
             Capability.MANAGE_FINDINGS,
             Capability.REVIEW_FINDINGS,
             Capability.APPROVE_ACTIONS,
+            Capability.GENERATE_REPORTS,
+            Capability.PROPOSE_KNOWLEDGE,
+            Capability.REVIEW_KNOWLEDGE,
         }
     ),
     EngagementRole.OPERATOR: frozenset(
@@ -55,6 +61,8 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
             Capability.MANAGE_TASKS,
             Capability.MANAGE_TARGETS,
             Capability.MANAGE_FINDINGS,
+            Capability.GENERATE_REPORTS,
+            Capability.PROPOSE_KNOWLEDGE,
         }
     ),
     EngagementRole.REVIEWER: frozenset(
@@ -63,6 +71,8 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
             Capability.READ_AUDIT,
             Capability.READ_EVIDENCE,
             Capability.REVIEW_FINDINGS,
+            Capability.PROPOSE_KNOWLEDGE,
+            Capability.REVIEW_KNOWLEDGE,
         }
     ),
     EngagementRole.OBSERVER: frozenset(
@@ -180,6 +190,21 @@ def can_manage_findings(user, engagement) -> bool:
 def can_approve_actions(user, engagement) -> bool:
     """Whether the user may decide action-bound approval requests."""
     return has_engagement_capability(user, engagement, Capability.APPROVE_ACTIONS)
+
+
+def can_generate_reports(user, engagement) -> bool:
+    """Whether the user may generate and export engagement reports."""
+    return has_engagement_capability(user, engagement, Capability.GENERATE_REPORTS)
+
+
+def can_propose_knowledge(user, engagement) -> bool:
+    """Whether the user may submit knowledge proposals and lessons learned."""
+    return has_engagement_capability(user, engagement, Capability.PROPOSE_KNOWLEDGE)
+
+
+def can_review_knowledge(user, engagement) -> bool:
+    """Whether the user may review and publish knowledge proposals."""
+    return has_engagement_capability(user, engagement, Capability.REVIEW_KNOWLEDGE)
 
 
 class EngagementObjectPermission(BasePermission):

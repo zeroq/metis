@@ -1,16 +1,17 @@
-from dataclasses import dataclass
 import json
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
-from jsonschema import Draft202012Validator, ValidationError
 import yaml
+from jsonschema import Draft202012Validator, ValidationError
 
 from .exceptions import GitStoreError
 from .service import GitStoreService
 
+
 class CatalogValidationError(GitStoreError):
     """Raised when a skill or tool manifest fails schema or cross-reference validation."""
+
 
 @dataclass(frozen=True)
 class LoadedArtifact:
@@ -19,6 +20,7 @@ class LoadedArtifact:
     relative_path: str
     git_commit_hash: str
     data: dict[str, Any]
+
 
 class CatalogRegistry:
     """Loads and validates versioned tools, MCP servers, and skills from Git."""
@@ -132,3 +134,11 @@ class CatalogRegistry:
 
         return agents
 
+    def load_knowledge(self) -> dict[str, LoadedArtifact]:
+        """Load and validate knowledge base YAML files under knowledge-base/.
+
+        Returns a dict mapping entry id -> LoadedArtifact.
+        Raises CatalogValidationError on schema violations, duplicate IDs, or missing files.
+        """
+        knowledge_validator = self._load_validator("schemas/knowledge.schema.json")
+        return self._load_yaml_files("knowledge-base", knowledge_validator)
