@@ -1,0 +1,26 @@
+allowed_tools:
+- httpx
+created_by: admin
+description: Test1
+execution_policy:
+  allowed_kinds:
+  - cli
+  - mcp_stdio
+  - mcp_http
+  max_arguments: 20
+  max_cpus: 2
+  max_memory_mb: 1024
+  max_output_bytes: 2097152
+  max_targets: 50
+  max_timeout_seconds: 300
+  require_isolation: false
+id: 64583c0f-df76-4b28-b570-608bad4636ab
+memberships:
+- role: LEAD
+  user_id: '1'
+  username: admin
+name: OWASP Juice Shop
+schema_version: 1
+scope_rules: []
+slug: juiceshop
+status: DRAFT
