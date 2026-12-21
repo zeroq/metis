@@ -278,6 +278,19 @@ describe("Phase 4 operator workflows", () => {
           if (url === "/api/engagements/acme-web/evidence/" && method === "GET") {
             return jsonResponse(page([artifact]));
           }
+          if (
+            url ===
+              `/api/engagements/acme-web/evidence/${artifact.id}/content/` &&
+            method === "GET"
+          ) {
+            return new Response(
+              '{"status_code":200,"title":"OWASP Juice Shop"}',
+              {
+                status: 200,
+                headers: { "Content-Type": "text/plain; charset=utf-8" },
+              },
+            );
+          }
           if (method === "POST") {
             const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
             posted.push({ url, body });
@@ -304,6 +317,24 @@ describe("Phase 4 operator workflows", () => {
     expect(
       await screen.findByText(/Integrity verified/),
     ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "View content" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Evidence content",
+    });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    const viewer = await screen.findByText(
+      /"status_code":\s*200/,
+      { selector: "pre" },
+    );
+    expect(viewer).toHaveTextContent('"status_code": 200');
+    expect(viewer).toHaveTextContent('"title": "OWASP Juice Shop"');
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Evidence content" }),
+      ).not.toBeInTheDocument(),
+    );
 
     fireEvent.change(screen.getByLabelText("Evidence content"), {
       target: { value: "GET /admin HTTP/1.1 200 OK" },

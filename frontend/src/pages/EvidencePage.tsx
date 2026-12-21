@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
+import { EvidenceContentDialog } from "../components/EvidenceContentDialog";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import {
@@ -19,7 +20,11 @@ import {
 import { getErrorMessage } from "../lib/errors";
 import { formatDateTime } from "../lib/format";
 import { metisApi } from "../services/metisApi";
-import type { ArtifactType, Classification } from "../types/api";
+import type {
+  ArtifactType,
+  Classification,
+  EvidenceArtifact,
+} from "../types/api";
 
 const artifactTypes: ArtifactType[] = [
   "TOOL_OUTPUT",
@@ -57,6 +62,8 @@ export function EvidencePage() {
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [verification, setVerification] = useState<Record<string, string>>({});
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [viewingArtifact, setViewingArtifact] =
+    useState<EvidenceArtifact | null>(null);
 
   const artifacts = evidenceQuery.data?.results ?? [];
   const targets = targetsQuery.data?.results ?? [];
@@ -357,6 +364,12 @@ export function EvidencePage() {
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button
                       variant="secondary"
+                      onClick={() => setViewingArtifact(artifact)}
+                    >
+                      View content
+                    </Button>
+                    <Button
+                      variant="secondary"
                       onClick={() => void handleVerify(artifact.id)}
                       disabled={verifyEvidence.isPending}
                     >
@@ -380,6 +393,14 @@ export function EvidencePage() {
           )}
         </Card>
       </div>
+
+      {viewingArtifact && (
+        <EvidenceContentDialog
+          slug={slug}
+          artifact={viewingArtifact}
+          onClose={() => setViewingArtifact(null)}
+        />
+      )}
     </>
   );
 }

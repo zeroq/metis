@@ -191,6 +191,12 @@ export const metisApi = {
       `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/verify/`,
     ),
 
+  getEvidenceContent: (slug: string, evidenceId: string) =>
+    apiRequest<string>(
+      `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/content/`,
+      { responseType: "text" },
+    ),
+
   downloadEvidenceContent: (slug: string, evidenceId: string) =>
     apiRequest<Blob>(
       `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/content/`,

@@ -29,6 +29,8 @@ export const queryKeys = {
   scopeRules: (slug: string) => ["engagements", slug, "scope-rules"] as const,
   auditEvents: (slug: string) => ["engagements", slug, "audit-events"] as const,
   evidence: (slug: string) => ["engagements", slug, "evidence"] as const,
+  evidenceContent: (slug: string, evidenceId: string) =>
+    ["engagements", slug, "evidence", evidenceId, "content"] as const,
   events: (slug: string, after?: string) =>
     ["engagements", slug, "events", { after: after ?? null }] as const,
   tasks: (slug: string, status?: string) =>
@@ -156,6 +158,14 @@ export function useEvidence(
     ],
     queryFn: () => metisApi.listEvidence(slug, options),
     enabled: Boolean(slug),
+  });
+}
+
+export function useEvidenceContent(slug: string, evidenceId: string) {
+  return useQuery({
+    queryKey: queryKeys.evidenceContent(slug, evidenceId),
+    queryFn: () => metisApi.getEvidenceContent(slug, evidenceId),
+    enabled: Boolean(slug && evidenceId),
   });
 }
 
