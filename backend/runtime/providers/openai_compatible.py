@@ -474,8 +474,24 @@ class OpenAICompatibleProvider:
         # Build the messages list from the request.
         messages: list[dict[str, Any]] = []
         for msg in request.messages:
-            if isinstance(msg, (SystemMessage, UserMessage, AssistantMessage)):
+            if isinstance(msg, (SystemMessage, UserMessage)):
                 m: dict[str, Any] = {"role": msg.role, "content": msg.content}
+            elif isinstance(msg, AssistantMessage):
+                m = {"role": "assistant", "content": msg.content}
+                if msg.tool_calls:
+                    if not msg.content:
+                        m["content"] = None
+                    m["tool_calls"] = [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.name,
+                                "arguments": json.dumps(tc.arguments, default=str),
+                            },
+                        }
+                        for tc in msg.tool_calls
+                    ]
             elif isinstance(msg, ToolMessage):
                 m = {"role": "tool", "content": msg.content, "name": msg.name}
                 if msg.tool_call_id:

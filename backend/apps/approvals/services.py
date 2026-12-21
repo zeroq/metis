@@ -117,12 +117,15 @@ def _transition_waiting_task(
         return
     before = task_snapshot(task)
     task.status = new_status
+    if new_status in (Task.Status.CANCELLED, Task.Status.WAITING_FOR_APPROVAL):
+        task.lease_expires_at = None
     if new_status == Task.Status.CANCELLED:
         task.claimed_by = ""
-        task.lease_expires_at = None
     update_fields = ["status", "updated_at"]
+    if new_status in (Task.Status.CANCELLED, Task.Status.WAITING_FOR_APPROVAL):
+        update_fields.append("lease_expires_at")
     if new_status == Task.Status.CANCELLED:
-        update_fields.extend(["claimed_by", "lease_expires_at"])
+        update_fields.append("claimed_by")
     task.save(update_fields=update_fields)
     after = task_snapshot(task)
     details = {
@@ -264,7 +267,10 @@ def create_approval_request(
             )
         if agent_run is not None and agent_run.status == AgentRun.Status.RUNNING:
             agent_run.status = AgentRun.Status.WAITING_FOR_APPROVAL
-            agent_run.save(update_fields=["status", "updated_at"])
+            agent_run.lease_expires_at = None
+            agent_run.save(
+                update_fields=["status", "lease_expires_at", "updated_at"]
+            )
         agent_services.record_agent_message(
             engagement=engagement,
             message_type=AgentMessage.MessageType.APPROVAL_REQUEST,
@@ -429,7 +435,12 @@ def decide_approval_request(
                     else AgentRun.Status.CANCELLED
                 )
                 update_fields = ["status", "updated_at"]
-                if decision != ApprovalDecision.Decision.APPROVED:
+                if decision == ApprovalDecision.Decision.APPROVED:
+                    # Leave the lease unset so a worker can atomically claim
+                    # and resume the run after the human decision.
+                    run.lease_expires_at = None
+                    update_fields.append("lease_expires_at")
+                else:
                     run.finished_at = now
                     update_fields.append("finished_at")
                 run.save(update_fields=update_fields)

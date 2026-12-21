@@ -136,6 +136,7 @@ class AssistantMessage:
     """An assistant reply or intermediate thinking step."""
 
     content: str
+    tool_calls: list[ToolCall] | None = None
 
     @property
     def role(self) -> str:

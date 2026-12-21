@@ -282,6 +282,138 @@ def claim_next_task(
     )
 
 
+def claim_next_resumable_run(
+    *,
+    worker_id: str,
+    lease_seconds: float | None = None,
+    max_per_engagement: int = 1,
+    max_for_worker: int | None = None,
+    now=None,
+    max_lock_retries: int = 8,
+) -> tuple[Task, AgentRun] | None:
+    """Atomically claim a run resumed after a human approval decision.
+
+    Approval-gated runs pause in ``WAITING_FOR_APPROVAL``. Once approved the
+    approval service moves them to ``RUNNING`` with no lease; a worker claims
+    the exact paused run, re-validates the action-bound approval through
+    ``ToolExecutor``, and continues the conversation.
+    """
+    if not worker_id:
+        raise ValueError("worker_id is required")
+    if max_per_engagement < 1:
+        raise ValueError("max_per_engagement must be at least 1")
+
+    return _with_sqlite_lock_retries(
+        lambda: _claim_next_resumable_run_once(
+            worker_id=worker_id,
+            lease_seconds=lease_seconds,
+            max_per_engagement=max_per_engagement,
+            max_for_worker=max_for_worker,
+            now=now,
+        ),
+        max_retries=max_lock_retries,
+    )
+
+
+def _claim_next_resumable_run_once(
+    *,
+    worker_id: str,
+    lease_seconds: float | None,
+    max_per_engagement: int,
+    max_for_worker: int | None,
+    now,
+) -> tuple[Task, AgentRun] | None:
+    from apps.approvals.models import ApprovalRequest
+
+    stamp = now or timezone.now()
+    with transaction.atomic():
+        if max_for_worker is not None:
+            worker_active = Task.objects.filter(
+                claimed_by=worker_id,
+                status__in=ACTIVE_TASK_STATUSES,
+            ).count()
+            if worker_active >= max_for_worker:
+                return None
+
+        candidates = (
+            AgentRun.objects.select_related("task", "engagement")
+            .filter(
+                status=AgentRun.Status.RUNNING,
+                lease_expires_at__isnull=True,
+            )
+            .order_by("started_at", "id")[:50]
+        )
+        for run in candidates:
+            task = run.task
+            if task is None or task.status != Task.Status.RUNNING:
+                continue
+            if task.engagement.status != "ACTIVE":
+                continue
+            pending = (run.metadata or {}).get("pending_approval")
+            if not isinstance(pending, dict):
+                continue
+            approval_id = pending.get("approval_request_id")
+            if not approval_id:
+                continue
+            approval = ApprovalRequest.objects.filter(
+                pk=approval_id,
+                engagement_id=run.engagement_id,
+                agent_run_id=run.id,
+                status=ApprovalRequest.Status.APPROVED,
+            ).first()
+            if approval is None:
+                continue
+            engagement_active = (
+                Task.objects.filter(
+                    engagement_id=run.engagement_id,
+                    status__in=ACTIVE_TASK_STATUSES,
+                )
+                .exclude(pk=task.pk)
+                .count()
+            )
+            if engagement_active >= max_per_engagement:
+                continue
+            lease = lease_seconds or float(task.timeout_seconds or 300) + 60.0
+            expires = stamp + timedelta(seconds=lease)
+            updated = AgentRun.objects.filter(
+                pk=run.pk,
+                status=AgentRun.Status.RUNNING,
+                lease_expires_at__isnull=True,
+            ).update(
+                lease_expires_at=expires,
+                worker_id=worker_id,
+                updated_at=stamp,
+            )
+            if updated != 1:
+                continue
+            Task.objects.filter(pk=task.pk).update(
+                claimed_by=worker_id,
+                lease_expires_at=expires,
+                last_heartbeat_at=stamp,
+                updated_at=stamp,
+            )
+            task.refresh_from_db()
+            run.refresh_from_db()
+            record_event(
+                engagement=task.engagement,
+                event_type="agent_run.resumed",
+                payload={
+                    "run_id": str(run.id),
+                    "task_id": str(task.id),
+                    "worker_id": worker_id,
+                    "approval_request_id": str(approval.id),
+                    "summary": (
+                        f"Resuming agent run for task '{task.title}' after approval."
+                    ),
+                },
+                correlation_id=str(run.correlation_id),
+                task_id=task.id,
+                agent_run_id=run.id,
+            )
+            return task, run
+    return None
+
+
 def _claim_next_task_once(
     *,
     worker_id: str,

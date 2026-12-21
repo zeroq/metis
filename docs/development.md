@@ -6,7 +6,8 @@
 - Node.js 20+ and npm (22 tested)
 - Git (the repository itself stores versioned engagement documents)
 - Optional: `sqlite3` CLI for backups/inspection
-- Optional: Docker for manifests that declare Docker isolation (`httpx`, `nmap`)
+- Optional: Docker for manifests that declare Docker isolation (for example
+  high-risk custom tools); the bundled `httpx` and `nmap` manifests run locally.
 
 ## Backend setup
 
@@ -310,5 +311,6 @@ workflow. See `docs/deployment.md` for full procedural notes.
 - **SQLite `database is locked`**: ensure long write transactions are avoided
   and only one worker/web write path is active; the configured busy timeout is
   20 seconds.
-- **Docker tool blocked**: `httpx`/`nmap` require Docker when isolation is
-  enforced, and `METIS_TOOL_DOCKER_BIN` must point to the executable.
+- **Docker tool blocked**: install/start Docker and verify `METIS_TOOL_DOCKER_BIN`
+  points to the Docker executable when a manifest declares Docker isolation or
+  engagement policy requires it.

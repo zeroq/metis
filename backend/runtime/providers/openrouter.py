@@ -236,13 +236,43 @@ def _openrouter_default_model() -> str:
     )
 
 
+def _serialize_tool_call(tool_call: Any) -> dict[str, Any]:
+    if isinstance(tool_call, dict):
+        if tool_call.get("type") == "function" and "function" in tool_call:
+            return tool_call
+        return {
+            "id": tool_call.get("id", ""),
+            "type": "function",
+            "function": {
+                "name": tool_call.get("name", ""),
+                "arguments": json.dumps(tool_call.get("arguments", {}), default=str),
+            },
+        }
+    return {
+        "id": getattr(tool_call, "id", ""),
+        "type": "function",
+        "function": {
+            "name": getattr(tool_call, "name", ""),
+            "arguments": json.dumps(
+                getattr(tool_call, "arguments", {}) or {}, default=str
+            ),
+        },
+    }
+
+
 def _serialize_message(message: Any) -> dict[str, Any]:
     if isinstance(message, dict):
         return dict(message)
     role = getattr(message, "role", None)
     if role is None:
         role = type(message).__name__.replace("Message", "").lower() or "user"
-    payload: dict[str, Any] = {"role": role, "content": getattr(message, "content", "")}
+    content = getattr(message, "content", "")
+    payload: dict[str, Any] = {"role": role, "content": content}
+    tool_calls = getattr(message, "tool_calls", None)
+    if role == "assistant" and tool_calls:
+        if not content:
+            payload["content"] = None
+        payload["tool_calls"] = [_serialize_tool_call(tc) for tc in tool_calls]
     if role == "tool":
         tool_call_id = getattr(message, "tool_call_id", None)
         if tool_call_id:
@@ -251,6 +281,27 @@ def _serialize_message(message: Any) -> dict[str, Any]:
         if name:
             payload["name"] = name
     return payload
+
+
+def _serialize_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    serialized: list[dict[str, Any]] = []
+    for tool in tools:
+        if isinstance(tool, dict) and tool.get("type") == "function" and "function" in tool:
+            serialized.append(tool)
+            continue
+        if not isinstance(tool, dict):
+            continue
+        serialized.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.get("name", ""),
+                    "description": tool.get("description", ""),
+                    "parameters": tool.get("parameters", {}),
+                },
+            }
+        )
+    return serialized
 
 
 class OpenRouterProvider:
@@ -342,7 +393,7 @@ class OpenRouterProvider:
             result = self._adapter.complete(
                 model=request.model or self._model,
                 messages=[_serialize_message(m) for m in request.messages],
-                tools=list(request.tools) if request.tools else None,
+                tools=_serialize_tools(list(request.tools)) if request.tools else None,
                 json_schema=json_schema,
                 temperature=temperature,
                 max_tokens=request.max_tokens,

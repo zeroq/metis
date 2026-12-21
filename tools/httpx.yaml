@@ -1,5 +1,5 @@
 id: httpx
-version: 1.1.0
+version: 1.2.0
 name: HTTPX Web Prober
 kind: cli
 description: Probes in-scope HTTP/HTTPS endpoints for status codes, titles, and tech headers.
@@ -18,11 +18,7 @@ execution:
         type: integer
         minimum: 1
         maximum: 150
-  isolation: docker
-  container_image: projectdiscovery/httpx:latest
-  container_network: bridge
-  container_memory_mb: 512
-  container_cpus: 1.0
+  isolation: local
   env_allowlist: []
   timeout_seconds: 120
   max_output_bytes: 1048576

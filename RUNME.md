@@ -16,7 +16,8 @@ dispatcher, optional agent worker, and frontend, and how to use the application.
 | Git | This repository is also the versioned artifact store |
 | SQLite | Bundled with Python; no separate database server needed |
 | Optional: `sqlite3` CLI | Inspection/backups |
-| Optional: Docker | Needed for Docker-isolated tools (`httpx`, `nmap`) |
+| Optional: Docker | Needed only for tools with Docker isolation or engagements requiring isolation |
+| Optional: `httpx`, `nmap` | Bundled `httpx`/`nmap` manifests run locally when these binaries are on the worker's `PATH` |
 | Optional: Redis + `channels-redis` | Only for cross-process WebSocket fan-out |
 
 Run the commands below from the repository root unless noted otherwise.
@@ -144,6 +145,15 @@ For local development, Vite proxies `/api`, `/admin`, and `/ws` to Django at
    - Open a task to update its fields and progress it through the workflow:
      `QUEUED → CLAIMED → RUNNING → WAITING_FOR_INPUT / WAITING_FOR_APPROVAL → COMPLETED / FAILED / CANCELLED`.
      Attempt count, worker claim, and lease fields show runtime progress.
+   - Agent runs with tool-calling providers receive validated tool schemas for
+     the agent's allowlisted catalog tools. Every proposed call is checked by
+     the worker against engagement allowlists, argument policy, scope, and
+     isolation before execution; stdout/stderr and invocation metadata are
+     captured as evidence. Model text alone is never treated as tool evidence.
+   - If a tool requires explicit human approval, the run pauses in
+     `WAITING_FOR_APPROVAL`. After an engagement lead approves or denies the
+     action, the worker resumes or cancels the same run using the action-bound
+     approval record.
    - Invalid status transitions and invalid dependencies are rejected by the
      backend. Set a timeout and max retries per task; failures are requeued
      until the retry budget is exhausted.
@@ -237,7 +247,7 @@ npm run build
   `.venv/bin/python backend/manage.py migrate` from the repository root after
   pulling schema changes.
 - **Docker tool blocked**: install/start Docker and verify
-  `METIS_TOOL_DOCKER_BIN` points to the Docker executable, or disable
-  isolation requirements only in non-production development.
+  `METIS_TOOL_DOCKER_BIN` points to the Docker executable when a tool manifest
+  declares Docker isolation or engagement policy requires it.
 
 Never commit `.env`, secrets, real customer data, or unredacted evidence.

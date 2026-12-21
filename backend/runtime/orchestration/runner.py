@@ -17,22 +17,40 @@ from dataclasses import asdict, replace
 
 from apps.agents import services as agent_services
 from apps.agents.models import AgentRun
-from apps.events.sanitize import sanitize_data
+from apps.approvals import services as approval_services
+from apps.events.sanitize import sanitize_data, sanitize_text
+from apps.events.services import record_event
 from apps.evidence.services import create_agent_output_artifact
+from apps.executions.models import ToolInvocation
 from apps.gitstore.catalog import CatalogRegistry
 from apps.tasks.models import Task
 from django.conf import settings
 
+from runtime.orchestration.tool_bridge import (
+    ToolCallInputError,
+    build_tool_definitions,
+    build_tool_invocation_request,
+)
 from runtime.providers.base import (
+    AssistantMessage,
     CompletionRequest,
+    ProviderCapability,
     ProviderCapabilityError,
     ProviderError,
     ProviderRole,
     ProviderTimeoutError,
     SystemMessage,
+    ToolCall,
+    ToolMessage,
     UserMessage,
 )
 from runtime.providers.registry import get_provider
+from runtime.tools.exceptions import (
+    ToolExecutionError,
+    ToolPolicyViolation,
+)
+from runtime.tools.exceptions import ToolTimeoutError as ToolExecutionTimeoutError
+from runtime.tools.executor import ToolExecutor
 
 logger = logging.getLogger("metis.runtime.orchestration")
 
@@ -112,8 +130,11 @@ def _build_user_prompt(task: Task, engagement) -> str:
         f"Task scope (untrusted data): {task.scope or '(use engagement scope)'}\n"
         "</untrusted_task_context>\n"
         "Perform this authorized assessment task within the engagement scope. "
-        "Return a JSON object with at least a 'summary' field; include observations "
-        "and any limitations."
+        "Use the controlled tools provided to obtain real observations; never "
+        "fabricate tool results or claim a tool executed unless a result was "
+        "returned. If a tool call is blocked or fails, report that limitation. "
+        "When finished, return a JSON object with at least a 'summary' field; include "
+        "observations and any limitations."
     )
 
 
@@ -176,6 +197,149 @@ def _structured_output_supported(provider) -> bool:
         except Exception:  # noqa: BLE001
             return False
     return bool(getattr(capabilities, "structured_output", False))
+
+
+def _tool_calling_supported(provider) -> bool:
+    try:
+        capabilities = provider.discover().capabilities
+    except Exception:  # noqa: BLE001
+        return False
+    includes = getattr(capabilities, "includes", None)
+    if callable(includes):
+        try:
+            return bool(
+                includes(ProviderCapability.TOOL_CALLING)
+                or includes(ProviderCapability.FUNCTION_CALLING)
+            )
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(
+        getattr(capabilities, "tool_calling", False)
+        or getattr(capabilities, "function_calling", False)
+    )
+
+
+def _truncate_tool_output(text: str, max_chars: int) -> tuple[str, bool]:
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text, False
+    return text[:max_chars] + "\n...[truncated by METIS runtime]...", True
+
+
+def _latest_tool_invocation(run_id, tool_id: str) -> ToolInvocation | None:
+    return (
+        ToolInvocation.objects.filter(agent_run_id=run_id, tool_id=tool_id)
+        .order_by("-started_at")
+        .first()
+    )
+
+
+def _serialize_messages(messages) -> list[dict]:
+    serialized: list[dict] = []
+    for message in messages:
+        if isinstance(message, SystemMessage):
+            serialized.append({"role": "system", "content": message.content})
+        elif isinstance(message, UserMessage):
+            serialized.append({"role": "user", "content": message.content})
+        elif isinstance(message, AssistantMessage):
+            item: dict = {"role": "assistant", "content": message.content}
+            if message.tool_calls:
+                item["tool_calls"] = [
+                    {
+                        "id": call.id,
+                        "name": call.name,
+                        "arguments": call.arguments,
+                    }
+                    for call in message.tool_calls
+                ]
+            serialized.append(item)
+        elif isinstance(message, ToolMessage):
+            serialized.append(
+                {
+                    "role": "tool",
+                    "name": message.name,
+                    "content": message.content,
+                    "tool_call_id": message.tool_call_id,
+                }
+            )
+    return serialized
+
+
+def _deserialize_messages(items) -> list:
+    messages: list = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role == "system":
+            messages.append(SystemMessage(content=str(item.get("content", ""))))
+        elif role == "user":
+            messages.append(UserMessage(content=str(item.get("content", ""))))
+        elif role == "assistant":
+            calls = [
+                ToolCall(
+                    id=str(call.get("id", "")),
+                    name=str(call.get("name", "")),
+                    arguments=call.get("arguments")
+                    if isinstance(call.get("arguments"), dict)
+                    else {},
+                )
+                for call in (item.get("tool_calls") or [])
+                if isinstance(call, dict)
+            ]
+            messages.append(
+                AssistantMessage(
+                    content=str(item.get("content") or ""),
+                    tool_calls=calls or None,
+                )
+            )
+        elif role == "tool":
+            messages.append(
+                ToolMessage(
+                    name=str(item.get("name", "")),
+                    content=str(item.get("content", "")),
+                    tool_call_id=str(item.get("tool_call_id", "")),
+                )
+            )
+    return messages
+
+
+def _persist_run_runtime_state(
+    run: AgentRun,
+    *,
+    messages,
+    tool_results: list[dict],
+    invocation_ids: list[str],
+    evidence_refs: list[str],
+    usage_totals: dict[str, int],
+    pending_approval: dict | None = None,
+) -> None:
+    """Persist resumable conversation state, sanitized, on the run record."""
+    run.refresh_from_db(fields=["metadata", "status", "worker_id", "lease_expires_at"])
+    metadata = dict(run.metadata or {})
+    metadata["runtime_state"] = sanitize_data(
+        {
+            "messages": _serialize_messages(messages),
+            "tool_results": tool_results,
+            "invocation_ids": invocation_ids,
+            "evidence_refs": evidence_refs,
+            "usage_totals": usage_totals,
+        }
+    )
+    if pending_approval is not None:
+        metadata["pending_approval"] = sanitize_data(pending_approval)
+    else:
+        metadata.pop("pending_approval", None)
+    run.metadata = metadata
+    run.save(update_fields=["metadata", "updated_at"])
+
+
+def _clear_run_runtime_state(run: AgentRun) -> None:
+    run.refresh_from_db(fields=["metadata"])
+    metadata = dict(run.metadata or {})
+    metadata.pop("pending_approval", None)
+    metadata.pop("runtime_state", None)
+    run.metadata = metadata
+    run.save(update_fields=["metadata", "updated_at"])
 
 
 def _call_provider_with_controls(
@@ -387,18 +551,31 @@ def execute_agent_run(
         },
     }
 
-    run = agent_services.mark_run_running(
-        run=run,
-        metadata=metadata,
-        agent_id=artifact.artifact_id,
-        agent_version=artifact.version,
-        agent_commit_hash=artifact.git_commit_hash,
-        agent_role=artifact.data.get("role", ""),
-        provider=provider_id,
-        model=model,
+    pending_approval = (run.metadata or {}).get("pending_approval")
+    runtime_state = (run.metadata or {}).get("runtime_state") or {}
+    resuming = (
+        run.status == AgentRun.Status.RUNNING
+        and task.status == Task.Status.RUNNING
+        and isinstance(pending_approval, dict)
     )
-    if run.status == AgentRun.Status.CANCELLED:
-        return run
+    if resuming:
+        # The approval service already moved the paused run back to RUNNING
+        # with no lease; the worker claimed it atomically. Keep persisted
+        # provenance and conversation state intact.
+        pass
+    else:
+        run = agent_services.mark_run_running(
+            run=run,
+            metadata=metadata,
+            agent_id=artifact.artifact_id,
+            agent_version=artifact.version,
+            agent_commit_hash=artifact.git_commit_hash,
+            agent_role=artifact.data.get("role", ""),
+            provider=provider_id,
+            model=model,
+        )
+        if run.status == AgentRun.Status.CANCELLED:
+            return run
 
     system_prompt = _build_system_prompt(artifact, skills, tools)
     if knowledge_parts:
@@ -421,65 +598,467 @@ def execute_agent_run(
     except Exception:
         logger.exception("Failed to record run progress message.")
 
-    request = CompletionRequest(
-        model=model,
-        role=getattr(cfg, "provider_id", ProviderRole.OPENAI_COMPATIBLE)
-        if cfg is not None
-        else ProviderRole.OPENAI_COMPATIBLE,
-        messages=[
-            SystemMessage(content=system_prompt),
-            UserMessage(content=_build_user_prompt(task, run.engagement)),
-        ],
-        temperature=model_preferences.get("temperature"),
-    )
-    if _structured_output_supported(provider):
-        request = replace(
-            request,
-            response_format={
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "agent_result",
-                    "schema": AGENT_RESULT_SCHEMA,
-                    "strict": False,
-                },
-            },
-        )
-
     def should_cancel() -> bool:
         return (
             Task.objects.filter(pk=task.id, status=Task.Status.CANCELLED).exists()
         )
 
-    try:
-        response = _call_provider_with_controls(
-            provider,
-            request,
-            timeout_seconds=task.timeout_seconds,
-            poll_interval=poll_interval or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
-            should_cancel=should_cancel,
-            shutdown_event=shutdown_event,
+    provider_role = (
+        getattr(cfg, "provider_id", ProviderRole.OPENAI_COMPATIBLE)
+        if cfg is not None
+        else ProviderRole.OPENAI_COMPATIBLE
+    )
+    structured_supported = _structured_output_supported(provider)
+    tool_definitions: list[dict] = []
+    name_map: dict[str, str] = {}
+    if _tool_calling_supported(provider):
+        tool_definitions, name_map = build_tool_definitions(
+            artifact.data.get("allowed_tools", []), tools
         )
-    except AgentRunCancelled:
-        return agent_services.cancel_run(run_id=run.id)
-    except AgentRunInterrupted as exc:
-        return agent_services.interrupt_run(run_id=run.id, reason=str(exc))
-    except ProviderTimeoutError as exc:
-        return agent_services.timeout_run(run_id=run.id, error_message=str(exc))
-    except ProviderCapabilityError as exc:
-        return agent_services.fail_run(
-            run_id=run.id, error_message=f"Provider capability error: {exc}"
-        )
-    except ProviderError as exc:
-        return agent_services.fail_run(
-            run_id=run.id,
-            error_message=f"Provider error: {type(exc).__name__}: {exc}",
-        )
-    except Exception as exc:  # noqa: BLE001 - bounded failure with persisted reason
-        return agent_services.fail_run(
-            run_id=run.id,
-            error_message=f"{type(exc).__name__}: {exc}",
+    tool_executor = (
+        ToolExecutor(run.engagement, catalog=catalog, audit=True)
+        if tool_definitions
+        else None
+    )
+    max_tool_rounds = max(
+        0, int(getattr(settings, "METIS_RUNTIME_MAX_TOOL_ROUNDS", 6))
+    )
+    max_result_chars = max(
+        512, int(getattr(settings, "METIS_RUNTIME_MAX_TOOL_RESULT_CHARS", 20_000))
+    )
+
+    if resuming:
+        messages = _deserialize_messages(runtime_state.get("messages"))
+        if not messages:
+            messages = [
+                SystemMessage(content=system_prompt),
+                UserMessage(content=_build_user_prompt(task, run.engagement)),
+            ]
+        tool_results = list(runtime_state.get("tool_results") or [])
+        invocation_ids = list(runtime_state.get("invocation_ids") or [])
+        evidence_refs = list(runtime_state.get("evidence_refs") or [])
+        usage_totals = {
+            str(key): int(value)
+            for key, value in (runtime_state.get("usage_totals") or {}).items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        }
+    else:
+        messages = [
+            SystemMessage(content=system_prompt),
+            UserMessage(content=_build_user_prompt(task, run.engagement)),
+        ]
+        tool_results = []
+        invocation_ids = []
+        evidence_refs = []
+        usage_totals = {}
+    final_response = None
+
+    def persist_state(pending: dict | None = None) -> None:
+        _persist_run_runtime_state(
+            run,
+            messages=messages,
+            tool_results=tool_results,
+            invocation_ids=invocation_ids,
+            evidence_refs=evidence_refs,
+            usage_totals=usage_totals,
+            pending_approval=pending,
         )
 
+    def build_request() -> CompletionRequest:
+        request = CompletionRequest(
+            model=model,
+            role=provider_role,
+            messages=list(messages),
+            temperature=model_preferences.get("temperature"),
+        )
+        if tool_definitions:
+            request = replace(request, tools=tool_definitions, tool_choice="auto")
+        if structured_supported:
+            request = replace(
+                request,
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "agent_result",
+                        "schema": AGENT_RESULT_SCHEMA,
+                        "strict": False,
+                    },
+                },
+            )
+        return request
+
+    def record_tool_progress(
+        call,
+        *,
+        tool_id: str,
+        status: str,
+        summary: str,
+        extra: dict | None = None,
+    ) -> None:
+        event_payload = {
+            "tool_call_id": call.id,
+            "model_tool_name": call.name,
+            "tool_id": tool_id,
+            "status": status,
+            "summary": summary,
+            **(extra or {}),
+        }
+        try:
+            record_event(
+                engagement=run.engagement,
+                event_type=f"tool.call.{status}",
+                payload=event_payload,
+                correlation_id=str(run.correlation_id),
+                task_id=task.id,
+                agent_run_id=run.id,
+            )
+        except Exception:
+            logger.exception("Failed to record tool call event.")
+        try:
+            agent_services.record_run_progress(
+                run=run,
+                summary=summary,
+                progress={
+                    "tool_call_id": call.id,
+                    "tool_id": tool_id,
+                    "tool_status": status,
+                    "invocation_id": (extra or {}).get("invocation_id"),
+                },
+            )
+        except Exception:
+            logger.exception("Failed to record tool call progress message.")
+
+    def request_tool_approval(call, inv_request, spec):
+        task.refresh_from_db()
+        run.refresh_from_db()
+        return approval_services.create_approval_request(
+            engagement=run.engagement,
+            actor=None,
+            data={
+                "tool_id": inv_request.tool_id,
+                "tool_version": spec.get("version", ""),
+                "targets": list(inv_request.targets),
+                "args": list(inv_request.args or []),
+                "mcp_tool_name": inv_request.mcp_tool_name or "",
+                "mcp_arguments": inv_request.mcp_arguments or {},
+                "rationale": (
+                    f"Agent {artifact.artifact_id} requested tool "
+                    f"'{inv_request.tool_id}' for task '{task.title}'."
+                ),
+                "expected_impact": (
+                    "Execution of a tool marked as requiring explicit human "
+                    "approval by engagement policy."
+                ),
+                "provenance": {
+                    "agent_run_id": str(run.id),
+                    "task_id": str(task.id),
+                    "tool_call_id": call.id,
+                },
+            },
+            task=task,
+            agent_run=run,
+        )
+
+    def process_calls(calls, round_index: int, approval_overrides=None):
+        """Execute a model round's tool calls; return run if paused for approval."""
+        overrides = approval_overrides or {}
+        for index, call in enumerate(calls):
+            if should_cancel():
+                return agent_services.cancel_run(run_id=run.id)
+            if shutdown_event is not None and shutdown_event.is_set():
+                return agent_services.interrupt_run(
+                    run_id=run.id,
+                    reason="Worker shutdown requested while a tool call was pending.",
+                )
+
+            call_meta = {
+                "id": call.id,
+                "name": call.name,
+                "arguments": call.arguments,
+            }
+            approval_request_id = overrides.get(call.id)
+            try:
+                inv_request = build_tool_invocation_request(
+                    call,
+                    name_map=name_map,
+                    tools=tools,
+                    task_id=task.id,
+                    agent_run_id=run.id,
+                    approval_request_id=approval_request_id,
+                )
+            except ToolCallInputError as exc:
+                error_text = sanitize_text(str(exc), max_length=2000)
+                payload = {
+                    "status": "blocked",
+                    "tool_id": call.name,
+                    "error": error_text,
+                    "invocation_id": None,
+                }
+                tool_results.append({**call_meta, **payload})
+                record_tool_progress(
+                    call,
+                    tool_id=call.name,
+                    status="blocked",
+                    summary=f"Blocked malformed or unknown tool call '{call.name}'.",
+                    extra={"error": error_text},
+                )
+                messages.append(
+                    ToolMessage(
+                        name=call.name,
+                        content=json.dumps(
+                            sanitize_data(payload), sort_keys=True, default=str
+                        ),
+                        tool_call_id=call.id,
+                    )
+                )
+                continue
+
+            spec = tools[inv_request.tool_id].data
+            if spec.get("requires_approval") and not approval_request_id:
+                # Validate allowlist/args/scope first (ignoring only the
+                # approval gate) so we never request approval for an action
+                # policy would reject anyway.
+                try:
+                    tool_executor.validate_request(
+                        replace(inv_request, approved=True)
+                    )
+                except ToolExecutionError:
+                    pass  # fall through: ToolExecutor records audited block
+                else:
+                    try:
+                        approval = request_tool_approval(call, inv_request, spec)
+                    except Exception:
+                        logger.exception("Failed to create approval request.")
+                    else:
+                        pending = {
+                            "approval_request_id": str(approval.id),
+                            "round_index": round_index,
+                            "call": call_meta,
+                            "remaining_calls": [
+                                {
+                                    "id": remaining.id,
+                                    "name": remaining.name,
+                                    "arguments": remaining.arguments,
+                                }
+                                for remaining in calls[index + 1 :]
+                            ],
+                        }
+                        persist_state(pending=pending)
+                        record_tool_progress(
+                            call,
+                            tool_id=inv_request.tool_id,
+                            status="waiting_for_approval",
+                            summary=(
+                                f"Tool '{inv_request.tool_id}' is waiting for "
+                                f"approval {approval.id}."
+                            ),
+                            extra={"approval_request_id": str(approval.id)},
+                        )
+                        task.refresh_from_db()
+                        run.refresh_from_db()
+                        return run
+
+            invocation = None
+            try:
+                result = tool_executor.execute(inv_request)
+                if result.invocation_id:
+                    invocation = ToolInvocation.objects.filter(
+                        pk=result.invocation_id
+                    ).first()
+                stdout, stdout_cut = _truncate_tool_output(
+                    result.stdout, max_result_chars
+                )
+                stderr, stderr_cut = _truncate_tool_output(
+                    result.stderr, max_result_chars
+                )
+                status = "succeeded" if result.exit_code == 0 else "failed"
+                payload = {
+                    "status": status,
+                    "tool_id": result.tool_id,
+                    "tool_version": result.tool_version,
+                    "exit_code": result.exit_code,
+                    "stdout": stdout,
+                    "stderr": stderr,
+                    "truncated": bool(
+                        result.truncated or stdout_cut or stderr_cut
+                    ),
+                    "invocation_id": result.invocation_id,
+                    "stdout_ref": result.stdout_ref,
+                    "stderr_ref": result.stderr_ref,
+                }
+            except ToolExecutionError as exc:
+                invocation = _latest_tool_invocation(run.id, inv_request.tool_id)
+                if isinstance(exc, ToolPolicyViolation):
+                    status = "blocked"
+                elif isinstance(exc, ToolExecutionTimeoutError):
+                    status = "timed_out"
+                else:
+                    status = "failed"
+                error_text = sanitize_text(str(exc), max_length=2000)
+                payload = {
+                    "status": status,
+                    "tool_id": inv_request.tool_id,
+                    "error": error_text,
+                    "invocation_id": str(invocation.id) if invocation else None,
+                }
+            except Exception as exc:
+                logger.exception("Unexpected error executing tool call.")
+                invocation = _latest_tool_invocation(run.id, inv_request.tool_id)
+                status = "failed"
+                error_text = sanitize_text(
+                    f"{type(exc).__name__}: {exc}", max_length=2000
+                )
+                payload = {
+                    "status": status,
+                    "tool_id": inv_request.tool_id,
+                    "error": error_text,
+                    "invocation_id": str(invocation.id) if invocation else None,
+                }
+
+            invocation_id = str(invocation.id) if invocation is not None else payload.get(
+                "invocation_id"
+            )
+            if invocation_id and invocation_id not in invocation_ids:
+                invocation_ids.append(invocation_id)
+            if invocation is not None:
+                for ref in (invocation.stdout_ref, invocation.stderr_ref):
+                    if ref and ref not in evidence_refs:
+                        evidence_refs.append(ref)
+
+            result_record = {
+                **call_meta,
+                **payload,
+                "invocation_id": invocation_id,
+            }
+            tool_results.append(result_record)
+            summary = (
+                f"Tool '{inv_request.tool_id}' {status} "
+                f"(invocation {invocation_id or 'none'})."
+            )
+            record_tool_progress(
+                call,
+                tool_id=inv_request.tool_id,
+                status=status,
+                summary=summary,
+                extra={
+                    "invocation_id": invocation_id,
+                    "exit_code": payload.get("exit_code"),
+                    "error": payload.get("error", ""),
+                    "stdout_ref": payload.get("stdout_ref"),
+                    "stderr_ref": payload.get("stderr_ref"),
+                },
+            )
+            messages.append(
+                ToolMessage(
+                    name=call.name,
+                    content=json.dumps(
+                        sanitize_data(payload), sort_keys=True, default=str
+                    ),
+                    tool_call_id=call.id,
+                )
+            )
+        return None
+
+    start_round = 0
+    if resuming:
+        pending_call = ToolCall(
+            id=str(pending_approval.get("call", {}).get("id", "")),
+            name=str(pending_approval.get("call", {}).get("name", "")),
+            arguments=pending_approval.get("call", {}).get("arguments")
+            if isinstance(pending_approval.get("call", {}).get("arguments"), dict)
+            else {},
+        )
+        remaining_calls = [
+            ToolCall(
+                id=str(item.get("id", "")),
+                name=str(item.get("name", "")),
+                arguments=item.get("arguments")
+                if isinstance(item.get("arguments"), dict)
+                else {},
+            )
+            for item in (pending_approval.get("remaining_calls") or [])
+            if isinstance(item, dict)
+        ]
+        resumed_round = int(pending_approval.get("round_index") or 0)
+        approval_request_id = str(
+            pending_approval.get("approval_request_id") or ""
+        )
+        # Consume the pending marker before execution so a crash cannot
+        # re-trigger the same approval path indefinitely.
+        persist_state(pending=None)
+        paused = process_calls(
+            [pending_call, *remaining_calls],
+            resumed_round,
+            approval_overrides={pending_call.id: approval_request_id},
+        )
+        if paused is not None:
+            return paused
+        start_round = resumed_round + 1
+
+    for round_index in range(start_round, max_tool_rounds + 1):
+        request = build_request()
+        try:
+            response = _call_provider_with_controls(
+                provider,
+                request,
+                timeout_seconds=task.timeout_seconds,
+                poll_interval=poll_interval
+                or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
+                should_cancel=should_cancel,
+                shutdown_event=shutdown_event,
+            )
+        except AgentRunCancelled:
+            return agent_services.cancel_run(run_id=run.id)
+        except AgentRunInterrupted as exc:
+            return agent_services.interrupt_run(run_id=run.id, reason=str(exc))
+        except ProviderTimeoutError as exc:
+            return agent_services.timeout_run(run_id=run.id, error_message=str(exc))
+        except ProviderCapabilityError as exc:
+            return agent_services.fail_run(
+                run_id=run.id, error_message=f"Provider capability error: {exc}"
+            )
+        except ProviderError as exc:
+            return agent_services.fail_run(
+                run_id=run.id,
+                error_message=f"Provider error: {type(exc).__name__}: {exc}",
+            )
+        except Exception as exc:  # noqa: BLE001 - bounded failure with persisted reason
+            return agent_services.fail_run(
+                run_id=run.id,
+                error_message=f"{type(exc).__name__}: {exc}",
+            )
+
+        final_response = response
+        if response.usage is not None:
+            for key, value in asdict(response.usage).items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    usage_totals[key] = usage_totals.get(key, 0) + int(value)
+
+        raw_calls = list(response.tool_calls or [])
+        if not raw_calls:
+            break
+        if round_index >= max_tool_rounds:
+            return agent_services.fail_run(
+                run_id=run.id,
+                error_message=(
+                    f"Tool call limit exceeded: model requested more than "
+                    f"{max_tool_rounds} tool round(s)."
+                ),
+            )
+
+        calls = [
+            replace(call, id=call.id or f"call_{round_index}_{index}")
+            for index, call in enumerate(raw_calls)
+        ]
+        messages.append(
+            AssistantMessage(content=response.content or "", tool_calls=calls)
+        )
+
+        paused = process_calls(calls, round_index)
+        if paused is not None:
+            return paused
+
+    response = final_response
     text = response.content or ""
     structured = None
     if text.strip():
@@ -497,6 +1076,9 @@ def execute_agent_run(
         "text": text,
         "structured_output": structured,
         "tool_calls": tool_calls,
+        "tool_results": tool_results,
+        "tool_invocation_ids": invocation_ids,
+        "evidence_refs": evidence_refs,
         "finish_reason": response.finish_reason,
         "model": response.model or model,
         "summary": (
@@ -505,9 +1087,7 @@ def execute_agent_run(
             else text[:500]
         ),
     }
-    usage = {}
-    if response.usage is not None:
-        usage = asdict(response.usage)
+    usage = usage_totals
     try:
         create_agent_output_artifact(
             engagement=run.engagement,
@@ -518,4 +1098,8 @@ def execute_agent_run(
         )
     except Exception:
         logger.exception("Failed to capture agent run output evidence.")
+    try:
+        _clear_run_runtime_state(run)
+    except Exception:
+        logger.exception("Failed to clear transient run runtime state.")
     return agent_services.complete_run(run_id=run.id, output=output, usage=usage)

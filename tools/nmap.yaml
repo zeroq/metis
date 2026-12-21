@@ -1,5 +1,5 @@
 id: nmap
-version: 1.1.0
+version: 1.2.0
 name: Nmap Port Prober
 kind: cli
 description: Probes endpoints for open network ports and gets service banner information.
@@ -10,11 +10,7 @@ execution:
     - nmap
     - -sV
   allowed_args: []
-  isolation: docker
-  container_image: instrumentisto/nmap:latest
-  container_network: bridge
-  container_memory_mb: 512
-  container_cpus: 1.0
+  isolation: local
   env_allowlist: []
   timeout_seconds: 120
   max_output_bytes: 1048576

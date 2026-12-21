@@ -205,6 +205,13 @@ class Worker:
                     max_per_engagement=self.engagement_max_concurrency,
                     max_for_worker=self.max_concurrency,
                 )
+                if claimed is None:
+                    claimed = agent_services.claim_next_resumable_run(
+                        worker_id=self.worker_id,
+                        lease_seconds=self.lease_seconds,
+                        max_per_engagement=self.engagement_max_concurrency,
+                        max_for_worker=self.max_concurrency,
+                    )
             except Exception:
                 logger.exception("Failed to claim next task.")
                 break

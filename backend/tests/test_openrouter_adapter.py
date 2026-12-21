@@ -157,6 +157,108 @@ def test_openrouter_provider_adapter_conforms_to_worker_contract(monkeypatch):
     assert response.usage.total_tokens == 14
 
 
+def test_openrouter_provider_serializes_tool_definitions_and_tool_messages(monkeypatch):
+    from runtime.providers.base import (
+        AssistantMessage,
+        CompletionRequest,
+        ProviderRole,
+        SystemMessage,
+        ToolMessage,
+        UserMessage,
+    )
+    from runtime.providers.base import ToolCall as ContractToolCall
+    from runtime.providers.openrouter import OpenRouterProvider, OpenRouterProviderConfig
+
+    captured = {}
+
+    def _urlopen(req, timeout=60.0):
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _FakeHTTPResponse(
+            {
+                "id": "gen-tool",
+                "model": "openrouter/auto",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": '{"summary":"ok"}'},
+                    }
+                ],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", _urlopen)
+    config = OpenRouterProviderConfig(
+        base_url="https://openrouter.ai",
+        default_model="openrouter/auto",
+        timeout_seconds=5,
+        max_retries=0,
+    )
+    adapter = OpenRouterAdapter(api_key="sk-test", base_url=config.base_url, max_retries=0)
+    provider = OpenRouterProvider(config=config, model="openrouter/auto", adapter=adapter)
+    request = CompletionRequest(
+        model="openrouter/auto",
+        role=ProviderRole.OPENROUTER,
+        messages=[
+            SystemMessage(content="sys"),
+            UserMessage(content="probe"),
+            AssistantMessage(
+                content="",
+                tool_calls=[
+                    ContractToolCall(
+                        id="call_1",
+                        name="httpx",
+                        arguments={"targets": ["https://inscope.example.local"]},
+                    )
+                ],
+            ),
+            ToolMessage(
+                name="httpx",
+                content='{"status":"succeeded"}',
+                tool_call_id="call_1",
+            ),
+        ],
+        tools=[
+            {
+                "name": "httpx",
+                "description": "HTTP prober",
+                "parameters": {"type": "object", "properties": {}},
+            }
+        ],
+        tool_choice="auto",
+    )
+
+    provider.complete(request)
+
+    body = captured["body"]
+    assert body["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "httpx",
+                "description": "HTTP prober",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    assert body["messages"][2]["role"] == "assistant"
+    assert body["messages"][2]["content"] is None
+    assert body["messages"][2]["tool_calls"][0] == {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+            "name": "httpx",
+            "arguments": '{"targets": ["https://inscope.example.local"]}',
+        },
+    }
+    assert body["messages"][3] == {
+        "role": "tool",
+        "content": '{"status":"succeeded"}',
+        "tool_call_id": "call_1",
+        "name": "httpx",
+    }
+
+
 def test_registry_returns_openrouter_provider_with_selected_model(monkeypatch):
     from django.test import override_settings
     from runtime.providers.openrouter import OpenRouterProvider
