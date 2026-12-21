@@ -453,10 +453,17 @@ class ToolExecutor:
     def _run_cli(
         self, request: ToolInvocationRequest, execution_cfg: dict, limits
     ) -> tuple[str, str, int, bool]:
+        target_args: list[str] = []
+        target_flag = execution_cfg.get("target_flag")
+        if target_flag:
+            for target in request.targets:
+                target_args.extend([target_flag, target])
+        else:
+            target_args.extend(request.targets)
         command = [
             *execution_cfg["command"],
             *(request.args or []),
-            *request.targets,
+            *target_args,
         ]
         isolation = execution_cfg.get("isolation", "local")
         sandbox_spec = SandboxSpec(

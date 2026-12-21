@@ -1,5 +1,5 @@
 id: httpx
-version: 1.2.0
+version: 1.3.0
 name: HTTPX Web Prober
 kind: cli
 description: Probes in-scope HTTP/HTTPS endpoints for status codes, titles, and tech headers.
@@ -12,6 +12,7 @@ execution:
     - -json
     - -status-code
     - -title
+  target_flag: -u
   allowed_args:
     - flag: -rate-limit
       value:

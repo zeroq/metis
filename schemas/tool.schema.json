@@ -78,6 +78,11 @@
           "uniqueItems": true,
           "description": "Argument paths whose string values must pass scope validation."
         },
+        "target_flag": {
+          "type": "string",
+          "pattern": "^--?[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "description": "Optional flag placed before each target (e.g. '-u' for httpx)."
+        },
         "allowed_args": {
           "type": "array",
           "description": "Flags the model may supply. Positional arguments are never accepted.",

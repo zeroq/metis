@@ -190,6 +190,7 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
         "-title",
         "-rate-limit",
         "10",
+        "-u",
         "https://inscope.example.local",
     ]
     invocation = ToolInvocation.objects.get(task_id=task.id)

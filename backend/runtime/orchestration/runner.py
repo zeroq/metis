@@ -664,14 +664,14 @@ def execute_agent_run(
             pending_approval=pending,
         )
 
-    def build_request() -> CompletionRequest:
+    def build_request(*, allow_tools: bool = True) -> CompletionRequest:
         request = CompletionRequest(
             model=model,
             role=provider_role,
             messages=list(messages),
             temperature=model_preferences.get("temperature"),
         )
-        if tool_definitions:
+        if allow_tools and tool_definitions:
             request = replace(request, tools=tool_definitions, tool_choice="auto")
         elif structured_supported:
             # Some providers/models suppress tool calls when a strict JSON
@@ -999,7 +999,23 @@ def execute_agent_run(
         start_round = resumed_round + 1
 
     for round_index in range(start_round, max_tool_rounds + 1):
-        request = build_request()
+        final_round = round_index >= max_tool_rounds
+        request = build_request(allow_tools=not final_round)
+        if final_round:
+            request = replace(
+                request,
+                messages=[
+                    *request.messages,
+                    UserMessage(
+                        content=(
+                            "The tool call budget is exhausted. Do not request "
+                            "more tool calls; summarize only the observations "
+                            "from the tool results above as JSON with a "
+                            "'summary' field and any limitations."
+                        )
+                    ),
+                ],
+            )
         try:
             response = _call_provider_with_controls(
                 provider,
