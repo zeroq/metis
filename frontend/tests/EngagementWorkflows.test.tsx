@@ -422,4 +422,52 @@ describe("engagement management workflows", () => {
     );
     fetchMock.mockRestore();
   });
+
+  it("shows audit events on a dedicated Audit tab", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (url === "/api/engagements/acme-web/" && method === "GET") {
+          return jsonResponse(engagement);
+        }
+        if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
+          return jsonResponse(page([auditEvent]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/tasks/")) {
+          return jsonResponse(page([]));
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, {
+      route: "/engagements/acme-web",
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Acme Web" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Audit events" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("link", { name: "Audit" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Audit events", level: 1 }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText(auditEvent.summary)).toBeInTheDocument();
+    expect(screen.getByText(/ENGAGEMENT_CREATED/)).toBeInTheDocument();
+    fetchMock.mockRestore();
+  });
 });

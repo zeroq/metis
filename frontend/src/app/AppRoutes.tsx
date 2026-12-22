@@ -2,6 +2,7 @@ import { Route, Routes } from "react-router-dom";
 
 import { Layout } from "../components/Layout";
 import { RequireAuth } from "../components/RequireAuth";
+import { AuditPage } from "../pages/AuditPage";
 import { ApprovalsPage } from "../pages/ApprovalsPage";
 import { DashboardPage } from "../pages/DashboardPage";
 import { EngagementDetailPage } from "../pages/EngagementDetailPage";
@@ -54,6 +55,10 @@ export function AppRoutes() {
           <Route
             path="engagements/:slug/knowledge"
             element={<KnowledgePage />}
+          />
+          <Route
+            path="engagements/:slug/audit"
+            element={<AuditPage />}
           />
           <Route
             path="engagements/:slug/approvals"

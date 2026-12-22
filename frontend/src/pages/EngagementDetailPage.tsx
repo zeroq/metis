@@ -17,7 +17,6 @@ import {
 import { PageHeader, StatusBadge } from "../components/ui/StatusBadge";
 import {
   useArchiveEngagement,
-  useAuditEvents,
   useEngagement,
 } from "../hooks/useMetisQueries";
 import { getErrorMessage } from "../lib/errors";
@@ -26,7 +25,6 @@ import { formatDateTime } from "../lib/format";
 export function EngagementDetailPage() {
   const { slug = "" } = useParams<{ slug: string }>();
   const engagementQuery = useEngagement(slug);
-  const auditQuery = useAuditEvents(slug);
   const archiveEngagement = useArchiveEngagement();
 
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
@@ -171,6 +169,14 @@ export function EngagementDetailPage() {
             >
               Knowledge
             </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
+              )}/audit`}
+              className={buttonClassName("secondary")}
+            >
+              Audit
+            </Link>
           </nav>
 
           <div className="grid gap-6 lg:grid-cols-2">
@@ -245,56 +251,6 @@ export function EngagementDetailPage() {
           <div className="mt-6 grid gap-6 lg:grid-cols-2">
             <ActivityStreamPanel slug={slug} />
             <CollaborationWhiteboard slug={slug} />
-          </div>
-
-          <div className="mt-6">
-            <Card
-              title="Audit events"
-              description="Persisted record of engagement and scope changes."
-            >
-              {auditQuery.isLoading && (
-                <LoadingState label="Loading audit events…" />
-              )}
-              {auditQuery.isError && (
-                <ErrorState
-                  title="Could not load audit events"
-                  message={getErrorMessage(auditQuery.error)}
-                  onRetry={() => void auditQuery.refetch()}
-                />
-              )}
-              {auditQuery.data && auditQuery.data.results.length === 0 && (
-                <p className="text-sm text-slate-600">
-                  No audit events recorded yet.
-                </p>
-              )}
-              {auditQuery.data && auditQuery.data.results.length > 0 && (
-                <ol className="space-y-3" aria-label="Audit events">
-                  {auditQuery.data.results.map((event) => (
-                    <li
-                      key={event.id}
-                      className="border-l-2 border-slate-200 pl-3"
-                    >
-                      <p className="text-sm text-slate-900">{event.summary}</p>
-                      {event.rationale && (
-                        <p className="mt-1 text-xs text-slate-600">
-                          Rationale: {event.rationale}
-                        </p>
-                      )}
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        {event.actor ?? "system"} ·{" "}
-                        <time dateTime={event.created_at}>
-                          {formatDateTime(event.created_at)}
-                        </time>{" "}
-                        · {event.action}
-                        {event.correlation_id
-                          ? ` · correlation ${event.correlation_id}`
-                          : ""}
-                      </p>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </Card>
           </div>
 
           <ConfirmDialog
