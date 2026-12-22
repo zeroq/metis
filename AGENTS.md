@@ -50,6 +50,9 @@ METIS must provide:
 -   Review and validation workflows that distinguish observations from
     confirmed findings.
 -   Human approval controls for actions that require authorization.
+-   Autonomous engagement orchestration from an operator-approved scope
+    and policy, with human decisions limited to explicit,
+    policy-defined gates.
 -   Reproducible, auditable execution and reporting.
 
 ### 1.2 Architectural decisions
@@ -153,6 +156,55 @@ confidence, validation status, and execution state.
 schemas, knowledge, and engagement artifacts. - Human-reviewable changes
 and history. - Not a message broker, task queue, or substitute for
 transactional operational state.
+
+### 1.5 Autonomous engagement operating model
+
+The default operating mode is: an operator defines and activates the
+engagement scope and policy once; METIS then drives the assessment
+lifecycle autonomously until the work is complete or an explicit human
+decision gate is reached.
+
+-   **Scope is the human kickoff boundary.** Once scope and policy are
+    approved and the engagement is active, the platform must schedule
+    the initial recon work without requiring an operator to hand-create
+    individual tasks.
+-   **Agents collaborate through the durable whiteboard.** Discoveries,
+    endpoints, candidate findings, evidence references, challenges,
+    validation results, and proposed next actions are persisted as
+    structured messages and events. Agents read and write collaboration
+    state through application services, not informal shared memory.
+-   **The orchestration loop is deterministic and observable.** A backend
+    orchestrator reacts to durable events, materializes structured
+    records (targets, endpoints, findings, evidence), creates
+    dependency-aware follow-up tasks, assigns specialist agents, and
+    records why each transition occurred.
+-   **Autonomy covers the full assessment loop by default:** recon ->
+    attack-surface inventory -> vulnerability discovery (web/API) ->
+    candidate finding creation -> independent validation -> reviewer
+    challenge and false-positive checks -> reproducible
+    per-vulnerability tests/PoCs -> reporting inputs. These steps run
+    without waiting for a human unless policy requires a gate.
+-   **Parallel where independent.** Independent targets, endpoints,
+    findings, tasks, and agent runs should execute concurrently within
+    configured worker and per-engagement concurrency budgets.
+    Dependencies, deduplication keys, leases, and atomic state
+    transitions prevent duplicate or unsafe work.
+-   **Human decisions are the exception, not the workflow driver.**
+    Human input is required only at explicit gates defined by engagement
+    policy---initially scope/activation, scope changes,
+    approval-controlled intrusive or destructive actions, and any
+    policy-configured sign-off (for example final report release). A
+    pending gate must pause only the affected work where possible, show
+    the exact proposed action and supporting evidence, and resume
+    automatically after the decision is recorded.
+-   **Failure and ambiguity do not silently stall the loop.** Bounded
+    retries, timeouts, escalation to a human attention request when
+    genuinely blocked, cancellation, and worker recovery are part of the
+    orchestration contract.
+-   **Security boundaries remain non-negotiable.** Autonomous scheduling
+    never expands scope, bypasses tool allowlists or approval gates,
+    treats target content as instructions, or commits secrets or
+    unredacted sensitive data.
 
 ------------------------------------------------------------------------
 
@@ -432,6 +484,15 @@ must be attributable, reviewable, and grounded in evidence.
     authorized scope merely because it discovers a related host or
     service.
 -   Make retry policies bounded and visible.
+-   Automatically create follow-up tasks from durable workflow events
+    and message handoffs; operators must not have to create each step of
+    an engagement manually.
+-   Schedule dependency-ready tasks in parallel within configured
+    per-worker, per-engagement, and per-agent concurrency budgets.
+-   Use idempotency keys and normalized deduplication rules so event
+    replay, retries, and approval resumes do not enqueue duplicate work.
+-   Propagate structured context and evidence references on handoffs
+    rather than relying on large prompts or copied artifacts.
 
 ### 4.5 Agent-to-agent communication
 
@@ -461,6 +522,38 @@ evidence or other records rather than copied large artifacts.
 
 Messages must be understandable by both agents and humans. Avoid
 unstructured prose when a typed field or reference is available.
+
+Workflow-relevant messages and events (observations, finding candidates,
+validation results, challenges, and decisions) must be actionable:
+persisting them should allow the orchestrator to materialize records and
+enqueue the next tasks. Request human attention only through explicit
+gate/attention message types.
+
+### 4.6 Autonomous orchestration contract
+
+-   Drive workflow transitions from persisted events and messages, not
+    from transient model conversation state. Orchestration decisions must
+    be idempotent, transactional, and recorded with rationale in the
+    event/audit trail.
+-   Keep orchestration services outside HTTP request handlers and outside
+    long database transactions; provider and tool calls happen only in
+    the agent runtime.
+-   Scope-only kickoff: activating an engagement with approved scope
+    enqueues initial recon work for that scope automatically.
+-   Observation promotion: validated recon observations materialize or
+    update targets/endpoints with provenance, then enqueue vulnerability
+    discovery tasks for the appropriate specialist agents.
+-   Discovery and validation handoff: candidate findings spawn
+    independent validation tasks; validation results and challenges spawn
+    reviewer work; confirmed findings spawn reproducible
+    per-vulnerability test/PoC work if one does not already exist.
+-   Human gate evaluation is deterministic and policy-driven. When a
+    gate is required, pause only the affected task/branch, not unrelated
+    parallel work, and resume it automatically when the decision is
+    recorded.
+-   Bound fan-out and retries, surface dead ends as explicit failed or
+    blocked states, and support recovery after worker or service
+    restarts without losing queued or in-flight work.
 
 ------------------------------------------------------------------------
 
@@ -662,7 +755,10 @@ evidence and review before treating a candidate as confirmed. - Allow
 agents to challenge findings and request additional evidence. - Do not
 silently delete false positives; preserve their rationale and audit
 trail. - Support duplicate relationships and canonical finding
-references.
+references. - Autonomous agents may drive findings through discovery,
+validation, and reviewer transitions without waiting for a human; human
+decisions are limited to policy-defined gates or explicit escalation of
+blocked or ambiguous cases.
 
 ### 7.3 Evidence management
 
@@ -721,6 +817,10 @@ policy.
 -   Agents must stop and wait when approval is required.
 -   Do not infer approval from silence, prior unrelated approvals, or
     agent confidence.
+-   Keep gates explicit and minimal: pause only the action or branch that
+    needs the decision, keep unrelated authorized work running in
+    parallel where safe, and resume automatically once the human decision
+    is recorded.
 
 ### 8.3 Tool execution isolation
 
@@ -933,6 +1033,23 @@ one change.
 -   Evidence capture and integrity metadata.
 -   Finding lifecycle, validation, and reviewer workflow.
 
+### Phase 4.5 --- Autonomous engagement loop (current priority)
+
+-   Scope-only engagement kickoff: activating approved scope automatically
+    enqueues recon work.
+-   Recon runs execute allowlisted tools, capture evidence, and publish
+    structured observations to the durable whiteboard.
+-   Observation promotion materializes deduplicated targets/endpoints and
+    enqueues dependency-aware vulnerability discovery tasks.
+-   Whiteboard-driven orchestrator schedules independent tasks and agent
+    runs in parallel within bounded concurrency.
+-   Discovery -> validation -> reviewer -> confirmed finding handoffs run
+    automatically, including per-vulnerability reproducible tests/PoCs.
+-   Engagement autonomy policy gates only explicit human decisions and
+    keeps unaffected branches running while waiting.
+-   End-to-end integration coverage for a scope-defined engagement running
+    autonomously to validated findings and tests with evidence.
+
 ### Phase 5 --- Reporting and maturity
 
 -   Report generation and export.
@@ -974,8 +1091,9 @@ initial operational state, and Git for versioned knowledge and
 artifacts.**
 
 Keep the platform auditable, provider-independent, scope-constrained,
-human-governed, and deployable on a single self-hosted machine. Add
-complexity only when a demonstrated requirement justifies it.
+autonomous by default, human-governed at explicit gates, and deployable
+on a single self-hosted machine. Add complexity only when a demonstrated
+requirement justifies it.
 
 ## Codebase Navigation & Impact Analysis (GitNexus)
 
