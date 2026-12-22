@@ -62,6 +62,8 @@ AGENT_RESULT_SCHEMA = {
         "observations": {"type": "array", "items": {"type": "object"}},
         "questions": {"type": "array", "items": {"type": "object"}},
         "proposed_findings": {"type": "array", "items": {"type": "object"}},
+        "validation_result": {"type": "object"},
+        "review_result": {"type": "object"},
     },
     "additionalProperties": True,
 }
@@ -126,6 +128,28 @@ def _build_user_prompt(
 ) -> str:
     from apps.agents.autonomy import format_collaboration_context_for_prompt
 
+    metadata = task.metadata if isinstance(task.metadata, dict) else {}
+    result_guidance = (
+        "When finished, return a JSON object with at least a 'summary' field; "
+        "include observations and any limitations."
+    )
+    if metadata.get("validation_for_finding_id"):
+        result_guidance += (
+            " Include validation_result with result "
+            "(CONFIRMED, FALSE_POSITIVE, INCONCLUSIVE, or NEEDS_EVIDENCE) and "
+            "rationale grounded in tool evidence."
+        )
+    elif metadata.get("review_for_finding_id"):
+        result_guidance += (
+            " Include review_result with result (CONFIRMED, FALSE_POSITIVE, "
+            "INCONCLUSIVE, NEEDS_EVIDENCE, DUPLICATE, or NEEDS_HUMAN_REVIEW), "
+            "rationale, and duplicate_of_id when applicable."
+        )
+    elif metadata.get("poc_for_finding_id"):
+        result_guidance += (
+            " Include test_result with result (PASSED, FAILED, or INCONCLUSIVE), "
+            "rationale, and reproduction steps grounded in tool evidence."
+        )
     return (
         "<untrusted_task_context>\n"
         f"Engagement: {engagement.slug}\n"
@@ -138,8 +162,9 @@ def _build_user_prompt(
         "Use the controlled tools provided to obtain real observations; never "
         "fabricate tool results or claim a tool executed unless a result was "
         "returned. If a tool call is blocked or fails, report that limitation. "
-        "When finished, return a JSON object with at least a 'summary' field; include "
-        "observations and any limitations."
+        + result_guidance
+        + " Report candidate vulnerabilities only in proposed_findings with "
+        "evidence references."
     )
 
 
@@ -1131,6 +1156,17 @@ def execute_agent_run(
         ),
     }
     usage = usage_totals
+    finding_link = None
+    if isinstance(task.metadata, dict):
+        for key in (
+            "validation_for_finding_id",
+            "review_for_finding_id",
+            "poc_for_finding_id",
+            "finding_id",
+        ):
+            if task.metadata.get(key):
+                finding_link = str(task.metadata[key])
+                break
     try:
         create_agent_output_artifact(
             engagement=run.engagement,
@@ -1138,6 +1174,7 @@ def execute_agent_run(
             content=json.dumps(sanitize_data(output), sort_keys=True, default=str),
             stream_label="structured_output",
             task_id=task.id,
+            finding_id=finding_link,
         )
     except Exception:
         logger.exception("Failed to capture agent run output evidence.")
@@ -1145,6 +1182,12 @@ def execute_agent_run(
         agent_services.publish_run_observations(run=run, output=output)
     except Exception:
         logger.exception("Failed to publish run observations to the whiteboard.")
+    try:
+        from apps.agents.autonomy import ingest_run_results
+
+        ingest_run_results(run=run, output=output)
+    except Exception:
+        logger.exception("Failed to ingest run findings and workflow outcomes.")
     try:
         _clear_run_runtime_state(run)
     except Exception:

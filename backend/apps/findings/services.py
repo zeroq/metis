@@ -239,8 +239,10 @@ def _record_message(
     )
 
 
-def create_finding(*, engagement, actor, data: dict) -> Finding:
-    if not (
+def create_finding(
+    *, engagement, actor, data: dict, system_actor: bool = False
+) -> Finding:
+    if not system_actor and not (
         can_manage_findings(actor, engagement)
         or can_review_findings(actor, engagement)
     ):
@@ -250,6 +252,13 @@ def create_finding(*, engagement, actor, data: dict) -> Finding:
     title = (data.get("title") or "").strip()
     if not title:
         raise ValidationError({"title": "Title is required."})
+    idempotency_key = (data.get("idempotency_key") or "").strip()[:200] or None
+    if idempotency_key:
+        existing = Finding.objects.filter(
+            engagement=engagement, idempotency_key=idempotency_key
+        ).first()
+        if existing is not None:
+            return existing
     severity = data.get("severity") or Finding.Severity.MEDIUM
     confidence = data.get("confidence") or Finding.Confidence.MEDIUM
     if severity not in Finding.Severity.values:
@@ -284,6 +293,7 @@ def create_finding(*, engagement, actor, data: dict) -> Finding:
         reported_by_agent_run_id=data.get("reported_by_agent_run_id"),
         validation_rationale=data.get("validation_rationale") or "",
         metadata=metadata,
+        idempotency_key=idempotency_key,
     )
     correlation_id = str(uuid.uuid4())
     with transaction.atomic():
@@ -501,6 +511,7 @@ def transition_finding(
     to_status: str,
     rationale: str = "",
     duplicate_of: Finding | None = None,
+    system_actor_name: str | None = None,
 ) -> Finding:
     if to_status not in Finding.Status.values:
         raise ValidationError({"status": "Invalid finding status."})
@@ -512,8 +523,9 @@ def transition_finding(
         raise ValidationError(
             {"status": f"Cannot transition finding from {finding.status} to {to_status}."}
         )
-    is_reviewer = can_review_findings(actor, finding.engagement)
-    is_manager = can_manage_findings(actor, finding.engagement)
+    system_agent = bool((system_actor_name or "").strip())
+    is_reviewer = system_agent or can_review_findings(actor, finding.engagement)
+    is_manager = system_agent or can_manage_findings(actor, finding.engagement)
     if not (is_reviewer or is_manager):
         raise PermissionDenied("You may not transition findings for this engagement.")
     if to_status in REVIEW_ONLY_TARGETS and not is_reviewer:
@@ -569,7 +581,7 @@ def transition_finding(
             from_status=before["status"],
             to_status=to_status,
             actor=actor if getattr(actor, "is_authenticated", False) else None,
-            actor_name=_actor_name(actor),
+            actor_name=(system_actor_name or _actor_name(actor)),
             rationale=rationale_text,
             metadata={"duplicate_of_id": str(finding.duplicate_of_id) if finding.duplicate_of_id else None},
         )
@@ -630,6 +642,7 @@ def transition_finding(
             message_type=message_type,
             payload=payload,
             actor=actor,
+            actor_name=(system_actor_name or _actor_name(actor)),
             correlation_id=correlation_id,
         )
     return finding

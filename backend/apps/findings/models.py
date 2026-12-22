@@ -92,6 +92,9 @@ class Finding(models.Model):
         "tasks.Task", related_name="findings", blank=True
     )
     metadata = models.JSONField(default=dict, blank=True)
+    idempotency_key = models.CharField(
+        max_length=200, null=True, blank=True, unique=True
+    )
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True, db_index=True)
 

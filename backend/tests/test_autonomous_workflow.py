@@ -466,3 +466,287 @@ def test_claim_enforces_per_agent_concurrency_budget(people, engagement):
         worker_id="budget-worker", max_per_engagement=1, max_per_agent=1
     )
     assert blocked is None
+
+
+def test_finding_proposals_and_validation_review_handoffs_are_deduplicated(
+    people, engagement, metis_repos
+):
+    import uuid
+
+    from apps.agents.models import AgentMessage, AgentRun
+    from apps.evidence.services import create_agent_output_artifact
+    from apps.findings.models import Finding, FindingTransition
+    from apps.targets import services as target_services
+
+    task = Task.objects.create(
+        engagement=engagement,
+        title="Web discovery",
+        assigned_agent="web-testing-agent",
+        status=Task.Status.COMPLETED,
+    )
+    target, _ = target_services.discover_target(
+        engagement=engagement,
+        actor=None,
+        data={
+            "kind": "IP",
+            "identifier": "192.0.2.10",
+            "discovery_source": "test",
+        },
+    )
+    endpoint, _ = target_services.discover_endpoint(
+        engagement=engagement,
+        actor=None,
+        data={
+            "target_id": target.id,
+            "method": "GET",
+            "scheme": "http",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "path": "/login",
+            "discovery_source": "test",
+        },
+    )
+    discovery_run = AgentRun.objects.create(
+        engagement=engagement,
+        task=task,
+        agent_id="web-testing-agent",
+        status=AgentRun.Status.COMPLETED,
+        correlation_id=uuid.uuid4(),
+    )
+    output = {
+        "evidence_refs": ["evidence/discovery.bin"],
+        "tool_invocation_ids": ["inv-1"],
+        "structured_output": {
+            "summary": "Found candidate SQL injection",
+            "proposed_findings": [
+                {
+                    "title": "SQL injection in login",
+                    "description": "Login endpoint accepts SQL metacharacters.",
+                    "severity": "HIGH",
+                    "confidence": "MEDIUM",
+                    "url": "http://192.0.2.10:3000/login",
+                },
+                {
+                    "title": "Out of scope admin panel",
+                    "url": "https://evil.example.net/admin",
+                },
+            ],
+        },
+    }
+    created = autonomy.publish_run_findings(run=discovery_run, output=output)
+    assert len(created) == 1
+    finding = created[0]
+    assert finding.status == Finding.Status.NEW
+    assert finding.target_id == target.id
+    assert finding.endpoint_id == endpoint.id
+    assert finding.reported_by_name == "web-testing-agent"
+    assert finding.reported_by_agent_run_id == discovery_run.id
+    assert finding.metadata["source"] == "agent_run_proposal"
+    assert finding.metadata["evidence_refs"] == ["evidence/discovery.bin"]
+    assert Event.objects.filter(
+        engagement=engagement,
+        event_type="finding.created",
+        finding_id=finding.id,
+    ).count() == 1
+    assert AgentMessage.objects.filter(
+        engagement=engagement,
+        message_type="FINDING_CREATED",
+        finding_id=finding.id,
+    ).exists()
+    assert OrchestrationDecision.objects.filter(
+        engagement=engagement,
+        action=OrchestrationDecision.Action.SKIPPED,
+        rationale__contains="outside the engagement scope",
+    ).exists()
+
+    # Retry of the same run proposal reuses the existing finding.
+    again = autonomy.publish_run_findings(run=discovery_run, output=output)
+    assert [item.id for item in again] == [finding.id]
+    assert Finding.objects.filter(engagement=engagement).count() == 1
+    assert Event.objects.filter(
+        engagement=engagement, event_type="finding.created"
+    ).count() == 1
+
+    # finding.created creates exactly one validation task across replays.
+    first = autonomy.process_finding_events(engagement=engagement)
+    assert first["processed"] == 1
+    validation_task = Task.objects.get(
+        engagement=engagement, assigned_agent="validation-agent"
+    )
+    assert validation_task.metadata["validation_for_finding_id"] == str(finding.id)
+    assert validation_task.depends_on.filter(pk=task.pk).exists()
+    assert validation_task.scope == "http://192.0.2.10:3000/login"
+    replayed = autonomy.process_finding_events(engagement=engagement)
+    assert replayed["processed"] == 0
+    assert Task.objects.filter(
+        engagement=engagement, assigned_agent="validation-agent"
+    ).count() == 1
+
+    # Validation run records outcome, links evidence to the finding, and is idempotent.
+    validation_run = AgentRun.objects.create(
+        engagement=engagement,
+        task=validation_task,
+        agent_id="validation-agent",
+        status=AgentRun.Status.COMPLETED,
+        correlation_id=uuid.uuid4(),
+    )
+    create_agent_output_artifact(
+        engagement=engagement,
+        agent_run_id=validation_run.id,
+        content='{"validation": "reproduced"}',
+        stream_label="structured_output",
+        task_id=validation_task.id,
+        finding_id=finding.id,
+    )
+    validation_output = {
+        "evidence_refs": ["evidence/validation.bin"],
+        "tool_invocation_ids": ["inv-2"],
+        "structured_output": {
+            "summary": "Reproduced via controlled toolkit",
+            "validation_result": {
+                "result": "CONFIRMED",
+                "rationale": "Independent reproduction succeeded with tool evidence.",
+            },
+        },
+    }
+    autonomy.ingest_run_results(run=validation_run, output=validation_output)
+    finding.refresh_from_db()
+    assert finding.status == Finding.Status.VALIDATING
+    assert finding.metadata["validation"]["result"] == "CONFIRMED"
+    assert finding.metadata["validation"]["agent_run_id"] == str(validation_run.id)
+    assert Event.objects.filter(
+        engagement=engagement, event_type="finding.validation_result"
+    ).count() == 1
+    assert AgentMessage.objects.filter(
+        engagement=engagement,
+        message_type="VALIDATION_RESULT",
+        finding_id=finding.id,
+        agent_run=validation_run,
+    ).exists()
+    autonomy.ingest_run_results(run=validation_run, output=validation_output)
+    assert Event.objects.filter(
+        engagement=engagement, event_type="finding.validation_result"
+    ).count() == 1
+
+    # Validation result routes to a single independent reviewer task.
+    validation_task.status = Task.Status.COMPLETED
+    validation_task.save(update_fields=["status"])
+    routed = autonomy.process_finding_events(engagement=engagement)
+    assert routed["processed"] == 1
+    review_task = Task.objects.get(
+        engagement=engagement, assigned_agent="reviewer-agent"
+    )
+    assert review_task.metadata["review_for_finding_id"] == str(finding.id)
+    assert review_task.metadata["validation_result"] == "CONFIRMED"
+    assert review_task.depends_on.filter(pk=validation_task.pk).exists()
+    assert autonomy.process_finding_events(engagement=engagement)["processed"] == 0
+    assert Task.objects.filter(
+        engagement=engagement, assigned_agent="reviewer-agent"
+    ).count() == 1
+
+    # Reviewer confirms with evidence-backed transition and is idempotent.
+    review_run = AgentRun.objects.create(
+        engagement=engagement,
+        task=review_task,
+        agent_id="reviewer-agent",
+        status=AgentRun.Status.COMPLETED,
+        correlation_id=uuid.uuid4(),
+    )
+    review_output = {
+        "evidence_refs": ["evidence/validation.bin"],
+        "structured_output": {
+            "summary": "Reviewed and confirmed",
+            "review_result": {
+                "result": "CONFIRMED",
+                "rationale": "Challenge checks passed with reproducible evidence.",
+            },
+        },
+    }
+    autonomy.ingest_run_results(run=review_run, output=review_output)
+    finding.refresh_from_db()
+    assert finding.status == Finding.Status.CONFIRMED
+    assert finding.metadata["review"]["decision"] == "CONFIRMED"
+    assert FindingTransition.objects.filter(
+        finding=finding,
+        from_status=Finding.Status.VALIDATING,
+        to_status=Finding.Status.CONFIRMED,
+        actor_name="reviewer-agent",
+    ).exists()
+    assert Event.objects.filter(
+        engagement=engagement,
+        event_type="finding.reviewed",
+        finding_id=finding.id,
+    ).count() == 1
+    autonomy.ingest_run_results(run=review_run, output=review_output)
+    assert FindingTransition.objects.filter(
+        finding=finding, to_status=Finding.Status.CONFIRMED
+    ).count() == 1
+
+
+def test_reviewer_handles_false_positive_inconclusive_and_duplicate(
+    people, engagement, metis_repos
+):
+    import uuid
+
+    from apps.agents.models import AgentRun
+    from apps.findings import services as finding_services
+    from apps.findings.models import Finding, FindingTransition
+
+    lead = people["lead"]
+    for title, decision, extra in (
+        ("False positive candidate", "FALSE_POSITIVE", {}),
+        ("Inconclusive candidate", "INCONCLUSIVE", {}),
+        ("Duplicate candidate", "DUPLICATE", {}),
+    ):
+        finding = finding_services.create_finding(
+            engagement=engagement,
+            actor=lead,
+            data={"title": title, "description": "Candidate", "severity": "MEDIUM"},
+        )
+        canonical = None
+        if decision == "DUPLICATE":
+            canonical = finding_services.create_finding(
+                engagement=engagement,
+                actor=lead,
+                data={"title": "Canonical candidate", "severity": "MEDIUM"},
+            )
+            extra = {"duplicate_of_id": str(canonical.id)}
+        review_task = Task.objects.create(
+            engagement=engagement,
+            title=f"Review {title}",
+            assigned_agent="reviewer-agent",
+            status=Task.Status.COMPLETED,
+            metadata={"review_for_finding_id": str(finding.id)},
+        )
+        run = AgentRun.objects.create(
+            engagement=engagement,
+            task=review_task,
+            agent_id="reviewer-agent",
+            status=AgentRun.Status.COMPLETED,
+            correlation_id=uuid.uuid4(),
+        )
+        autonomy.ingest_run_results(
+            run=run,
+            output={
+                "structured_output": {
+                    "summary": f"Reviewer decided {decision}",
+                    "review_result": {
+                        "result": decision,
+                        "rationale": f"Rationale for {decision}.",
+                        **extra,
+                    },
+                }
+            },
+        )
+        finding.refresh_from_db()
+        assert finding.status == decision, (title, finding.status)
+        assert FindingTransition.objects.filter(
+            finding=finding, to_status=decision
+        ).exists()
+        if decision == "DUPLICATE":
+            assert finding.duplicate_of_id == canonical.id
+        assert Event.objects.filter(
+            engagement=engagement,
+            event_type="finding.transitioned",
+            finding_id=finding.id,
+        ).exists()
