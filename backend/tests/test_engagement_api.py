@@ -1,10 +1,12 @@
 import pytest
+from apps.events.models import Event
 from apps.engagements.models import (
     Engagement,
     EngagementAuditEvent,
     EngagementMembership,
     ScopeRule,
 )
+from apps.tasks.models import Task
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
 
@@ -305,17 +307,33 @@ def test_scope_rule_crud_is_git_backed_audited_and_authorized(client, users, met
         .exclude(action=EngagementAuditEvent.Action.ENGAGEMENT_CREATED)
         .order_by("created_at")
     )
-    assert [event.action for event in events] == [
+    scope_events = [
+        event for event in events if event.action.startswith("SCOPE_RULE_")
+    ]
+    assert [event.action for event in scope_events] == [
         EngagementAuditEvent.Action.SCOPE_RULE_ADDED,
         EngagementAuditEvent.Action.SCOPE_RULE_ADDED,
         EngagementAuditEvent.Action.SCOPE_RULE_UPDATED,
         EngagementAuditEvent.Action.SCOPE_RULE_DELETED,
     ]
-    assert all(event.actor == users["lead"] for event in events)
-    updated = events[2]
+    assert all(event.actor == users["lead"] for event in scope_events)
+    updated = scope_events[2]
     assert updated.details["before"]["pattern"] == "app.example.local"
     assert updated.details["after"]["pattern"] == "api.example.local"
     assert len(updated.details["git_commit_hash"]) == 40
+
+    # Active scope additions/updates enqueue recon work automatically.
+    task_events = [
+        event
+        for event in events
+        if event.action == EngagementAuditEvent.Action.TASK_CREATED
+    ]
+    assert len(task_events) == 2
+    assert Task.objects.filter(
+        engagement=engagement,
+        assigned_agent="recon-agent",
+        metadata__source="engagement_scope_kickoff",
+    ).count() == 2
 
     from apps.gitstore.service import GitStoreService
 

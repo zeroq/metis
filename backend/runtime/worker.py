@@ -86,6 +86,7 @@ class Worker:
         poll_interval: float | None = None,
         max_concurrency: int | None = None,
         engagement_max_concurrency: int | None = None,
+        agent_max_concurrency: int | None = None,
         lease_seconds: float | None = None,
         shutdown_grace_seconds: float | None = None,
         provider_factory=None,
@@ -110,6 +111,14 @@ class Worker:
                 settings.METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY
                 if engagement_max_concurrency is None
                 else engagement_max_concurrency
+            ),
+        )
+        self.agent_max_concurrency = max(
+            1,
+            int(
+                settings.METIS_WORKER_AGENT_MAX_CONCURRENCY
+                if agent_max_concurrency is None
+                else agent_max_concurrency
             ),
         )
         self.lease_seconds = float(
@@ -208,6 +217,7 @@ class Worker:
                     worker_id=self.worker_id,
                     lease_seconds=self.lease_seconds,
                     max_per_engagement=self.engagement_max_concurrency,
+                    max_per_agent=self.agent_max_concurrency,
                     max_for_worker=self.max_concurrency,
                 )
                 if claimed is None:
@@ -215,6 +225,7 @@ class Worker:
                         worker_id=self.worker_id,
                         lease_seconds=self.lease_seconds,
                         max_per_engagement=self.engagement_max_concurrency,
+                        max_per_agent=self.agent_max_concurrency,
                         max_for_worker=self.max_concurrency,
                     )
             except Exception:
@@ -251,11 +262,13 @@ class Worker:
             cursor.execute("SELECT 1;")
         logger.info(
             "METIS runtime worker %s started (poll_interval=%ss, max_concurrency=%s, "
-            "engagement_max_concurrency=%s, lease_seconds=%ss).",
+            "engagement_max_concurrency=%s, agent_max_concurrency=%s, "
+            "lease_seconds=%ss).",
             self.worker_id,
             self.poll_interval,
             self.max_concurrency,
             self.engagement_max_concurrency,
+            self.agent_max_concurrency,
             self.lease_seconds,
         )
 

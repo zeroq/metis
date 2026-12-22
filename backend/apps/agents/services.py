@@ -393,6 +393,7 @@ def claim_next_task(
     worker_id: str,
     lease_seconds: float | None = None,
     max_per_engagement: int = 1,
+    max_per_agent: int | None = None,
     max_for_worker: int | None = None,
     now=None,
     max_lock_retries: int = 8,
@@ -409,12 +410,15 @@ def claim_next_task(
         raise ValueError("worker_id is required")
     if max_per_engagement < 1:
         raise ValueError("max_per_engagement must be at least 1")
+    if max_per_agent is not None and max_per_agent < 1:
+        raise ValueError("max_per_agent must be at least 1")
 
     return _with_sqlite_lock_retries(
         lambda: _claim_next_task_once(
             worker_id=worker_id,
             lease_seconds=lease_seconds,
             max_per_engagement=max_per_engagement,
+            max_per_agent=max_per_agent,
             max_for_worker=max_for_worker,
             now=now,
         ),
@@ -427,6 +431,7 @@ def claim_next_resumable_run(
     worker_id: str,
     lease_seconds: float | None = None,
     max_per_engagement: int = 1,
+    max_per_agent: int | None = None,
     max_for_worker: int | None = None,
     now=None,
     max_lock_retries: int = 8,
@@ -442,12 +447,15 @@ def claim_next_resumable_run(
         raise ValueError("worker_id is required")
     if max_per_engagement < 1:
         raise ValueError("max_per_engagement must be at least 1")
+    if max_per_agent is not None and max_per_agent < 1:
+        raise ValueError("max_per_agent must be at least 1")
 
     return _with_sqlite_lock_retries(
         lambda: _claim_next_resumable_run_once(
             worker_id=worker_id,
             lease_seconds=lease_seconds,
             max_per_engagement=max_per_engagement,
+            max_per_agent=max_per_agent,
             max_for_worker=max_for_worker,
             now=now,
         ),
@@ -460,6 +468,7 @@ def _claim_next_resumable_run_once(
     worker_id: str,
     lease_seconds: float | None,
     max_per_engagement: int,
+    max_per_agent: int | None,
     max_for_worker: int | None,
     now,
 ) -> tuple[Task, AgentRun] | None:
@@ -513,6 +522,17 @@ def _claim_next_resumable_run_once(
             )
             if engagement_active >= max_per_engagement:
                 continue
+            if max_per_agent is not None and task.assigned_agent:
+                agent_active = (
+                    Task.objects.filter(
+                        assigned_agent=task.assigned_agent,
+                        status__in=ACTIVE_TASK_STATUSES,
+                    )
+                    .exclude(pk=task.pk)
+                    .count()
+                )
+                if agent_active >= max_per_agent:
+                    continue
             lease = lease_seconds or float(task.timeout_seconds or 300) + 60.0
             expires = stamp + timedelta(seconds=lease)
             updated = AgentRun.objects.filter(
@@ -559,6 +579,7 @@ def _claim_next_task_once(
     worker_id: str,
     lease_seconds: float | None,
     max_per_engagement: int,
+    max_per_agent: int | None,
     max_for_worker: int | None,
     now,
 ) -> tuple[Task, AgentRun] | None:
@@ -588,6 +609,13 @@ def _claim_next_task_once(
             ).count()
             if engagement_active >= max_per_engagement:
                 continue
+            if max_per_agent is not None and candidate.assigned_agent:
+                agent_active = Task.objects.filter(
+                    assigned_agent=candidate.assigned_agent,
+                    status__in=ACTIVE_TASK_STATUSES,
+                ).count()
+                if agent_active >= max_per_agent:
+                    continue
 
             lease = lease_seconds or float(candidate.timeout_seconds or 300) + 60.0
             updated = Task.objects.filter(

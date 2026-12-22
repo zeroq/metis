@@ -1,4 +1,4 @@
-from apps.agents.views import AgentMessageViewSet
+from apps.agents.views import AgentMessageViewSet, OrchestrationDecisionViewSet
 from apps.approvals.views import ApprovalRequestViewSet
 from apps.engagements.views import (
     AuditEventViewSet,
@@ -59,6 +59,8 @@ task_detail = TaskViewSet.as_view(
 )
 message_list = AgentMessageViewSet.as_view({"get": "list"})
 message_detail = AgentMessageViewSet.as_view({"get": "retrieve"})
+orchestration_list = OrchestrationDecisionViewSet.as_view({"get": "list"})
+orchestration_detail = OrchestrationDecisionViewSet.as_view({"get": "retrieve"})
 report_list = ReportViewSet.as_view({"get": "list", "post": "create"})
 report_detail = ReportViewSet.as_view({"get": "retrieve"})
 report_export = ReportViewSet.as_view({"get": "export"})
@@ -222,6 +224,16 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/messages/<uuid:pk>/",
         message_detail,
         name="engagement-agent-message-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/orchestration-decisions/",
+        orchestration_list,
+        name="engagement-orchestration-decision-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/orchestration-decisions/<uuid:pk>/",
+        orchestration_detail,
+        name="engagement-orchestration-decision-detail",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/reports/",

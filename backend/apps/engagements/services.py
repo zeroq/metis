@@ -235,9 +235,19 @@ def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engage
     engagement.git_commit_hash = commit_hash
 
     correlation_id = str(uuid.uuid4())
+    def advance_workflow():
+        from apps.agents.autonomy import kickoff_engagement
+
+        return kickoff_engagement(engagement=engagement, actor=actor)
+
     try:
         with transaction.atomic():
             engagement.save()
+            if (
+                "status" in changed
+                and changed["status"] == Engagement.Status.ACTIVE
+            ):
+                advance_workflow()
             detail_changes = {
                 key: {
                     "before": _json_value(before[key]),
@@ -426,6 +436,10 @@ def add_scope_rule(*, engagement: Engagement, actor, data: dict) -> ScopeRule:
                 },
                 correlation_id=correlation_id,
             )
+            if engagement.status == Engagement.Status.ACTIVE:
+                from apps.agents.autonomy import kickoff_engagement
+
+                kickoff_engagement(engagement=engagement, actor=actor)
     except IntegrityError as exc:
         raise ValidationError({"pattern": "Scope rule already exists."}) from exc
     return rule
@@ -509,6 +523,10 @@ def update_scope_rule(*, rule: ScopeRule, actor, changes: dict) -> ScopeRule:
                 },
                 correlation_id=correlation_id,
             )
+            if engagement.status == Engagement.Status.ACTIVE:
+                from apps.agents.autonomy import kickoff_engagement
+
+                kickoff_engagement(engagement=engagement, actor=actor)
     except IntegrityError as exc:
         raise ValidationError({"pattern": "Scope rule already exists."}) from exc
     return rule

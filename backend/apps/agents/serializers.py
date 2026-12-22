@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import AgentMessage
+from .models import AgentMessage, OrchestrationDecision
 
 
 class AgentMessageSerializer(serializers.ModelSerializer):
@@ -27,6 +27,26 @@ class AgentMessageSerializer(serializers.ModelSerializer):
             "schema_version",
             "payload",
             "correlation_id",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class OrchestrationDecisionSerializer(serializers.ModelSerializer):
+    engagement_id = serializers.UUIDField(read_only=True)
+    task_id = serializers.UUIDField(read_only=True)
+
+    class Meta:
+        model = OrchestrationDecision
+        fields = [
+            "id",
+            "engagement_id",
+            "action",
+            "idempotency_key",
+            "source_event_id",
+            "task_id",
+            "rationale",
+            "details",
             "created_at",
         ]
         read_only_fields = fields
