@@ -750,3 +750,421 @@ def test_reviewer_handles_false_positive_inconclusive_and_duplicate(
             event_type="finding.transitioned",
             finding_id=finding.id,
         ).exists()
+
+
+def _poc_fixture(people, engagement, metis_repos):
+    import uuid
+
+    from apps.agents.models import AgentRun
+    from apps.evidence.models import EvidenceArtifact
+    from apps.evidence.services import create_evidence_artifact
+    from apps.findings import services as finding_services
+    from apps.findings.models import Finding
+    from apps.targets import services as target_services
+
+    target, _ = target_services.discover_target(
+        engagement=engagement,
+        actor=None,
+        data={"kind": "IP", "identifier": "192.0.2.10", "discovery_source": "test"},
+    )
+    endpoint, _ = target_services.discover_endpoint(
+        engagement=engagement,
+        actor=None,
+        data={
+            "target_id": target.id,
+            "method": "POST",
+            "scheme": "http",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "path": "/rest/user/login",
+            "discovery_source": "test",
+        },
+    )
+    finding = finding_services.create_finding(
+        engagement=engagement,
+        actor=None,
+        system_actor=True,
+        data={
+            "title": "SQL injection in login",
+            "description": "Login endpoint is injectable.",
+            "severity": Finding.Severity.HIGH,
+            "confidence": Finding.Confidence.HIGH,
+            "target": target,
+            "endpoint": endpoint,
+            "reported_by_name": "web-testing-agent",
+        },
+    )
+    create_evidence_artifact(
+        engagement=engagement,
+        text='{"reproduced":true}',
+        media_type="application/json",
+        artifact_type=EvidenceArtifact.ArtifactType.TOOL_OUTPUT,
+        finding_id=finding.id,
+        task_id=None,
+        endpoint_id=endpoint.id,
+        target_id=target.id,
+    )
+    # Drain the creation event so confirmation is the only pending transition.
+    autonomy.process_finding_events(engagement=engagement)
+    finding_services.transition_finding(
+        finding=finding,
+        actor=None,
+        to_status=Finding.Status.VALIDATING,
+        rationale="Independent validation started.",
+        system_actor_name="validation-agent",
+    )
+    finding_services.transition_finding(
+        finding=finding,
+        actor=None,
+        to_status=Finding.Status.CONFIRMED,
+        rationale="Validated with tool evidence.",
+        system_actor_name="reviewer-agent",
+    )
+    processed = autonomy.process_finding_events(engagement=engagement)
+    assert processed["processed"] == 1
+    task = Task.objects.get(
+        engagement=engagement,
+        idempotency_key=f"poc:{engagement.id}:{finding.id}",
+    )
+    assert task.assigned_agent == "validation-agent"
+    assert task.metadata["poc_for_finding_id"] == str(finding.id)
+    assert task.metadata["finding_id"] == str(finding.id)
+    assert task.metadata["endpoint_id"] == str(endpoint.id)
+    assert task.metadata["target_id"] == str(target.id)
+    assert OrchestrationDecision.objects.filter(
+        engagement=engagement,
+        action=OrchestrationDecision.Action.POC_TASK_ENQUEUED,
+        task=task,
+    ).exists()
+    assert Event.objects.filter(
+        engagement=engagement, event_type="task.poc_enqueued", task_id=task.id
+    ).exists()
+    # Replaying the confirmation event does not enqueue another PoC task.
+    replay = autonomy.process_finding_events(engagement=engagement)
+    assert replay["processed"] == 0
+    assert Task.objects.filter(
+        engagement=engagement,
+        idempotency_key=f"poc:{engagement.id}:{finding.id}",
+    ).count() == 1
+    run = AgentRun.objects.create(
+        engagement=engagement,
+        task=task,
+        agent_id="validation-agent",
+        status=AgentRun.Status.COMPLETED,
+        attempt_number=1,
+        correlation_id=uuid.uuid4(),
+    )
+    return finding, task, run, endpoint, target
+
+
+def test_confirmed_finding_poc_artifact_is_git_and_evidence_backed_and_deduped(
+    people, engagement, metis_repos
+):
+    import subprocess
+
+    from apps.agents.models import AgentMessage, AgentRun
+    from apps.engagements.models import EngagementAuditEvent
+    from apps.evidence.models import EvidenceArtifact
+    from apps.executions.models import ToolInvocation
+    from apps.findings.models import Finding
+
+    finding, task, run, endpoint, target = _poc_fixture(
+        people, engagement, metis_repos
+    )
+    assert finding.status == Finding.Status.CONFIRMED
+    invocation = ToolInvocation.objects.create(
+        engagement=engagement,
+        tool_id="httpx",
+        status=ToolInvocation.Status.SUCCEEDED,
+        task_id=task.id,
+        finding_id=finding.id,
+        endpoint_id=endpoint.id,
+        target_id=target.id,
+        agent_run_id=run.id,
+        exit_code=0,
+    )
+    output = {
+        "summary": "Generated and validated a reproducible SQLi test.",
+        "evidence_refs": ["evidence/poc-run.bin"],
+        "tool_invocation_ids": [str(invocation.id)],
+        "structured_output": {
+            "summary": "Reproducible PoC generated.",
+            "poc_test": {
+                "source": (
+                    "import httpx\n"
+                    "# password=supersecret123\n"
+                    "r = httpx.post('http://192.0.2.10:3000/rest/user/login')\n"
+                    "assert r.status_code == 200\n"
+                ),
+                "filename": "../../poc_test.py",
+                "language": "python",
+                "prerequisites": ["Authorized test account"],
+                "steps": ["Run script against the approved endpoint"],
+                "expected_result": "Login bypass succeeds",
+            },
+            "test_result": {
+                "result": "PASSED",
+                "rationale": "Controlled httpx run reproduced the injection.",
+            },
+        },
+    }
+    autonomy.ingest_run_results(run=run, output=output)
+    finding.refresh_from_db()
+    poc = finding.metadata["poc"]
+    assert poc["result"] == "PASSED"
+    assert poc["filename"] == "poc_test.py"
+    assert poc["relative_path"] == (
+        f"engagements/{engagement.slug}/findings/{finding.id}/poc/poc_test.py"
+    )
+    assert len(poc["git_commit_hash"]) == 40
+    assert poc["agent_run_id"] == str(run.id)
+    assert poc["task_id"] == str(task.id)
+    assert poc["evidence_refs"] == ["evidence/poc-run.bin"]
+    assert finding.tasks.filter(pk=task.pk).exists()
+    assert finding.status == Finding.Status.CONFIRMED
+
+    git_path = metis_repos["git"] / poc["relative_path"]
+    assert git_path.is_file()
+    stored_source = git_path.read_text(encoding="utf-8")
+    assert "password=[REDACTED]" in stored_source
+    assert "supersecret123" not in stored_source
+    committed = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(metis_repos["git"]),
+            "show",
+            f"{poc['git_commit_hash']}:{poc['relative_path']}",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "httpx.post" in committed.stdout
+
+    artifact = EvidenceArtifact.objects.get(pk=poc["evidence_id"])
+    assert artifact.artifact_type == EvidenceArtifact.ArtifactType.POC
+    assert artifact.finding_id == finding.id
+    assert artifact.agent_run_id == run.id
+    assert artifact.task_id == task.id
+    assert artifact.endpoint_id == endpoint.id
+    assert artifact.target_id == target.id
+    assert artifact.provenance["git"]["commit_hash"] == poc["git_commit_hash"]
+    assert artifact.provenance["test_result"] == "PASSED"
+    assert EvidenceArtifact.objects.filter(
+        engagement=engagement,
+        artifact_type=EvidenceArtifact.ArtifactType.POC,
+        finding_id=finding.id,
+    ).count() == 1
+
+    assert OrchestrationDecision.objects.filter(
+        engagement=engagement,
+        action=OrchestrationDecision.Action.POC_ARTIFACT_RECORDED,
+        details__finding_id=str(finding.id),
+    ).exists()
+    assert Event.objects.filter(
+        engagement=engagement, event_type="finding.poc_recorded", finding_id=finding.id
+    ).count() == 1
+    assert EngagementAuditEvent.objects.filter(
+        engagement=engagement,
+        action=EngagementAuditEvent.Action.FINDING_POC_RECORDED,
+        target_id=str(finding.id),
+    ).exists()
+    assert AgentMessage.objects.filter(
+        engagement=engagement,
+        message_type=AgentMessage.MessageType.DECISION,
+        finding_id=finding.id,
+        payload__decision="POC_TEST_PASSED",
+    ).exists()
+    # Re-ingesting the same run is idempotent.
+    autonomy.ingest_run_results(run=run, output=output)
+    assert EvidenceArtifact.objects.filter(
+        engagement=engagement,
+        artifact_type=EvidenceArtifact.ArtifactType.POC,
+        finding_id=finding.id,
+    ).count() == 1
+    assert Event.objects.filter(
+        engagement=engagement, event_type="finding.poc_recorded"
+    ).count() == 1
+    assert len(finding.metadata["poc_history"]) == 1
+
+
+def test_poc_requires_grounded_execution_handles_failure_and_missing_source(
+    people, engagement, metis_repos
+):
+    import uuid
+
+    from apps.agents.models import AgentRun
+    from apps.executions.models import ToolInvocation
+    from apps.findings import services as finding_services
+    from apps.findings.models import Finding
+    from runtime.tools.exceptions import ToolPolicyViolation
+    from runtime.tools.executor import ToolExecutor, ToolInvocationRequest
+
+    finding, task, first_run, _, _ = _poc_fixture(
+        people, engagement, metis_repos
+    )
+
+    # Model claim without real tool execution cannot be accepted as PASSED.
+    ungrounded = AgentRun.objects.create(
+        engagement=engagement,
+        task=task,
+        agent_id="validation-agent",
+        status=AgentRun.Status.COMPLETED,
+        attempt_number=2,
+        correlation_id=uuid.uuid4(),
+    )
+    autonomy.ingest_run_results(
+        run=ungrounded,
+        output={
+            "structured_output": {
+                "poc_test": {
+                    "source": "print('reproduced')",
+                    "filename": "poc_test.py",
+                    "test_result": {
+                        "result": "PASSED",
+                        "rationale": "Model claims success without tools.",
+                    },
+                }
+            }
+        },
+    )
+    finding.refresh_from_db()
+    assert finding.metadata["poc"]["result"] == "INCONCLUSIVE"
+    assert "downgraded to INCONCLUSIVE" in finding.metadata["poc"]["rationale"]
+    assert finding.metadata["poc"]["tool_invocation_ids"] == []
+
+    # A real failed test updates the finding lifecycle and safely contains the
+    # model-proposed filename inside the engagement finding PoC directory.
+    grounded = AgentRun.objects.create(
+        engagement=engagement,
+        task=task,
+        agent_id="validation-agent",
+        status=AgentRun.Status.COMPLETED,
+        attempt_number=3,
+        correlation_id=uuid.uuid4(),
+    )
+    invocation = ToolInvocation.objects.create(
+        engagement=engagement,
+        tool_id="httpx",
+        status=ToolInvocation.Status.SUCCEEDED,
+        task_id=task.id,
+        finding_id=finding.id,
+        agent_run_id=grounded.id,
+        exit_code=0,
+    )
+    autonomy.ingest_run_results(
+        run=grounded,
+        output={
+            "tool_invocation_ids": [str(invocation.id)],
+            "structured_output": {
+                "poc_test": {
+                    "source": "print('failed reproduction')",
+                    "filename": "../../escape.py",
+                },
+                "test_result": {
+                    "result": "FAILED",
+                    "rationale": "Controlled rerun did not reproduce the issue.",
+                },
+            },
+        },
+    )
+    finding.refresh_from_db()
+    assert finding.metadata["poc"]["result"] == "FAILED"
+    assert finding.metadata["poc"]["filename"] == "escape.py"
+    assert finding.metadata["poc"]["relative_path"] == (
+        f"engagements/{engagement.slug}/findings/{finding.id}/poc/escape.py"
+    )
+    assert (metis_repos["git"] / finding.metadata["poc"]["relative_path"]).is_file()
+    assert not (metis_repos["git"] / "escape.py").exists()
+    assert finding.status == Finding.Status.NEEDS_HUMAN_REVIEW
+
+    # Missing test source is explicitly skipped and audited, never fabricated.
+    missing = AgentRun.objects.create(
+        engagement=engagement,
+        task=task,
+        agent_id="validation-agent",
+        status=AgentRun.Status.COMPLETED,
+        attempt_number=4,
+        correlation_id=uuid.uuid4(),
+    )
+    autonomy.ingest_run_results(
+        run=missing,
+        output={"structured_output": {"summary": "No test produced."}},
+    )
+    assert OrchestrationDecision.objects.filter(
+        engagement=engagement,
+        action=OrchestrationDecision.Action.SKIPPED,
+        rationale__contains="no reproducible test source",
+        details__agent_run_id=str(missing.id),
+    ).exists()
+    assert Event.objects.filter(
+        engagement=engagement,
+        event_type="finding.poc_skipped",
+        finding_id=finding.id,
+        payload__agent_run_id=str(missing.id),
+    ).exists()
+
+    # Out-of-scope execution requested by an agent is blocked and audited.
+    from apps.gitstore.catalog import LoadedArtifact
+
+    class FakeCatalog:
+        def load_tools(self):
+            return {
+                "httpx": LoadedArtifact(
+                    artifact_id="httpx",
+                    version="1.0.0",
+                    relative_path="tools/httpx.yaml",
+                    git_commit_hash="a" * 40,
+                    data={
+                        "id": "httpx",
+                        "version": "1.0.0",
+                        "name": "HTTPX",
+                        "kind": "cli",
+                        "description": "Test tool.",
+                        "requires_scope_check": True,
+                        "requires_approval": False,
+                        "execution": {
+                            "command": ["httpx"],
+                            "allowed_args": [],
+                            "isolation": "local",
+                            "env_allowlist": [],
+                            "timeout_seconds": 30,
+                            "max_output_bytes": 4096,
+                        },
+                    },
+                )
+            }
+
+    with pytest.raises(ToolPolicyViolation, match="Scope check failed"):
+        ToolExecutor(engagement, catalog=FakeCatalog()).execute(
+            ToolInvocationRequest(
+                tool_id="httpx",
+                targets=["http://evil.example.net/"],
+                args=[],
+                task_id=task.id,
+                finding_id=finding.id,
+                agent_run_id=missing.id,
+            )
+        )
+    blocked = ToolInvocation.objects.get(
+        engagement=engagement,
+        status=ToolInvocation.Status.BLOCKED,
+        tool_id="httpx",
+        targets=["http://evil.example.net/"],
+    )
+    assert blocked.finding_id == finding.id
+    assert blocked.task_id == task.id
+    assert "Scope check failed" in blocked.error_message
+    # A subsequently proposed finding with an out-of-scope endpoint is rejected.
+    scoped_out = finding_services.create_finding(
+        engagement=engagement,
+        actor=None,
+        system_actor=True,
+        data={
+            "title": "Candidate for another host",
+            "description": "Out of scope candidate.",
+            "severity": Finding.Severity.LOW,
+        },
+    )
+    assert scoped_out.status == Finding.Status.NEW

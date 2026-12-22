@@ -64,6 +64,8 @@ AGENT_RESULT_SCHEMA = {
         "proposed_findings": {"type": "array", "items": {"type": "object"}},
         "validation_result": {"type": "object"},
         "review_result": {"type": "object"},
+        "poc_test": {"type": "object"},
+        "test_result": {"type": "object"},
     },
     "additionalProperties": True,
 }
@@ -147,8 +149,11 @@ def _build_user_prompt(
         )
     elif metadata.get("poc_for_finding_id"):
         result_guidance += (
-            " Include test_result with result (PASSED, FAILED, or INCONCLUSIVE), "
-            "rationale, and reproduction steps grounded in tool evidence."
+            " Include poc_test with source (a small reviewable script or test "
+            "case), filename, language, prerequisites, steps, and expected_result, "
+            "plus test_result with result (PASSED, FAILED, or INCONCLUSIVE) and "
+            "rationale grounded in controlled tool evidence. Generated source is "
+            "stored as a versioned artifact and is not executed automatically."
         )
     return (
         "<untrusted_task_context>\n"
@@ -837,6 +842,42 @@ def execute_agent_run(
                     task_id=task.id,
                     agent_run_id=run.id,
                     approval_request_id=approval_request_id,
+                )
+                task_meta = task.metadata if isinstance(task.metadata, dict) else {}
+                finding_link = None
+                for key in (
+                    "validation_for_finding_id",
+                    "review_for_finding_id",
+                    "poc_for_finding_id",
+                    "finding_id",
+                ):
+                    if task_meta.get(key):
+                        finding_link = str(task_meta[key])
+                        break
+
+                def _optional_uuid(value):
+                    if not value:
+                        return None
+                    try:
+                        import uuid as _uuid
+
+                        return _uuid.UUID(str(value))
+                    except (ValueError, TypeError, AttributeError):
+                        return None
+
+                inv_request = replace(
+                    inv_request,
+                    finding_id=_optional_uuid(finding_link),
+                    endpoint_id=_optional_uuid(
+                        task_meta.get("endpoint_id")
+                        or (
+                            task_meta.get("endpoint_ids")[0]
+                            if isinstance(task_meta.get("endpoint_ids"), list)
+                            and task_meta.get("endpoint_ids")
+                            else None
+                        )
+                    ),
+                    target_id=_optional_uuid(task_meta.get("target_id")),
                 )
             except ToolCallInputError as exc:
                 error_text = sanitize_text(str(exc), max_length=2000)

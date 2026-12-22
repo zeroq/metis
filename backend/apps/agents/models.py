@@ -188,6 +188,7 @@ class OrchestrationDecision(models.Model):
         VALIDATION_ENQUEUED = "VALIDATION_ENQUEUED", "Validation task enqueued"
         REVIEW_ENQUEUED = "REVIEW_ENQUEUED", "Review task enqueued"
         POC_TASK_ENQUEUED = "POC_TASK_ENQUEUED", "Per-vulnerability test enqueued"
+        POC_ARTIFACT_RECORDED = "POC_ARTIFACT_RECORDED", "Per-vulnerability test recorded"
         APPROVAL_GATE_ENQUEUED = "APPROVAL_GATE_ENQUEUED", "Approval gate enqueued"
         SKIPPED = "SKIPPED", "Skipped"
 

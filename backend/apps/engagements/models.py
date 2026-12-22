@@ -168,6 +168,7 @@ class EngagementAuditEvent(models.Model):
         FINDING_TRANSITIONED = "FINDING_TRANSITIONED", "Finding transitioned"
         FINDING_CHALLENGED = "FINDING_CHALLENGED", "Finding challenged"
         FINDING_CHALLENGE_RESOLVED = "FINDING_CHALLENGE_RESOLVED", "Finding challenge resolved"
+        FINDING_POC_RECORDED = "FINDING_POC_RECORDED", "Finding PoC test recorded"
         APPROVAL_REQUESTED = "APPROVAL_REQUESTED", "Approval requested"
         APPROVAL_DECIDED = "APPROVAL_DECIDED", "Approval decided"
         APPROVAL_EXPIRED = "APPROVAL_EXPIRED", "Approval expired"

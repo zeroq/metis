@@ -639,3 +639,73 @@ def test_approval_gated_tool_pauses_and_resumes_after_human_approval(
     assert len(tool_messages) == 1
     assert tool_messages[0].tool_call_id == "call-approve"
     assert "succeeded" in tool_messages[0].content
+
+
+@pytest.mark.django_db(transaction=True)
+def test_poc_task_tool_invocation_and_evidence_link_finding_and_target(
+    engagement, settings, tmp_path, monkeypatch
+):
+    import uuid
+
+    settings.METIS_EVIDENCE_DIR = tmp_path / "evidence"
+    monkeypatch.setattr(
+        "runtime.tools.sandbox.LocalSandbox.run",
+        lambda self, spec: SandboxResult(
+            0, b'{"status_code":200}', b"", False
+        ),
+    )
+    finding_id = uuid.uuid4()
+    endpoint_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    task = Task.objects.create(
+        engagement=engagement,
+        title="Create reproducible test/PoC",
+        assigned_agent="validation-agent",
+        metadata={
+            "poc_for_finding_id": str(finding_id),
+            "finding_id": str(finding_id),
+            "endpoint_id": str(endpoint_id),
+            "target_id": str(target_id),
+        },
+    )
+
+    def handler(request, call_number):
+        if call_number == 1:
+            return CompletionResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="poc-call-1",
+                        name="httpx",
+                        arguments={"targets": ["https://inscope.example.local"]},
+                    )
+                ],
+                usage=Usage(prompt_tokens=5, completion_tokens=5, total_tokens=10),
+                model="fake-tool-model",
+                finish_reason="tool_calls",
+            )
+        return CompletionResponse(
+            content=(
+                '{"summary":"PoC validated",'
+                '"poc_test":{"source":"print(1)","filename":"poc_test.py"},'
+                '"test_result":{"result":"PASSED","rationale":"Tool confirmed it."}}'
+            ),
+            usage=Usage(prompt_tokens=5, completion_tokens=5, total_tokens=10),
+            model="fake-tool-model",
+            finish_reason="stop",
+        )
+
+    worker = _worker(ScriptedToolProvider(handler))
+    assert worker.run_once() == 1
+    assert worker.wait_for_idle(timeout=10)
+    task.refresh_from_db()
+    assert task.status == Task.Status.COMPLETED
+    run = AgentRun.objects.get(task=task)
+    invocation = ToolInvocation.objects.get(task_id=task.id)
+    assert invocation.finding_id == finding_id
+    assert invocation.endpoint_id == endpoint_id
+    assert invocation.target_id == target_id
+    stdout = EvidenceArtifact.objects.get(tool_invocation=invocation, provenance__stream="stdout")
+    assert stdout.finding_id == finding_id
+    assert stdout.endpoint_id == endpoint_id
+    assert stdout.target_id == target_id
