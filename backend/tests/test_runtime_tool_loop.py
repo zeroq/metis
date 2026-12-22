@@ -227,6 +227,53 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
         payload__tool_id="httpx",
     ).exists()
 
+    # Recon observations are published to the durable whiteboard with evidence.
+    observation = AgentMessage.objects.get(agent_run=run, message_type="OBSERVATION")
+    assert observation.sender_type == AgentMessage.SenderType.AGENT
+    assert observation.sender_name == "recon-agent"
+    assert observation.task_id == task.id
+    assert observation.payload["status_code"] == 200
+    assert observation.payload["url"] == "https://inscope.example.local"
+    assert "HTTP 200" in observation.payload["summary"]
+    assert observation.payload["evidence_refs"] == run.output["evidence_refs"]
+    assert observation.payload["provenance"]["agent_run_id"] == str(run.id)
+    observation_event = Event.objects.get(
+        event_type="observation.created", agent_run_id=run.id
+    )
+    assert observation_event.payload["kind"] == "observation"
+    assert observation_event.payload["message_id"] == str(observation.id)
+    assert observation_event.payload["evidence_refs"] == run.output["evidence_refs"]
+    assert observation_event.payload["summary"] == observation.payload["summary"]
+    assert observation_event.task_id == task.id
+
+    # Retrying publication for the same run does not duplicate messages/events.
+    from apps.agents import services as agent_services
+
+    agent_services.publish_run_observations(run=run, output=run.output)
+    agent_services.publish_run_observations(run=run, output=run.output)
+    assert AgentMessage.objects.filter(
+        agent_run=run, message_type="OBSERVATION"
+    ).count() == 1
+    assert Event.objects.filter(
+        event_type="observation.created", agent_run_id=run.id
+    ).count() == 1
+
+    # The worker's post-run workflow materializes the attack surface and
+    # enqueues a deduplicated follow-up discovery task automatically.
+    from apps.targets.models import Endpoint, Target
+
+    target = Target.objects.get(engagement=engagement, identifier="inscope.example.local")
+    endpoint = Endpoint.objects.get(engagement=engagement, target=target)
+    assert endpoint.scheme == "https"
+    assert endpoint.path == "/"
+    follow_up = Task.objects.get(
+        engagement=engagement, assigned_agent="web-testing-agent"
+    )
+    assert follow_up.depends_on.filter(pk=task.pk).exists()
+    assert follow_up.metadata["source_task_id"] == str(task.id)
+    assert follow_up.metadata["endpoint_ids"] == [str(endpoint.id)]
+    assert follow_up.metadata["evidence_refs"] == run.output["evidence_refs"]
+
 
 @pytest.mark.django_db(transaction=True)
 def test_out_of_scope_tool_call_is_blocked_audited_and_not_executed(

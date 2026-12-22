@@ -94,18 +94,79 @@ export function CollaborationWhiteboard({ slug }: CollaborationWhiteboardProps) 
             className="rounded-md border-l-4 border-sky-500 bg-sky-50 p-3"
           >
             <h3 className="text-sm font-semibold text-sky-900">Observations</h3>
-            <ul className="mt-2 space-y-2 text-sm text-slate-700">
-              {observations.map((event) => (
-                <li key={event.id}>
-                  <span className="font-medium">
-                    {typeof event.payload.title === "string"
-                      ? event.payload.title
-                      : event.event_type}
-                  </span>{" "}
-                  · {event.actor ?? "system"} ·{" "}
-                  {formatDateTime(event.created_at)}
-                </li>
-              ))}
+            <ul className="mt-2 space-y-3 text-sm text-slate-700">
+              {observations.map((event) => {
+                const payload = event.payload;
+                const observation =
+                  typeof payload.observation === "object" &&
+                  payload.observation !== null
+                    ? (payload.observation as Record<string, unknown>)
+                    : {};
+                const summary =
+                  typeof payload.summary === "string"
+                    ? payload.summary
+                    : typeof observation.summary === "string"
+                      ? observation.summary
+                      : typeof payload.title === "string"
+                        ? payload.title
+                        : event.event_type;
+                const agentId =
+                  typeof payload.agent_id === "string"
+                    ? payload.agent_id
+                    : typeof event.actor === "string"
+                      ? event.actor
+                      : "system";
+                const taskId =
+                  typeof payload.task_id === "string"
+                    ? payload.task_id
+                    : event.task_id;
+                const evidenceRefs = Array.isArray(payload.evidence_refs)
+                  ? payload.evidence_refs.filter(
+                      (ref): ref is string => typeof ref === "string",
+                    )
+                  : [];
+                return (
+                  <li key={event.id} className="space-y-1">
+                    <div className="font-medium text-slate-900">{summary}</div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                      <span>{agentId}</span>
+                      <span>·</span>
+                      <span>{formatDateTime(event.created_at)}</span>
+                      {taskId && (
+                        <>
+                          <span>·</span>
+                          <Link
+                            to={`/engagements/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(taskId)}`}
+                            className="text-sky-700 hover:underline"
+                          >
+                            Task
+                          </Link>
+                        </>
+                      )}
+                    </div>
+                    {evidenceRefs.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-slate-600">Evidence:</span>
+                        {evidenceRefs.map((ref) => (
+                          <span
+                            key={ref}
+                            className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-700"
+                            title={ref}
+                          >
+                            {ref.length > 28 ? `…${ref.slice(-28)}` : ref}
+                          </span>
+                        ))}
+                        <Link
+                          to={`/engagements/${encodeURIComponent(slug)}/evidence`}
+                          className="text-sky-700 hover:underline"
+                        >
+                          View evidence
+                        </Link>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}

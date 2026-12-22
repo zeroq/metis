@@ -210,6 +210,7 @@ export interface Task {
   provider: string;
   model: string;
   scope: string;
+  metadata?: Record<string, unknown>;
   depends_on: string[];
   created_by: string | null;
   created_at: string;

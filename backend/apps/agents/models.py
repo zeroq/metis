@@ -169,3 +169,56 @@ class AgentMessage(models.Model):
 
     def __str__(self) -> str:
         return f"{self.message_type} from {self.sender_name or self.sender_type}"
+
+
+class OrchestrationDecision(models.Model):
+    """Idempotent record of an autonomous workflow transition and its rationale.
+
+    Orchestration reacts to durable events/messages and records why each
+    materialization or enqueue happened (AGENTS.md §4.6). The unique
+    idempotency key makes retries, event replay, and approval resumes safe.
+    """
+
+    class Action(models.TextChoices):
+        OBSERVATION_MATERIALIZED = "OBSERVATION_MATERIALIZED", "Observation materialized"
+        OBSERVATION_REJECTED = "OBSERVATION_REJECTED", "Observation rejected"
+        FOLLOW_UP_TASK_CREATED = "FOLLOW_UP_TASK_CREATED", "Follow-up task created"
+        FOLLOW_UP_TASK_MERGED = "FOLLOW_UP_TASK_MERGED", "Follow-up task merged"
+        KICKOFF_ENQUEUED = "KICKOFF_ENQUEUED", "Kickoff task enqueued"
+        VALIDATION_ENQUEUED = "VALIDATION_ENQUEUED", "Validation task enqueued"
+        REVIEW_ENQUEUED = "REVIEW_ENQUEUED", "Review task enqueued"
+        POC_TASK_ENQUEUED = "POC_TASK_ENQUEUED", "Per-vulnerability test enqueued"
+        APPROVAL_GATE_ENQUEUED = "APPROVAL_GATE_ENQUEUED", "Approval gate enqueued"
+        SKIPPED = "SKIPPED", "Skipped"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.ForeignKey(
+        "engagements.Engagement",
+        on_delete=models.CASCADE,
+        related_name="orchestration_decisions",
+    )
+    idempotency_key = models.CharField(max_length=200, unique=True)
+    action = models.CharField(max_length=40, choices=Action.choices, db_index=True)
+    source_event_id = models.UUIDField(null=True, blank=True, db_index=True)
+    task = models.ForeignKey(
+        "tasks.Task",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="orchestration_decisions",
+    )
+    rationale = models.TextField(blank=True, default="")
+    details = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(
+                fields=["engagement", "action", "created_at"],
+                name="orch_decision_eng_action_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.action} ({self.idempotency_key})"

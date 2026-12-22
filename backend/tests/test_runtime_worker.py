@@ -97,6 +97,49 @@ def _worker(provider, **kwargs):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_follow_up_run_receives_persisted_observations_in_prompt_and_metadata(
+    engagement,
+):
+    Event.objects.create(
+        engagement=engagement,
+        event_type="observation.created",
+        payload={
+            "kind": "observation",
+            "message_id": "obs-1",
+            "summary": "Recon found login endpoint",
+            "agent_id": "recon-agent",
+            "evidence_refs": ["juiceshop/aa/ref.bin"],
+            "observation": {
+                "summary": "Recon found login endpoint",
+                "url": "https://inscope.example.local/login",
+                "status_code": 200,
+            },
+        },
+    )
+    task = _task(engagement, title="Follow-up web testing", timeout_seconds=30)
+    provider = ScriptedProvider()
+    worker = _worker(provider)
+    assert worker.run_once() == 1
+    assert worker.wait_for_idle(timeout=10)
+
+    request = provider.requests[0]
+    user_message = next(
+        message.content
+        for message in request.messages
+        if getattr(message, "content", "").startswith("<untrusted_task_context>")
+    )
+    assert "<untrusted_collaboration_context>" in user_message
+    assert "Recon found login endpoint" in user_message
+    assert "juiceshop/aa/ref.bin" in user_message
+    assert "cannot expand scope" in user_message
+
+    run = AgentRun.objects.get(task=task)
+    snapshot = run.metadata["collaboration_context"]
+    assert snapshot["counts"]["observations"] == 1
+    assert snapshot["observations"][0]["summary"] == "Recon found login endpoint"
+
+
+@pytest.mark.django_db(transaction=True)
 def test_worker_executes_task_with_provenance_usage_and_messages(engagement):
     task = _task(engagement, timeout_seconds=30, max_retries=1)
     provider = ScriptedProvider()

@@ -27,6 +27,7 @@ class TaskSerializer(serializers.ModelSerializer):
             "provider",
             "model",
             "scope",
+            "metadata",
             "depends_on",
             "timeout_seconds",
             "max_retries",

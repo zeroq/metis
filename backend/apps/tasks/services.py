@@ -4,6 +4,7 @@ import uuid
 
 from apps.engagements.audit import record_audit_event
 from apps.engagements.models import EngagementAuditEvent
+from apps.events.sanitize import sanitize_data
 from apps.events.services import record_event
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
@@ -86,6 +87,18 @@ def create_task(*, engagement, actor, data: dict) -> Task:
     if not title:
         raise ValidationError({"title": "Title is required."})
 
+    idempotency_key = (data.get("idempotency_key") or "").strip()[:200] or None
+    if idempotency_key:
+        existing = Task.objects.filter(
+            engagement=engagement, idempotency_key=idempotency_key
+        ).first()
+        if existing is not None:
+            return existing
+
+    metadata = data.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        raise ValidationError({"metadata": "Must be a JSON object."})
+
     task = Task(
         id=uuid.uuid4(),
         engagement=engagement,
@@ -98,6 +111,8 @@ def create_task(*, engagement, actor, data: dict) -> Task:
         provider=(data.get("provider") or "").strip(),
         model=(data.get("model") or "").strip(),
         scope=data.get("scope", "") or "",
+        metadata=sanitize_data(metadata),
+        idempotency_key=idempotency_key,
         timeout_seconds=data.get("timeout_seconds", 300),
         max_retries=data.get("max_retries", 2),
         created_by=actor if getattr(actor, "is_authenticated", False) else None,

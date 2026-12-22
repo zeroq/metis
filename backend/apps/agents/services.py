@@ -123,8 +123,15 @@ def record_agent_message(
     recipient_type: str = AgentMessage.RecipientType.BROADCAST,
     recipient: str = "",
     correlation_id: str | None = None,
+    dedupe: bool = False,
+    additional_events: list[dict] | None = None,
 ) -> AgentMessage:
-    """Validate and persist a typed message, emitting a durable outbox event."""
+    """Validate and persist a typed message, emitting a durable outbox event.
+
+    ``dedupe`` suppresses duplicates for the same correlation/message type so
+    retries and approval resumes can publish idempotent collaboration messages.
+    ``additional_events`` are persisted in the same transaction as the message.
+    """
     if task is not None and task.engagement_id != engagement.id:
         raise ValidationError({"task": "Task must belong to the same engagement."})
     if agent_run is not None and agent_run.engagement_id != engagement.id:
@@ -159,6 +166,18 @@ def record_agent_message(
 
     def persist():
         with transaction.atomic():
+            if dedupe:
+                existing = (
+                    AgentMessage.objects.filter(
+                        engagement=engagement,
+                        message_type=message_type,
+                        correlation_id=actual_correlation,
+                    )
+                    .order_by("created_at")
+                    .first()
+                )
+                if existing is not None:
+                    return existing
             message = AgentMessage.objects.create(
                 engagement=engagement,
                 task=task,
@@ -194,6 +213,26 @@ def record_agent_message(
                 finding_id=finding_id,
                 agent_run_id=agent_run.id if agent_run is not None else None,
             )
+            for extra in additional_events or []:
+                event_type = str(extra.get("event_type") or "").strip()
+                if not event_type:
+                    continue
+                builder = extra.get("payload_with_message")
+                event_payload = (
+                    builder(message)
+                    if callable(builder)
+                    else extra.get("payload")
+                )
+                record_event(
+                    engagement=engagement,
+                    event_type=event_type,
+                    actor=extra.get("actor", actor),
+                    payload=event_payload if isinstance(event_payload, dict) else {},
+                    correlation_id=actual_correlation,
+                    task_id=task.id if task is not None else None,
+                    finding_id=finding_id,
+                    agent_run_id=agent_run.id if agent_run is not None else None,
+                )
             return message
 
     return _with_sqlite_lock_retries(persist)
@@ -201,6 +240,107 @@ def record_agent_message(
 
 def serialize_agent_message(message: AgentMessage) -> dict:
     return message_to_dict(message)
+
+
+MAX_OBSERVATIONS_PER_RUN = 50
+
+
+def _derive_observation_summary(observation: dict) -> str:
+    """Derive a bounded human-readable summary when the model omitted one."""
+    parts: list[str] = []
+    for key in ("url", "host", "path", "method"):
+        value = observation.get(key)
+        if isinstance(value, str) and value.strip():
+            parts.append(value.strip()[:300])
+            break
+    status = observation.get("status_code")
+    if isinstance(status, (int, str)) and not isinstance(status, bool):
+        parts.append(f"HTTP {status}")
+    title = observation.get("title")
+    if isinstance(title, str) and title.strip():
+        parts.append(f"title={title.strip()[:120]}")
+    return " - ".join(parts) if parts else ""
+
+
+def publish_run_observations(*, run: AgentRun, output: dict) -> list[AgentMessage]:
+    """Publish structured observations from a run to the collaboration whiteboard.
+
+    Observations are taken only from the run's validated structured output,
+    linked to the run/task, and constrained to evidence references actually
+    captured by that run. Publication is idempotent per run/index so approval
+    resumes or retries cannot duplicate whiteboard entries (#38).
+    """
+    structured = output.get("structured_output")
+    if not isinstance(structured, dict):
+        return []
+    raw_observations = structured.get("observations")
+    if not isinstance(raw_observations, list):
+        return []
+
+    captured_refs = sorted(
+        {str(ref) for ref in (output.get("evidence_refs") or []) if ref}
+    )
+    invocation_ids = [
+        str(item)
+        for item in (output.get("tool_invocation_ids") or [])
+        if item
+    ]
+    task = run.task if run.task_id else None
+    published: list[AgentMessage] = []
+    for index, raw in enumerate(raw_observations[:MAX_OBSERVATIONS_PER_RUN]):
+        if not isinstance(raw, dict):
+            continue
+        clean = sanitize_data(raw)
+        if not isinstance(clean, dict):
+            continue
+        summary = clean.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            summary = _derive_observation_summary(clean)
+        if not summary:
+            continue
+        payload = dict(clean)
+        payload["summary"] = sanitize_text(summary.strip(), max_length=2000)
+        payload["evidence_refs"] = captured_refs
+        payload["provenance"] = {
+            "task_id": str(run.task_id) if run.task_id else None,
+            "agent_run_id": str(run.id),
+            "agent_id": run.agent_id,
+            "agent_version": run.agent_version,
+            "tool_invocation_ids": invocation_ids,
+        }
+        observation_correlation = f"{run.correlation_id}:obs:{index}"[:64]
+        message = record_agent_message(
+            engagement=run.engagement,
+            message_type=AgentMessage.MessageType.OBSERVATION,
+            payload=payload,
+            task=task,
+            agent_run=run,
+            sender_type=AgentMessage.SenderType.AGENT,
+            sender_name=run.agent_id or "agent",
+            recipient_type=AgentMessage.RecipientType.BROADCAST,
+            correlation_id=observation_correlation,
+            dedupe=True,
+            additional_events=[
+                {
+                    "event_type": "observation.created",
+                    "payload_with_message": lambda message, payload=payload: {
+                        "kind": "observation",
+                        "message_id": str(message.id),
+                        "summary": payload["summary"],
+                        "title": payload["summary"][:200],
+                        "observation": payload,
+                        "evidence_refs": captured_refs,
+                        "tool_invocation_ids": invocation_ids,
+                        "task_id": str(run.task_id) if run.task_id else None,
+                        "agent_run_id": str(run.id),
+                        "agent_id": run.agent_id,
+                        "observation_index": index,
+                    },
+                }
+            ],
+        )
+        published.append(message)
+    return published
 
 
 # ---------------------------------------------------------------- task claiming

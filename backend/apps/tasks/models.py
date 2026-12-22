@@ -54,6 +54,10 @@ class Task(models.Model):
     provider = models.CharField(max_length=80, blank=True, default="")
     model = models.CharField(max_length=160, blank=True, default="")
     scope = models.TextField(blank=True, default="")
+    metadata = models.JSONField(default=dict, blank=True)
+    idempotency_key = models.CharField(
+        max_length=200, null=True, blank=True, unique=True
+    )
     timeout_seconds = models.PositiveIntegerField(default=300)
     max_retries = models.PositiveSmallIntegerField(default=2)
     attempt_count = models.PositiveSmallIntegerField(default=0)

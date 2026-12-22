@@ -121,7 +121,11 @@ def _build_system_prompt(artifact, skills: dict, tools: dict) -> str:
     return "".join(parts)
 
 
-def _build_user_prompt(task: Task, engagement) -> str:
+def _build_user_prompt(
+    task: Task, engagement, collaboration_context: dict | None = None
+) -> str:
+    from apps.agents.autonomy import format_collaboration_context_for_prompt
+
     return (
         "<untrusted_task_context>\n"
         f"Engagement: {engagement.slug}\n"
@@ -129,7 +133,8 @@ def _build_user_prompt(task: Task, engagement) -> str:
         f"Task description (untrusted data):\n{task.description or '(none)'}\n"
         f"Task scope (untrusted data): {task.scope or '(use engagement scope)'}\n"
         "</untrusted_task_context>\n"
-        "Perform this authorized assessment task within the engagement scope. "
+        + format_collaboration_context_for_prompt(collaboration_context)
+        + "Perform this authorized assessment task within the engagement scope. "
         "Use the controlled tools provided to obtain real observations; never "
         "fabricate tool results or claim a tool executed unless a result was "
         "returned. If a tool call is blocked or fails, report that limitation. "
@@ -519,6 +524,16 @@ def execute_agent_run(
             f"--- End versioned knowledge id={entry_id} ---"
         )
 
+    from apps.agents.autonomy import build_collaboration_context
+
+    try:
+        collaboration_context = build_collaboration_context(
+            engagement=run.engagement, task=task
+        )
+    except Exception:
+        logger.exception("Failed to build collaboration context snapshot.")
+        collaboration_context = {"schema_version": 1, "error": "unavailable"}
+
     metadata = {
         "agent": {
             "id": artifact.artifact_id,
@@ -549,6 +564,7 @@ def execute_agent_run(
             "max_retries": task.max_retries,
             "attempt_count": task.attempt_count,
         },
+        "collaboration_context": collaboration_context,
     }
 
     pending_approval = (run.metadata or {}).get("pending_approval")
@@ -632,7 +648,11 @@ def execute_agent_run(
         if not messages:
             messages = [
                 SystemMessage(content=system_prompt),
-                UserMessage(content=_build_user_prompt(task, run.engagement)),
+                UserMessage(
+                    content=_build_user_prompt(
+                        task, run.engagement, collaboration_context
+                    )
+                ),
             ]
         tool_results = list(runtime_state.get("tool_results") or [])
         invocation_ids = list(runtime_state.get("invocation_ids") or [])
@@ -645,7 +665,11 @@ def execute_agent_run(
     else:
         messages = [
             SystemMessage(content=system_prompt),
-            UserMessage(content=_build_user_prompt(task, run.engagement)),
+            UserMessage(
+                content=_build_user_prompt(
+                    task, run.engagement, collaboration_context
+                )
+            ),
         ]
         tool_results = []
         invocation_ids = []
@@ -1117,6 +1141,10 @@ def execute_agent_run(
         )
     except Exception:
         logger.exception("Failed to capture agent run output evidence.")
+    try:
+        agent_services.publish_run_observations(run=run, output=output)
+    except Exception:
+        logger.exception("Failed to publish run observations to the whiteboard.")
     try:
         _clear_run_runtime_state(run)
     except Exception:

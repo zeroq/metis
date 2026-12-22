@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from apps.agents import services as agent_services
+from apps.agents.autonomy import process_engagement_workflow
 from django.conf import settings
 from django.db import close_old_connections, connection
 
@@ -143,12 +144,16 @@ class Worker:
     def _execute(self, run_id) -> None:
         close_old_connections()
         try:
-            execute_agent_run(
+            run = execute_agent_run(
                 run_id=run_id,
                 provider_factory=self.provider_factory,
                 catalog=self.catalog,
                 shutdown_event=self._shutdown_event,
             )
+            if run is not None and run.engagement_id:
+                engagement = run.engagement
+                engagement.refresh_from_db(fields=["status", "slug"])
+                process_engagement_workflow(engagement=engagement)
         except Exception:
             logger.exception("Unhandled error while executing agent run %s", run_id)
         finally:
