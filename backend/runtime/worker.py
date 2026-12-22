@@ -192,6 +192,14 @@ class Worker:
         """
         self._collect_finished()
         try:
+            from apps.approvals.services import expire_stale_approvals
+
+            expired = expire_stale_approvals()
+            if expired:
+                logger.warning("Expired %s stale approval request(s).", len(expired))
+        except Exception:
+            logger.exception("Failed to expire stale approval requests.")
+        try:
             recovered = agent_services.recover_stale_runs()
             if recovered:
                 logger.warning("Recovered %s stale agent run(s).", len(recovered))

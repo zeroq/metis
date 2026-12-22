@@ -16,6 +16,9 @@ class ApprovalRequest(models.Model):
 
     class ActionType(models.TextChoices):
         TOOL_EXECUTION = "TOOL_EXECUTION", "Tool execution"
+        SCOPE_CHANGE = "SCOPE_CHANGE", "Scope change"
+        REPORT_RELEASE = "REPORT_RELEASE", "Report release"
+        HUMAN_ATTENTION = "HUMAN_ATTENTION", "Human attention"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     engagement = models.ForeignKey(

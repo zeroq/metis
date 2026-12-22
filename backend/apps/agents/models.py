@@ -190,6 +190,7 @@ class OrchestrationDecision(models.Model):
         POC_TASK_ENQUEUED = "POC_TASK_ENQUEUED", "Per-vulnerability test enqueued"
         POC_ARTIFACT_RECORDED = "POC_ARTIFACT_RECORDED", "Per-vulnerability test recorded"
         APPROVAL_GATE_ENQUEUED = "APPROVAL_GATE_ENQUEUED", "Approval gate enqueued"
+        APPROVAL_GATE_RESOLVED = "APPROVAL_GATE_RESOLVED", "Approval gate resolved"
         SKIPPED = "SKIPPED", "Skipped"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

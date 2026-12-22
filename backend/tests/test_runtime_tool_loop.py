@@ -700,7 +700,7 @@ def test_poc_task_tool_invocation_and_evidence_link_finding_and_target(
     assert worker.wait_for_idle(timeout=10)
     task.refresh_from_db()
     assert task.status == Task.Status.COMPLETED
-    run = AgentRun.objects.get(task=task)
+    AgentRun.objects.get(task=task)
     invocation = ToolInvocation.objects.get(task_id=task.id)
     assert invocation.finding_id == finding_id
     assert invocation.endpoint_id == endpoint_id
@@ -709,3 +709,101 @@ def test_poc_task_tool_invocation_and_evidence_link_finding_and_target(
     assert stdout.finding_id == finding_id
     assert stdout.endpoint_id == endpoint_id
     assert stdout.target_id == target_id
+
+
+@pytest.mark.django_db(transaction=True)
+def test_policy_designated_tool_gate_pauses_only_affected_branch_and_resumes(
+    engagement, people, settings, tmp_path, monkeypatch
+):
+    from apps.approvals import services as approval_services
+    from apps.approvals.models import ApprovalRequest
+
+    settings.METIS_EVIDENCE_DIR = tmp_path / "evidence"
+    engagement.autonomy_policy = {
+        **(engagement.autonomy_policy or {}),
+        "require_intrusive_action_approval": True,
+        "approval_required_tools": ["httpx"],
+    }
+    engagement.save(update_fields=["autonomy_policy"])
+    monkeypatch.setattr(
+        "runtime.tools.sandbox.LocalSandbox.run",
+        lambda self, spec: SandboxResult(
+            0, b'{"url":"https://inscope.example.local","status_code":200}', b"", False
+        ),
+    )
+
+    def handler(request, call_number):
+        user_text = "\n".join(
+            getattr(message, "content", "")
+            for message in request.messages
+            if type(message).__name__ == "UserMessage"
+        )
+        has_tool_result = any(isinstance(m, ToolMessage) for m in request.messages)
+        if "Task title: Gated probe" in user_text and not has_tool_result:
+            return CompletionResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="policy-gate-call",
+                        name="httpx",
+                        arguments={"targets": ["https://inscope.example.local"]},
+                    )
+                ],
+                usage=Usage(prompt_tokens=5, completion_tokens=5, total_tokens=10),
+                model="fake-tool-model",
+                finish_reason="tool_calls",
+            )
+        return CompletionResponse(
+            content='{"summary":"Completed without gated tool"}',
+            usage=Usage(prompt_tokens=5, completion_tokens=5, total_tokens=10),
+            model="fake-tool-model",
+            finish_reason="stop",
+        )
+
+    provider = ScriptedToolProvider(handler)
+    worker = _worker(provider)
+    gated = _task(engagement, title="Gated probe")
+    assert worker.run_once() >= 1
+    assert worker.wait_for_idle(timeout=10)
+    gated.refresh_from_db()
+    assert gated.status == Task.Status.WAITING_FOR_APPROVAL
+    # While the gated branch waits for a human, unrelated work still runs.
+    unrelated = _task(engagement, title="Unrelated work")
+    assert worker.run_once() >= 1
+    assert worker.wait_for_idle(timeout=10)
+    unrelated.refresh_from_db()
+    assert unrelated.status == Task.Status.COMPLETED
+    approval = ApprovalRequest.objects.get(
+        engagement=engagement,
+        action_type=ApprovalRequest.ActionType.TOOL_EXECUTION,
+        task=gated,
+    )
+    assert approval.status == ApprovalRequest.Status.PENDING
+    assert "httpx" in approval.targets or approval.tool_id == "httpx"
+    assert approval.action["tool_id"] == "httpx"
+    assert not ToolInvocation.objects.filter(task_id=gated.id).exists()
+    # Pending policy gate did not stall the unrelated task or run.
+    assert AgentRun.objects.filter(task=unrelated, status=AgentRun.Status.COMPLETED).exists()
+
+    approval_services.decide_approval_request(
+        approval_request=approval,
+        actor=people["lead"],
+        decision="APPROVED",
+        rationale="Authorized this exact HTTP probe.",
+    )
+    assert worker.run_once() >= 1
+    assert worker.wait_for_idle(timeout=10)
+    gated.refresh_from_db()
+    approval.refresh_from_db()
+    assert gated.status == Task.Status.COMPLETED
+    assert approval.status == ApprovalRequest.Status.APPROVED
+    invocation = ToolInvocation.objects.get(task_id=gated.id)
+    assert invocation.tool_id == "httpx"
+    assert invocation.approval_request_id == approval.id
+    assert invocation.status == ToolInvocation.Status.SUCCEEDED
+    assert Event.objects.filter(
+        engagement=engagement,
+        event_type="approval.requested",
+        task_id=gated.id,
+        payload__action_type="TOOL_EXECUTION",
+    ).exists()

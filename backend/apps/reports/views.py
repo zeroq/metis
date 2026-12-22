@@ -9,6 +9,8 @@ from apps.accounts.permissions import (
     can_generate_reports,
     can_read_evidence,
 )
+from apps.approvals import services as approval_services
+from apps.engagements.autonomy import gate_enabled
 from apps.gitstore.exceptions import GitStoreError
 from apps.gitstore.service import GitStoreService
 from django.http import HttpResponse, JsonResponse
@@ -106,6 +108,26 @@ class ReportViewSet(viewsets.GenericViewSet):
                 "You do not have permission to export reports for this engagement."
             )
         report = self.get_object()
+        if gate_enabled(self.engagement, "require_report_release_approval"):
+            approval = approval_services.ensure_report_release_approval(
+                engagement=self.engagement, report=report, actor=request.user
+            )
+            from apps.approvals.models import ApprovalRequest
+
+            if approval.status != ApprovalRequest.Status.APPROVED:
+                return JsonResponse(
+                    {
+                        "detail": (
+                            "Report release is gated by engagement autonomy "
+                            "policy pending human sign-off."
+                        ),
+                        "approval_id": str(approval.id),
+                        "approval_status": approval.status,
+                        "action_type": approval.action_type,
+                        "expires_at": approval.expires_at.isoformat(),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
         export_format = request.query_params.get("format", "markdown").lower()
         if export_format not in ("markdown", "json"):
             return JsonResponse(

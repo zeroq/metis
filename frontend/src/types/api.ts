@@ -50,6 +50,18 @@ export interface ExecutionPolicy {
   require_isolation?: boolean;
 }
 
+export interface AutonomyPolicy {
+  mode?: "AUTONOMOUS" | "SUPERVISED";
+  require_activation_approval?: boolean;
+  require_scope_expansion_approval?: boolean;
+  require_intrusive_action_approval?: boolean;
+  approval_required_tools?: string[];
+  require_report_release_approval?: boolean;
+  attention_required_for_questions?: boolean;
+  approval_ttl_seconds?: number;
+  attention_ttl_seconds?: number;
+}
+
 export interface Engagement {
   id: string;
   slug: string;
@@ -58,6 +70,7 @@ export interface Engagement {
   status: EngagementStatus;
   allowed_tools: string[];
   execution_policy: ExecutionPolicy;
+  autonomy_policy: AutonomyPolicy;
   git_commit_hash: string;
   created_by: string;
   created_at: string;
@@ -71,12 +84,18 @@ export interface CreateEngagementInput {
   status?: EngagementStatus;
   allowed_tools?: string[];
   execution_policy?: ExecutionPolicy;
+  autonomy_policy?: AutonomyPolicy;
 }
 
 export type UpdateEngagementInput = Partial<
   Pick<
     Engagement,
-    "name" | "description" | "status" | "allowed_tools" | "execution_policy"
+    | "name"
+    | "description"
+    | "status"
+    | "allowed_tools"
+    | "execution_policy"
+    | "autonomy_policy"
   >
 >;
 
@@ -481,7 +500,7 @@ export interface ApprovalRequest {
 
 export interface ApprovalCreateInput {
   action_type?: string;
-  tool_id: string;
+  tool_id?: string;
   tool_version?: string;
   targets?: string[];
   args?: string[];

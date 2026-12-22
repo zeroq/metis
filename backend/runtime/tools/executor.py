@@ -5,6 +5,7 @@ from typing import Any
 
 from apps.approvals import services as approval_services
 from apps.approvals.services import ApprovalError
+from apps.engagements.autonomy import approval_required_tool
 from apps.engagements.models import Engagement
 from apps.engagements.scope import ScopeValidator
 from apps.evidence.services import create_tool_output_artifact
@@ -135,9 +136,11 @@ class ToolExecutor:
                 max_arguments=limits.max_arguments,
             )
 
-        # 3. Human approval gate (Section 8.2)
+        # 3. Human approval gate (Section 8.2) — manifest or autonomy policy
         approval_request = None
-        if spec["requires_approval"]:
+        if spec["requires_approval"] or approval_required_tool(
+            self.engagement, request.tool_id
+        ):
             if request.approval_request_id:
                 action = approval_services.canonical_tool_action(
                     tool_id=request.tool_id,

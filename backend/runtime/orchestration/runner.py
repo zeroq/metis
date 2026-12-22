@@ -20,6 +20,7 @@ from apps.agents.models import AgentRun
 from apps.approvals import services as approval_services
 from apps.events.sanitize import sanitize_data, sanitize_text
 from apps.events.services import record_event
+from apps.engagements.autonomy import approval_required_tool
 from apps.evidence.services import create_agent_output_artifact
 from apps.executions.models import ToolInvocation
 from apps.gitstore.catalog import CatalogRegistry
@@ -804,7 +805,7 @@ def execute_agent_run(
                 ),
                 "expected_impact": (
                     "Execution of a tool marked as requiring explicit human "
-                    "approval by engagement policy."
+                    "approval by engagement execution/autonomy policy."
                 ),
                 "provenance": {
                     "agent_run_id": str(run.id),
@@ -907,7 +908,12 @@ def execute_agent_run(
                 continue
 
             spec = tools[inv_request.tool_id].data
-            if spec.get("requires_approval") and not approval_request_id:
+            policy_requires_approval = approval_required_tool(
+                run.engagement, inv_request.tool_id
+            )
+            if (
+                spec.get("requires_approval") or policy_requires_approval
+            ) and not approval_request_id:
                 # Validate allowlist/args/scope first (ignoring only the
                 # approval gate) so we never request approval for an action
                 # policy would reject anyway.

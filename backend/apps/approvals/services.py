@@ -9,6 +9,7 @@ from apps.accounts.permissions import can_approve_actions
 from apps.agents import services as agent_services
 from apps.agents.models import AgentMessage, AgentRun
 from apps.engagements.audit import record_audit_event
+from apps.engagements.autonomy import autonomy_policy
 from apps.engagements.models import EngagementAuditEvent
 from apps.events.services import record_event
 from apps.tasks.models import Task
@@ -39,6 +40,35 @@ def canonical_tool_action(
         "args": list(args or []),
         "mcp_tool_name": str(mcp_tool_name or ""),
         "mcp_arguments": dict(mcp_arguments or {}),
+    }
+
+
+def canonical_scope_action(
+    *,
+    scope_change: dict,
+    candidate: str = "",
+) -> dict:
+    return {
+        "action_type": ApprovalRequest.ActionType.SCOPE_CHANGE,
+        "scope_change": dict(scope_change or {}),
+        "candidate": str(candidate or ""),
+    }
+
+
+def canonical_report_action(*, report_id: str) -> dict:
+    return {
+        "action_type": ApprovalRequest.ActionType.REPORT_RELEASE,
+        "report_id": str(report_id or ""),
+    }
+
+
+def canonical_attention_action(
+    *, reason: str, proposed_action: dict | None = None
+) -> dict:
+    return {
+        "action_type": ApprovalRequest.ActionType.HUMAN_ATTENTION,
+        "reason": str(reason or ""),
+        "proposed_action": dict(proposed_action or {}),
     }
 
 
@@ -157,7 +187,13 @@ def _transition_waiting_task(
 
 
 def create_approval_request(
-    *, engagement, actor, data: dict, task=None, agent_run=None
+    *,
+    engagement,
+    actor,
+    data: dict,
+    task=None,
+    agent_run=None,
+    dedupe: bool = False,
 ) -> ApprovalRequest:
     _validate_links(engagement=engagement, task=task, agent_run=agent_run)
     rationale = (data.get("rationale") or "").strip()
@@ -166,29 +202,112 @@ def create_approval_request(
     action_type = data.get("action_type") or ApprovalRequest.ActionType.TOOL_EXECUTION
     if action_type not in ApprovalRequest.ActionType.values:
         raise ValidationError({"action_type": "Unsupported approval action type."})
-    tool_id = (data.get("tool_id") or "").strip()[:64]
-    if not tool_id:
-        raise ValidationError({"tool_id": "A tool ID is required."})
+
+    tool_id = ""
+    tool_version = (data.get("tool_version") or "")[:32]
     targets = data.get("targets") or []
-    if not isinstance(targets, list) or any(not isinstance(item, str) for item in targets):
-        raise ValidationError({"targets": "Targets must be a list of strings."})
     args = data.get("args") or []
-    if not isinstance(args, list) or any(not isinstance(item, str) for item in args):
-        raise ValidationError({"args": "Arguments must be a list of strings."})
-    mcp_arguments = _safe_object(data.get("mcp_arguments"), "mcp_arguments")
-    mcp_tool_name = (data.get("mcp_tool_name") or "").strip()[:128]
-    action = canonical_tool_action(
-        tool_id=tool_id,
-        targets=targets,
-        args=args,
-        mcp_tool_name=mcp_tool_name,
-        mcp_arguments=mcp_arguments,
-    )
+    scope_change = {}
+    candidate = ""
+    report_id = ""
+
+    if action_type == ApprovalRequest.ActionType.TOOL_EXECUTION:
+        tool_id = (data.get("tool_id") or "").strip()[:64]
+        if not tool_id:
+            raise ValidationError({"tool_id": "A tool ID is required."})
+        if not isinstance(targets, list) or any(
+            not isinstance(item, str) for item in targets
+        ):
+            raise ValidationError({"targets": "Targets must be a list of strings."})
+        if not isinstance(args, list) or any(not isinstance(item, str) for item in args):
+            raise ValidationError({"args": "Arguments must be a list of strings."})
+        mcp_arguments = _safe_object(data.get("mcp_arguments"), "mcp_arguments")
+        mcp_tool_name = (data.get("mcp_tool_name") or "").strip()[:128]
+        action = canonical_tool_action(
+            tool_id=tool_id,
+            targets=targets,
+            args=args,
+            mcp_tool_name=mcp_tool_name,
+            mcp_arguments=mcp_arguments,
+        )
+    elif action_type == ApprovalRequest.ActionType.SCOPE_CHANGE:
+        from apps.engagements.validators import validate_scope_pattern
+        from apps.engagements.models import ScopeRule
+
+        raw_scope = _safe_object(data.get("scope_change"), "scope_change")
+        rule_type = raw_scope.get("rule_type") or ScopeRule.RuleType.ALLOW
+        if rule_type != ScopeRule.RuleType.ALLOW:
+            raise ValidationError(
+                {"scope_change": "Only explicit ALLOW scope expansions may be gated."}
+            )
+        target_kind = raw_scope.get("target_kind")
+        if target_kind not in ScopeRule.TargetKind.values:
+            raise ValidationError(
+                {"scope_change": "A valid target_kind is required."}
+            )
+        pattern = validate_scope_pattern(target_kind, raw_scope.get("pattern"))
+        scope_change = {
+            "rule_type": ScopeRule.RuleType.ALLOW,
+            "target_kind": target_kind,
+            "pattern": pattern,
+            "notes": str(raw_scope.get("notes") or "")[:1000],
+        }
+        candidate = str(data.get("candidate") or "").strip()[:500]
+        tool_id = (data.get("tool_id") or "scope-change").strip()[:64]
+        targets = [pattern]
+        action = canonical_scope_action(
+            scope_change=scope_change, candidate=candidate
+        )
+    elif action_type == ApprovalRequest.ActionType.REPORT_RELEASE:
+        report_id = str(data.get("report_id") or "").strip()
+        if not report_id:
+            raise ValidationError({"report_id": "A report ID is required."})
+        tool_id = (data.get("tool_id") or "report-release").strip()[:64]
+        targets = []
+        action = canonical_report_action(report_id=report_id)
+    else:  # HUMAN_ATTENTION
+        reason = str(data.get("reason") or data.get("rationale") or "").strip()
+        if not reason:
+            raise ValidationError({"reason": "A reason is required."})
+        proposed = _safe_object(data.get("proposed_action"), "proposed_action")
+        tool_id = (data.get("tool_id") or "human-attention").strip()[:64]
+        targets = []
+        action = canonical_attention_action(
+            reason=reason, proposed_action=proposed
+        )
+
     fingerprint = action_fingerprint(action)
+    if dedupe:
+        existing = (
+            ApprovalRequest.objects.filter(
+                engagement=engagement,
+                action_type=action_type,
+                action_fingerprint=fingerprint,
+                status=ApprovalRequest.Status.PENDING,
+            )
+            .order_by("-created_at")
+            .first()
+        )
+        if existing is not None:
+            return existing
+
     now = timezone.now()
     expires_at = data.get("expires_at")
     if expires_at is None:
-        ttl = float(getattr(settings, "METIS_APPROVAL_TTL_SECONDS", 86400))
+        policy = autonomy_policy(engagement)
+        key = (
+            "attention_ttl_seconds"
+            if action_type == ApprovalRequest.ActionType.HUMAN_ATTENTION
+            else "approval_ttl_seconds"
+        )
+        default_ttl = policy.get(key)
+        try:
+            ttl = float(
+                default_ttl
+                or getattr(settings, "METIS_APPROVAL_TTL_SECONDS", 86400)
+            )
+        except (TypeError, ValueError):
+            ttl = float(getattr(settings, "METIS_APPROVAL_TTL_SECONDS", 86400))
         expires_at = now + timedelta(seconds=ttl)
     if expires_at <= now:
         raise ValidationError({"expires_at": "Approval expiry must be in the future."})
@@ -207,7 +326,7 @@ def create_approval_request(
         status=ApprovalRequest.Status.PENDING,
         action_type=action_type,
         tool_id=tool_id,
-        tool_version=(data.get("tool_version") or "")[:32],
+        tool_version=tool_version,
         targets=targets,
         action=action,
         action_fingerprint=fingerprint,
@@ -227,10 +346,24 @@ def create_approval_request(
             "engagement", "task", "agent_run", "requested_by"
         ).get(pk=request.pk)
         details = _approval_snapshot(request)
-        summary = (
-            f"Requested approval for tool '{tool_id}' "
-            f"on {len(targets)} target(s)."
-        )
+        if action_type == ApprovalRequest.ActionType.TOOL_EXECUTION:
+            summary = (
+                f"Requested approval for tool '{tool_id}' "
+                f"on {len(targets)} target(s)."
+            )
+            action_label = f"{tool_id} on {', '.join(targets) or '(no targets)'}"
+        elif action_type == ApprovalRequest.ActionType.SCOPE_CHANGE:
+            summary = (
+                "Requested approval to expand engagement scope to "
+                f"{scope_change.get('target_kind')}: {scope_change.get('pattern')}."
+            )
+            action_label = f"scope expansion {scope_change.get('pattern')}"
+        elif action_type == ApprovalRequest.ActionType.REPORT_RELEASE:
+            summary = f"Requested sign-off to release report {report_id}."
+            action_label = f"report release {report_id}"
+        else:
+            summary = "Requested human attention for blocked or ambiguous work."
+            action_label = action.get("reason") or "human attention"
         record_audit_event(
             engagement=engagement,
             actor=actor,
@@ -249,6 +382,7 @@ def create_approval_request(
             payload={
                 **details,
                 "approval_id": str(request.id),
+                "gate_type": action_type,
                 "summary": summary,
             },
             correlation_id=correlation_id,
@@ -263,7 +397,10 @@ def create_approval_request(
                 summary=f"Task '{task.title}' is waiting for approval {request.id}.",
                 rationale=rationale,
                 correlation_id=correlation_id,
-                extra={"approval_request_id": str(request.id)},
+                extra={
+                    "approval_request_id": str(request.id),
+                    "gate_type": action_type,
+                },
             )
         if agent_run is not None and agent_run.status == AgentRun.Status.RUNNING:
             agent_run.status = AgentRun.Status.WAITING_FOR_APPROVAL
@@ -275,7 +412,8 @@ def create_approval_request(
             engagement=engagement,
             message_type=AgentMessage.MessageType.APPROVAL_REQUEST,
             payload={
-                "action": f"{tool_id} on {', '.join(targets) or '(no targets)'}",
+                "action": action_label,
+                "action_type": action_type,
                 "rationale": rationale,
                 "approval_id": str(request.id),
                 "tool_id": tool_id,
@@ -296,6 +434,116 @@ def create_approval_request(
             correlation_id=correlation_id,
         )
     return request
+
+
+def create_scope_change_gate(
+    *,
+    engagement,
+    actor,
+    scope_change: dict,
+    candidate: str,
+    rationale: str,
+    expected_impact: str = "",
+    task=None,
+    agent_run=None,
+    provenance: dict | None = None,
+) -> ApprovalRequest:
+    return create_approval_request(
+        engagement=engagement,
+        actor=actor,
+        data={
+            "action_type": ApprovalRequest.ActionType.SCOPE_CHANGE,
+            "scope_change": scope_change,
+            "candidate": candidate,
+            "rationale": rationale,
+            "expected_impact": expected_impact,
+            "provenance": provenance or {},
+        },
+        task=task,
+        agent_run=agent_run,
+        dedupe=True,
+    )
+
+
+def ensure_report_release_approval(*, engagement, report, actor) -> ApprovalRequest:
+    """Return the action-bound report release approval, creating one if needed."""
+    action = canonical_report_action(report_id=str(report.id))
+    fingerprint = action_fingerprint(action)
+    existing = (
+        ApprovalRequest.objects.filter(
+            engagement=engagement,
+            action_type=ApprovalRequest.ActionType.REPORT_RELEASE,
+            action_fingerprint=fingerprint,
+            status=ApprovalRequest.Status.APPROVED,
+            expires_at__gt=timezone.now(),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if existing is not None:
+        return existing
+    pending = (
+        ApprovalRequest.objects.filter(
+            engagement=engagement,
+            action_type=ApprovalRequest.ActionType.REPORT_RELEASE,
+            action_fingerprint=fingerprint,
+            status=ApprovalRequest.Status.PENDING,
+            expires_at__gt=timezone.now(),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if pending is not None:
+        return pending
+    return create_approval_request(
+        engagement=engagement,
+        actor=actor,
+        data={
+            "action_type": ApprovalRequest.ActionType.REPORT_RELEASE,
+            "report_id": str(report.id),
+            "rationale": (
+                f"Report '{report.title or report.id}' requires explicit human "
+                "sign-off before release under the engagement autonomy policy."
+            ),
+            "expected_impact": "Releases the generated report artifact for export.",
+            "provenance": {
+                "report_id": str(report.id),
+                "git_commit_hash": report.git_commit_hash,
+                "sha256": report.sha256,
+            },
+        },
+    )
+
+
+def request_human_attention(
+    *,
+    engagement,
+    actor=None,
+    task=None,
+    agent_run=None,
+    reason: str,
+    rationale: str = "",
+    proposed_action: dict | None = None,
+    provenance: dict | None = None,
+) -> ApprovalRequest:
+    return create_approval_request(
+        engagement=engagement,
+        actor=actor,
+        data={
+            "action_type": ApprovalRequest.ActionType.HUMAN_ATTENTION,
+            "reason": reason,
+            "rationale": rationale or reason,
+            "expected_impact": (
+                "No further work proceeds on the affected branch until a "
+                "human decides how to continue."
+            ),
+            "proposed_action": proposed_action or {},
+            "provenance": provenance or {},
+        },
+        task=task,
+        agent_run=agent_run,
+        dedupe=True,
+    )
 
 
 def decide_approval_request(
@@ -396,6 +644,7 @@ def decide_approval_request(
                 actor=actor,
                 payload={
                     "approval_id": str(request.id),
+                    "action_type": request.action_type,
                     "status": request.status,
                     "decision": decision,
                     "rationale": rationale_text,
@@ -472,9 +721,35 @@ def decide_approval_request(
 
     if expired_in_transaction:
         raise ValidationError({"status": "Approval request has expired."})
-    return ApprovalRequest.objects.select_related(
+    resolved = ApprovalRequest.objects.select_related(
         "engagement", "task", "agent_run", "requested_by", "decision"
     ).get(pk=approval_request.pk)
+    if (
+        decision == ApprovalDecision.Decision.APPROVED
+        and resolved.action_type == ApprovalRequest.ActionType.SCOPE_CHANGE
+    ):
+        from apps.agents.autonomy import resume_scope_gate
+
+        try:
+            resume_scope_gate(approval=resolved, actor=actor)
+        except Exception as exc:  # noqa: BLE001 - decision remains recorded
+            record_event(
+                engagement=resolved.engagement,
+                event_type="approval.gate_failed",
+                actor=actor,
+                payload={
+                    "approval_id": str(resolved.id),
+                    "action_type": resolved.action_type,
+                    "error": f"{type(exc).__name__}: {exc}"[:500],
+                    "summary": (
+                        f"Approved scope gate {resolved.id} could not be applied "
+                        "automatically; human follow-up is required."
+                    ),
+                },
+                task_id=resolved.task_id,
+                agent_run_id=resolved.agent_run_id,
+            )
+    return resolved
 
 
 def cancel_approval_request(*, approval_request: ApprovalRequest, actor) -> ApprovalRequest:
@@ -508,7 +783,12 @@ def cancel_approval_request(*, approval_request: ApprovalRequest, actor) -> Appr
             engagement=request.engagement,
             event_type="approval.cancelled",
             actor=actor,
-            payload={"approval_id": str(request.id), "status": request.status, "summary": summary},
+            payload={
+                "approval_id": str(request.id),
+                "action_type": request.action_type,
+                "status": request.status,
+                "summary": summary,
+            },
             correlation_id=correlation_id,
             task_id=request.task_id,
             agent_run_id=request.agent_run_id,
@@ -575,6 +855,7 @@ def expire_stale_approvals(*, now=None, limit: int = 100) -> list[str]:
                 event_type="approval.expired",
                 payload={
                     "approval_id": str(request.id),
+                    "action_type": request.action_type,
                     "status": request.status,
                     "summary": f"Approval request {request.id} expired.",
                 },

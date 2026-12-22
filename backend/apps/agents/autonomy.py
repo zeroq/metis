@@ -140,6 +140,117 @@ def _observation_task(engagement: Engagement, observation: dict, payload: dict):
         return None
 
 
+def _scope_gate_proposal(parsed: dict) -> dict:
+    if parsed.get("url"):
+        scheme = parsed.get("scheme") or "https"
+        host = parsed["host"]
+        port = parsed.get("port")
+        pattern = f"{scheme}://{host}" + (f":{port}" if port else "")
+        return {
+            "rule_type": "ALLOW",
+            "target_kind": "URL_PREFIX",
+            "pattern": pattern,
+            "notes": "Proposed from out-of-scope observation; requires human gate.",
+        }
+    return {
+        "rule_type": "ALLOW",
+        "target_kind": "TARGET_KIND",
+        "pattern": parsed["host"],
+        "notes": "Proposed from out-of-scope observation; requires human gate.",
+    }
+
+
+def _maybe_create_scope_change_gate(
+    *,
+    engagement: Engagement,
+    candidate: str,
+    parsed: dict | None,
+    reason: str,
+    task,
+    source_event_id,
+    source_agent_run_id,
+) -> str | None:
+    from apps.agents.models import AgentRun
+    from apps.engagements.autonomy import gate_enabled
+
+    if parsed is None or not gate_enabled(
+        engagement, "require_scope_expansion_approval"
+    ):
+        return None
+    if "EXCLUDE" in reason.upper():
+        return None
+    from apps.approvals import services as approval_services
+
+    proposal = _scope_gate_proposal(parsed)
+    if proposal["target_kind"] == "TARGET_KIND":
+        proposal["target_kind"] = _target_kind_for_host(parsed["host"])
+    run = None
+    if source_agent_run_id:
+        try:
+            run = AgentRun.objects.filter(
+                pk=source_agent_run_id, engagement=engagement
+            ).first()
+        except (ValueError, TypeError):
+            run = None
+    provenance = {
+        "source": "out_of_scope_observation",
+        "source_event_id": str(source_event_id) if source_event_id else None,
+        "source_task_id": str(task.id) if task is not None else None,
+        "source_agent_run_id": (
+            str(source_agent_run_id) if source_agent_run_id else None
+        ),
+        "candidate": sanitize_text(candidate, max_length=500),
+        "scope_check_reason": sanitize_text(reason, max_length=500),
+    }
+    try:
+        approval = approval_services.create_scope_change_gate(
+            engagement=engagement,
+            actor=None,
+            scope_change=proposal,
+            candidate=candidate,
+            rationale=(
+                f"Observation proposed target '{candidate}' outside the approved "
+                f"engagement scope ({reason}). Approval is required before any "
+                "scope change or follow-up work."
+            ),
+            expected_impact=(
+                "Adds an explicit ALLOW scope rule and unlocks only the affected "
+                "target branch after human approval."
+            ),
+            task=task,
+            agent_run=run,
+            provenance=provenance,
+        )
+    except Exception:
+        return None
+    gate_hash = hashlib.sha256(candidate.encode("utf-8")).hexdigest()[:16]
+    decision_key = _decision_key(
+        "scope-gate",
+        engagement.id,
+        f"{source_event_id or 'noevent'}:{gate_hash}",
+    )
+    _record_decision(
+        engagement=engagement,
+        idempotency_key=decision_key,
+        action=OrchestrationDecision.Action.APPROVAL_GATE_ENQUEUED,
+        rationale=(
+            f"Out-of-scope candidate '{candidate}' paused behind action-bound "
+            f"scope approval {approval.id}."
+        ),
+        details={
+            "approval_id": str(approval.id),
+            "gate_type": "SCOPE_CHANGE",
+            "target": sanitize_text(candidate, max_length=500),
+            "scope_change": proposal,
+            "source_event_id": str(source_event_id) if source_event_id else None,
+            "task_id": str(task.id) if task is not None else None,
+        },
+        source_event_id=source_event_id,
+        task=task,
+    )
+    return str(approval.id)
+
+
 def materialize_observation_payload(
     *,
     engagement: Engagement,
@@ -240,6 +351,15 @@ def materialize_observation_payload(
                         "target": sanitize_text(candidate, max_length=500),
                         "reason": sanitize_text(decision.reason, max_length=300),
                     }
+                )
+                _maybe_create_scope_change_gate(
+                    engagement=engagement,
+                    candidate=candidate,
+                    parsed=parsed,
+                    reason=decision.reason,
+                    task=task,
+                    source_event_id=source_event_id,
+                    source_agent_run_id=source_agent_run_id,
                 )
                 continue
         if parsed is None:
@@ -350,6 +470,113 @@ def materialize_observation_payload(
         "created": bool(targets or endpoints),
     }
 
+
+def resume_scope_gate(*, approval, actor) -> dict:
+    """Apply an approved scope-change gate and resume only its branch (#46)."""
+    from apps.engagements import services as engagement_services
+    from rest_framework.exceptions import ValidationError
+
+    action = approval.action if isinstance(approval.action, dict) else {}
+    scope_change = action.get("scope_change")
+    if not isinstance(scope_change, dict):
+        raise ValueError("Scope approval is missing its proposed scope change.")
+    engagement = approval.engagement
+    applied_rule = None
+    try:
+        applied_rule = engagement_services.add_scope_rule(
+            engagement=engagement,
+            actor=actor,
+            data={
+                "rule_type": scope_change.get("rule_type", "ALLOW"),
+                "target_kind": scope_change.get("target_kind"),
+                "pattern": scope_change.get("pattern"),
+                "notes": scope_change.get("notes", ""),
+            },
+        )
+    except ValidationError:
+        existing = engagement.scope_rules.filter(
+            rule_type=scope_change.get("rule_type", "ALLOW"),
+            target_kind=scope_change.get("target_kind"),
+            pattern=scope_change.get("pattern"),
+        ).first()
+        if existing is None:
+            raise
+        applied_rule = existing
+
+    provenance = approval.provenance if isinstance(approval.provenance, dict) else {}
+    event = None
+    source_event_id = provenance.get("source_event_id")
+    if source_event_id:
+        try:
+            event = Event.objects.filter(
+                pk=source_event_id, engagement=engagement
+            ).first()
+        except (ValueError, TypeError):
+            event = None
+    materialized = {"processed": 0, "targets": [], "endpoints": []}
+    follow_up_task_ids: list[str] = []
+    if event is not None:
+        result = materialize_observation_payload(
+            engagement=engagement,
+            observation_payload=event.payload or {},
+            source_event_id=event.id,
+            decision_key=_decision_key(
+                "scope-gate-resume", engagement.id, approval.id
+            ),
+        )
+        materialized = {
+            "processed": 1,
+            "targets": result.get("targets", []),
+            "endpoints": result.get("endpoints", []),
+        }
+        follow_up_task_ids = _enqueue_follow_up_tasks(
+            engagement=engagement,
+            event=event,
+            observation_payload=event.payload or {},
+            result=result,
+        )
+    _record_decision(
+        engagement=engagement,
+        idempotency_key=_decision_key(
+            "scope-gate-approved", engagement.id, approval.id
+        ),
+        action=OrchestrationDecision.Action.APPROVAL_GATE_RESOLVED,
+        rationale=(
+            f"Approved scope gate {approval.id} added ALLOW rule "
+            f"{scope_change.get('target_kind')}: {scope_change.get('pattern')} "
+            "and resumed the affected branch only."
+        ),
+        details={
+            "approval_id": str(approval.id),
+            "gate_type": "SCOPE_CHANGE",
+            "scope_rule_id": str(applied_rule.id) if applied_rule else None,
+            "materialized": materialized,
+            "follow_up_task_ids": sorted(set(follow_up_task_ids)),
+        },
+        task=approval.task,
+    )
+    record_event(
+        engagement=engagement,
+        event_type="approval.gate_resolved",
+        actor=actor,
+        payload={
+            "approval_id": str(approval.id),
+            "gate_type": "SCOPE_CHANGE",
+            "scope_rule_id": str(applied_rule.id) if applied_rule else None,
+            "follow_up_task_ids": sorted(set(follow_up_task_ids)),
+            "summary": (
+                "Applied approved scope expansion and resumed only the affected "
+                "target branch."
+            ),
+        },
+        task_id=approval.task_id,
+        agent_run_id=approval.agent_run_id,
+    )
+    return {
+        "scope_rule_id": str(applied_rule.id) if applied_rule else None,
+        "materialized": materialized,
+        "follow_up_task_ids": sorted(set(follow_up_task_ids)),
+    }
 
 MAX_CONTEXT_OBSERVATIONS = 12
 MAX_CONTEXT_TARGETS = 12
@@ -2284,6 +2511,81 @@ def process_finding_events(*, engagement: Engagement, limit: int = 200) -> dict:
         "task_ids": sorted(set(task_ids)),
     }
 
+def process_attention_requests(*, engagement: Engagement, limit: int = 50) -> dict:
+    """Create explicit human-attention requests for open agent questions (#46)."""
+    from apps.agents.models import AgentRun
+    from apps.approvals import services as approval_services
+    from apps.approvals.models import ApprovalRequest
+    from apps.engagements.autonomy import gate_enabled
+
+    if not gate_enabled(engagement, "attention_required_for_questions"):
+        return {"created": 0, "approval_ids": []}
+    if engagement.status != Engagement.Status.ACTIVE:
+        return {"created": 0, "approval_ids": []}
+    approval_ids: list[str] = []
+    created = 0
+    runs = list(
+        AgentRun.objects.filter(
+            engagement=engagement, status=AgentRun.Status.COMPLETED
+        )
+        .select_related("task")
+        .order_by("-finished_at", "-created_at")[:limit]
+    )
+    for run in runs:
+        output = run.output if isinstance(run.output, dict) else {}
+        structured = output.get("structured_output")
+        if not isinstance(structured, dict):
+            continue
+        questions = structured.get("questions")
+        if not isinstance(questions, list) or not questions:
+            continue
+        if ApprovalRequest.objects.filter(
+            engagement=engagement,
+            action_type=ApprovalRequest.ActionType.HUMAN_ATTENTION,
+            agent_run_id=run.id,
+        ).exists():
+            continue
+        reason = (
+            f"Agent run {run.id} ({run.agent_id or 'agent'}) reported "
+            f"{len(questions)} open question(s) requiring human input."
+        )
+        approval = approval_services.request_human_attention(
+            engagement=engagement,
+            actor=None,
+            task=run.task,
+            agent_run=run,
+            reason=reason,
+            rationale=(
+                "Genuinely blocked or ambiguous work is escalated explicitly "
+                "instead of waiting indefinitely."
+            ),
+            proposed_action={"questions": questions},
+            provenance={
+                "source": "agent_questions",
+                "agent_run_id": str(run.id),
+                "task_id": str(run.task_id) if run.task_id else None,
+            },
+        )
+        decision, was_created = _record_decision(
+            engagement=engagement,
+            idempotency_key=_decision_key(
+                "attention-request", engagement.id, run.id
+            ),
+            action=OrchestrationDecision.Action.APPROVAL_GATE_ENQUEUED,
+            rationale=reason,
+            details={
+                "approval_id": str(approval.id),
+                "gate_type": "HUMAN_ATTENTION",
+                "agent_run_id": str(run.id),
+            },
+            task=run.task,
+        )
+        if was_created:
+            created += 1
+        approval_ids.append(str(approval.id))
+    return {"created": created, "approval_ids": sorted(set(approval_ids))}
+
+
 def process_engagement_workflow(
     *, engagement: Engagement, limit: int = 100
 ) -> dict:
@@ -2292,7 +2594,16 @@ def process_engagement_workflow(
         engagement=engagement, limit=limit
     )
     findings = process_finding_events(engagement=engagement, limit=200)
-    return {"observations": observations, "findings": findings}
+    from apps.approvals.services import expire_stale_approvals
+
+    expired = expire_stale_approvals()
+    attention = process_attention_requests(engagement=engagement)
+    return {
+        "observations": observations,
+        "findings": findings,
+        "attention": attention,
+        "expired_approvals": expired,
+    }
 
 
 def process_active_engagements(*, limit: int = 10) -> dict:

@@ -27,6 +27,22 @@ function splitList(value: string): string[] {
     .filter(Boolean);
 }
 
+function approvalActionLabel(approval: ApprovalRequest): string {
+  if (approval.action_type === "SCOPE_CHANGE") {
+    const scope = approval.action.scope_change as
+      | { target_kind?: string; pattern?: string }
+      | undefined;
+    return `Scope change: ${scope?.target_kind ?? "ALLOW"} ${scope?.pattern ?? approval.targets.join(", ")}`;
+  }
+  if (approval.action_type === "REPORT_RELEASE") {
+    return `Report release: ${String(approval.action.report_id ?? "")}`;
+  }
+  if (approval.action_type === "HUMAN_ATTENTION") {
+    return "Human attention required";
+  }
+  return approval.tool_id || approval.action_type;
+}
+
 function ApprovalCard({ slug, approval }: { slug: string; approval: ApprovalRequest }) {
   const decideApproval = useDecideApproval(slug);
   const cancelApproval = useCancelApproval(slug);
@@ -58,8 +74,11 @@ function ApprovalCard({ slug, approval }: { slug: string; approval: ApprovalRequ
   return (
     <li className="rounded-md border border-slate-200 p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-sm text-slate-900">
-          {approval.tool_id || approval.action_type}
+        <span className="text-sm font-medium text-slate-900">
+          {approvalActionLabel(approval)}
+        </span>
+        <span className="font-mono text-xs text-slate-500">
+          {approval.action_type}
         </span>
         <StatusBadge value={approval.status} />
       </div>
@@ -74,6 +93,11 @@ function ApprovalCard({ slug, approval }: { slug: string; approval: ApprovalRequ
         {approval.requested_by} · expires{" "}
         {formatDateTime(approval.expires_at)}
       </p>
+      {Object.keys(approval.constraints ?? {}).length > 0 && (
+        <p className="mt-1 text-xs text-slate-600">
+          Constraints: {JSON.stringify(approval.constraints)}
+        </p>
+      )}
       <p className="mt-1 text-xs text-slate-500">
         Action fingerprint{" "}
         <span className="break-all font-mono">

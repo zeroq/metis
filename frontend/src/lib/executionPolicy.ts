@@ -1,4 +1,4 @@
-import type { ExecutionPolicy } from "../types/api";
+import type { AutonomyPolicy, ExecutionPolicy } from "../types/api";
 
 export const DEFAULT_EXECUTION_POLICY: Required<ExecutionPolicy> = {
   allowed_kinds: ["cli", "mcp_stdio", "mcp_http"],
@@ -9,4 +9,17 @@ export const DEFAULT_EXECUTION_POLICY: Required<ExecutionPolicy> = {
   max_memory_mb: 1024,
   max_cpus: 2,
   require_isolation: false,
+};
+
+
+export const DEFAULT_AUTONOMY_POLICY: Required<AutonomyPolicy> = {
+  mode: "AUTONOMOUS",
+  require_activation_approval: true,
+  require_scope_expansion_approval: true,
+  require_intrusive_action_approval: true,
+  approval_required_tools: [],
+  require_report_release_approval: false,
+  attention_required_for_questions: true,
+  approval_ttl_seconds: 86400,
+  attention_ttl_seconds: 3600,
 };

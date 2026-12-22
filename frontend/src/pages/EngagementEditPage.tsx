@@ -40,6 +40,14 @@ export function EngagementEditPage() {
         ...engagementQuery.data.execution_policy,
         require_isolation: values.requireIsolation,
       },
+      autonomy_policy: {
+        ...engagementQuery.data.autonomy_policy,
+        require_scope_expansion_approval:
+          values.requireScopeExpansionApproval,
+        require_intrusive_action_approval:
+          values.requireIntrusiveActionApproval,
+        require_report_release_approval: values.requireReportReleaseApproval,
+      },
     });
     navigate(`/engagements/${encodeURIComponent(slug)}`);
   }
@@ -81,6 +89,15 @@ export function EngagementEditPage() {
             requireIsolation: Boolean(
               engagementQuery.data.execution_policy.require_isolation,
             ),
+            requireScopeExpansionApproval:
+              engagementQuery.data.autonomy_policy
+                ?.require_scope_expansion_approval ?? true,
+            requireIntrusiveActionApproval:
+              engagementQuery.data.autonomy_policy
+                ?.require_intrusive_action_approval ?? true,
+            requireReportReleaseApproval:
+              engagementQuery.data.autonomy_policy
+                ?.require_report_release_approval ?? false,
           }}
           isSubmitting={updateEngagement.isPending}
           onSubmit={handleSubmit}

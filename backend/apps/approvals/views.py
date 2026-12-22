@@ -56,6 +56,11 @@ class ApprovalRequestViewSet(
             if status_filter not in ApprovalRequest.Status.values:
                 raise ValidationError({"status": "Unknown approval status."})
             queryset = queryset.filter(status=status_filter)
+        action_type = self.request.query_params.get("action_type")
+        if action_type:
+            if action_type not in ApprovalRequest.ActionType.values:
+                raise ValidationError({"action_type": "Unknown approval action type."})
+            queryset = queryset.filter(action_type=action_type)
         task_id = self.request.query_params.get("task")
         if task_id:
             queryset = queryset.filter(task_id=task_id)

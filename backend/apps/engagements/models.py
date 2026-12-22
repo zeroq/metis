@@ -18,6 +18,27 @@ def default_execution_policy() -> dict:
     }
 
 
+def default_autonomy_policy() -> dict:
+    """Human-decision gates for an otherwise autonomous engagement (#46).
+
+    Activation/initial scope is the human kickoff boundary. After that the
+    workflow advances autonomously unless a configured gate applies. Gates
+    are action-bound and pause only the affected branch (AGENTS.md §1.5/§8.2).
+    """
+    return {
+        "mode": "AUTONOMOUS",
+        # Satisfied by the explicit authorized activation transition itself.
+        "require_activation_approval": True,
+        "require_scope_expansion_approval": True,
+        "require_intrusive_action_approval": True,
+        "approval_required_tools": [],
+        "require_report_release_approval": False,
+        "attention_required_for_questions": True,
+        "approval_ttl_seconds": 86400,
+        "attention_ttl_seconds": 3600,
+    }
+
+
 class Engagement(models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -40,6 +61,8 @@ class Engagement(models.Model):
     allowed_tools = models.JSONField(default=list, blank=True)
     # Engagement-level execution limits and isolation requirements (Section 8.3)
     execution_policy = models.JSONField(default=default_execution_policy, blank=True)
+    # Policy-defined human-decision gates; autonomy is the default (#46).
+    autonomy_policy = models.JSONField(default=default_autonomy_policy, blank=True)
     git_commit_hash = models.CharField(max_length=40, blank=True)
 
     created_by = models.ForeignKey(

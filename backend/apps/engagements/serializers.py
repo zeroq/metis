@@ -2,12 +2,17 @@ from rest_framework import serializers
 
 from . import services
 from .models import Engagement, EngagementAuditEvent, ScopeRule
-from .validators import validate_execution_policy, validate_scope_pattern
+from .validators import (
+    validate_autonomy_policy,
+    validate_execution_policy,
+    validate_scope_pattern,
+)
 
 
 class EngagementSerializer(serializers.ModelSerializer):
     created_by = serializers.SlugRelatedField(slug_field="username", read_only=True)
     execution_policy = serializers.JSONField(required=False)
+    autonomy_policy = serializers.JSONField(required=False)
 
     class Meta:
         model = Engagement
@@ -19,6 +24,7 @@ class EngagementSerializer(serializers.ModelSerializer):
             "status",
             "allowed_tools",
             "execution_policy",
+            "autonomy_policy",
             "git_commit_hash",
             "created_by",
             "created_at",
@@ -48,6 +54,9 @@ class EngagementSerializer(serializers.ModelSerializer):
 
     def validate_execution_policy(self, value):
         return validate_execution_policy(value)
+
+    def validate_autonomy_policy(self, value):
+        return validate_autonomy_policy(value)
 
     def create(self, validated_data):
         actor = self.context["request"].user

@@ -220,6 +220,26 @@ export function EngagementDetailPage() {
                 </div>
                 <div>
                   <dt className="text-xs uppercase tracking-wide text-slate-500">
+                    Autonomy gates
+                  </dt>
+                  <dd className="mt-1 text-slate-800">
+                    {[
+                      engagementQuery.data.autonomy_policy
+                        ?.require_scope_expansion_approval !== false &&
+                        "scope expansion",
+                      engagementQuery.data.autonomy_policy
+                        ?.require_intrusive_action_approval !== false &&
+                        "intrusive actions",
+                      engagementQuery.data.autonomy_policy
+                        ?.require_report_release_approval &&
+                        "report release",
+                    ]
+                      .filter(Boolean)
+                      .join(", ") || "None (fully autonomous)"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs uppercase tracking-wide text-slate-500">
                     Created
                   </dt>
                   <dd className="mt-1 text-slate-800">

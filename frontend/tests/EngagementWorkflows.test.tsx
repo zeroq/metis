@@ -30,6 +30,11 @@ const engagement = {
     max_cpus: 2,
     require_isolation: false,
   },
+  autonomy_policy: {
+    require_scope_expansion_approval: true,
+    require_intrusive_action_approval: true,
+    require_report_release_approval: false,
+  },
   git_commit_hash: "a".repeat(40),
   created_by: "lead",
   created_at: "2026-12-19T10:00:00Z",
@@ -205,6 +210,7 @@ describe("engagement management workflows", () => {
       status: "PAUSED",
       allowed_tools: ["httpx"],
       execution_policy: engagement.execution_policy,
+      autonomy_policy: engagement.autonomy_policy,
     });
     fetchMock.mockRestore();
   });

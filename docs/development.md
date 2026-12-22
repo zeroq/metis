@@ -249,6 +249,35 @@ transaction.
 - Audit details and event payloads are recursively redacted for sensitive keys
   and common secret patterns before persistence or API/UI display.
 
+### Autonomy policy and human-decision gates
+
+Engagements default to autonomous progression after operator-approved activation
+and scope. `autonomy_policy` is a validated JSON object on `Engagement`
+(editable through the engagement API/UI and recorded in the Git engagement
+document):
+
+- Gates default to scope expansion (`require_scope_expansion_approval`),
+  policy-designated intrusive tools
+  (`require_intrusive_action_approval` + `approval_required_tools`), and
+  optional report release (`require_report_release_approval`). Tools can also be
+  gated together with `mode: "SUPERVISED"`.
+- Gate requests are action-bound approval rows
+  (`ActionType.TOOL_EXECUTION`, `SCOPE_CHANGE`, `REPORT_RELEASE`,
+  `HUMAN_ATTENTION`) with rationale, target, expected impact, provenance,
+  constraints, and an expiry derived from the policy TTLs. Pending gates pause
+  only the affected task/branch; other ready branches continue.
+- Approving a scope gate applies only the proposed ALLOW rule and resumes the
+  associated observation branch. Denial, cancellation, and expiry never expand
+  scope and are recorded in approval audit/outbox events. Optional report
+  release approval blocks `/reports/<id>/export/` with `409` until approved.
+- Blocked or ambiguous agent output (`questions`) raises an explicit
+  `HUMAN_ATTENTION` request. The worker expires stale pending approvals on each
+  cycle via `expire_stale_approvals`, transitioning waiting tasks/runs cleanly.
+- Pending gates and decisions are exposed at
+  `/api/engagements/<slug>/approvals/` with `?status=` and `?action_type=`
+  filters and rendered on the Approvals page with rationale, targets, expected
+  impact, constraints, and action fingerprint.
+
 Frontend API contracts mirror these serializers in
 `frontend/src/types/api.ts`; update backend contracts, frontend types, and tests
 together.

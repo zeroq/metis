@@ -33,6 +33,25 @@ _POLICY_KEYS = {
     "require_isolation",
 }
 
+_AUTONOMY_KEYS = {
+    "mode",
+    "require_activation_approval",
+    "require_scope_expansion_approval",
+    "require_intrusive_action_approval",
+    "approval_required_tools",
+    "require_report_release_approval",
+    "attention_required_for_questions",
+    "approval_ttl_seconds",
+    "attention_ttl_seconds",
+}
+_AUTONOMY_BOOLEAN_KEYS = _AUTONOMY_KEYS - {
+    "mode",
+    "approval_required_tools",
+    "approval_ttl_seconds",
+    "attention_ttl_seconds",
+}
+_AUTONOMY_MODES = {"AUTONOMOUS", "SUPERVISED"}
+
 
 def validate_scope_pattern(target_kind: str, pattern: str) -> str:
     """Validate and normalize a scope rule pattern for its target kind."""
@@ -117,4 +136,64 @@ def validate_execution_policy(policy) -> dict:
     if "require_isolation" in policy and not isinstance(policy["require_isolation"], bool):
         raise ValidationError({"execution_policy": "'require_isolation' must be a boolean."})
 
+    return policy
+
+
+def validate_autonomy_policy(policy) -> dict:
+    """Validate engagement-level human decision gate configuration (#46)."""
+    if not isinstance(policy, dict):
+        raise ValidationError({"autonomy_policy": "Must be a JSON object."})
+
+    unknown = set(policy) - _AUTONOMY_KEYS
+    if unknown:
+        raise ValidationError(
+            {"autonomy_policy": f"Unknown policy keys: {sorted(unknown)}."}
+        )
+
+    if "mode" in policy and policy["mode"] not in _AUTONOMY_MODES:
+        raise ValidationError(
+            {
+                "autonomy_policy": (
+                    f"'mode' must be one of {sorted(_AUTONOMY_MODES)}."
+                )
+            }
+        )
+
+    for key in _AUTONOMY_BOOLEAN_KEYS:
+        if key in policy and not isinstance(policy[key], bool):
+            raise ValidationError(
+                {"autonomy_policy": f"'{key}' must be a boolean."}
+            )
+
+    tools = policy.get("approval_required_tools")
+    if tools is not None:
+        if not isinstance(tools, list) or any(
+            not isinstance(item, str) or not item.strip() for item in tools
+        ):
+            raise ValidationError(
+                {
+                    "autonomy_policy": (
+                        "'approval_required_tools' must be a list of tool IDs."
+                    )
+                }
+            )
+
+    for key, (minimum, maximum) in {
+        "approval_ttl_seconds": (60, 604_800),
+        "attention_ttl_seconds": (60, 604_800),
+    }.items():
+        if key in policy:
+            value = policy[key]
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValidationError(
+                    {"autonomy_policy": f"'{key}' must be an integer."}
+                )
+            if not minimum <= value <= maximum:
+                raise ValidationError(
+                    {
+                        "autonomy_policy": (
+                            f"'{key}' must be between {minimum} and {maximum}."
+                        )
+                    }
+                )
     return policy

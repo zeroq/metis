@@ -6,7 +6,10 @@ import {
 } from "../components/EngagementForm";
 import { PageHeader } from "../components/ui/StatusBadge";
 import { useCreateEngagement } from "../hooks/useMetisQueries";
-import { DEFAULT_EXECUTION_POLICY } from "../lib/executionPolicy";
+import {
+  DEFAULT_AUTONOMY_POLICY,
+  DEFAULT_EXECUTION_POLICY,
+} from "../lib/executionPolicy";
 
 export function EngagementNewPage() {
   const navigate = useNavigate();
@@ -22,6 +25,14 @@ export function EngagementNewPage() {
       execution_policy: {
         ...DEFAULT_EXECUTION_POLICY,
         require_isolation: values.requireIsolation,
+      },
+      autonomy_policy: {
+        ...DEFAULT_AUTONOMY_POLICY,
+        require_scope_expansion_approval:
+          values.requireScopeExpansionApproval,
+        require_intrusive_action_approval:
+          values.requireIntrusiveActionApproval,
+        require_report_release_approval: values.requireReportReleaseApproval,
       },
     });
     navigate(`/engagements/${encodeURIComponent(created.slug)}`);

@@ -62,7 +62,9 @@ class ApprovalRequestCreateSerializer(serializers.Serializer):
     action_type = serializers.ChoiceField(
         choices=ApprovalRequest.ActionType.choices, required=False
     )
-    tool_id = serializers.CharField(max_length=64)
+    tool_id = serializers.CharField(
+        max_length=64, required=False, allow_blank=True, default=""
+    )
     tool_version = serializers.CharField(
         max_length=32, required=False, allow_blank=True, default=""
     )
@@ -76,6 +78,17 @@ class ApprovalRequestCreateSerializer(serializers.Serializer):
         max_length=128, required=False, allow_blank=True, default=""
     )
     mcp_arguments = serializers.JSONField(required=False)
+    scope_change = serializers.JSONField(required=False)
+    candidate = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default=""
+    )
+    report_id = serializers.CharField(
+        max_length=64, required=False, allow_blank=True, default=""
+    )
+    reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default=""
+    )
+    proposed_action = serializers.JSONField(required=False)
     rationale = serializers.CharField()
     expected_impact = serializers.CharField(
         required=False, allow_blank=True, default="", trim_whitespace=False

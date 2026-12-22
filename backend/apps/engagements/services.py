@@ -21,6 +21,7 @@ from .models import (
     ScopeRule,
 )
 from .validators import (
+    validate_autonomy_policy,
     validate_execution_policy,
     validate_scope_pattern,
 )
@@ -68,6 +69,7 @@ def build_engagement_document(
         "status": _plain(engagement.status),
         "allowed_tools": [_plain(tool) for tool in (engagement.allowed_tools or [])],
         "execution_policy": engagement.execution_policy or {},
+        "autonomy_policy": engagement.autonomy_policy or {},
         "created_by": _username(engagement.created_by),
         "memberships": [
             {
@@ -142,6 +144,8 @@ def _scope_rules(engagement: Engagement) -> list[ScopeRule]:
 def create_engagement(*, actor, data: dict) -> Engagement:
     if "execution_policy" in data:
         validate_execution_policy(data["execution_policy"])
+    if "autonomy_policy" in data:
+        validate_autonomy_policy(data["autonomy_policy"])
 
     engagement = Engagement(
         id=uuid.uuid4(),
@@ -151,6 +155,7 @@ def create_engagement(*, actor, data: dict) -> Engagement:
         status=data.get("status", Engagement.Status.DRAFT),
         allowed_tools=data.get("allowed_tools", []),
         execution_policy=data.get("execution_policy") or _default_policy(),
+        autonomy_policy=data.get("autonomy_policy") or _default_autonomy_policy(),
         created_by=actor,
     )
     membership = EngagementMembership(engagement=engagement, user=actor, role="LEAD")
@@ -204,6 +209,12 @@ def _default_policy() -> dict:
     return default_execution_policy()
 
 
+def _default_autonomy_policy() -> dict:
+    from .models import default_autonomy_policy
+
+    return default_autonomy_policy()
+
+
 def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engagement:
     updates = {key: value for key, value in changes.items() if key in {
         "name",
@@ -211,9 +222,12 @@ def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engage
         "status",
         "allowed_tools",
         "execution_policy",
+        "autonomy_policy",
     }}
     if "execution_policy" in updates:
         validate_execution_policy(updates["execution_policy"])
+    if "autonomy_policy" in updates:
+        validate_autonomy_policy(updates["autonomy_policy"])
 
     before = {key: getattr(engagement, key) for key in updates}
     changed = {key: value for key, value in updates.items() if before[key] != value}

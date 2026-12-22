@@ -14,6 +14,9 @@ export interface EngagementFormValues {
   status: EngagementStatus;
   allowedTools: string[];
   requireIsolation: boolean;
+  requireScopeExpansionApproval: boolean;
+  requireIntrusiveActionApproval: boolean;
+  requireReportReleaseApproval: boolean;
 }
 
 interface EngagementFormProps {
@@ -60,6 +63,12 @@ export function EngagementForm({
   const [requireIsolation, setRequireIsolation] = useState(
     initialValues?.requireIsolation ?? false,
   );
+  const [requireScopeExpansionApproval, setRequireScopeExpansionApproval] =
+    useState(initialValues?.requireScopeExpansionApproval ?? true);
+  const [requireIntrusiveActionApproval, setRequireIntrusiveActionApproval] =
+    useState(initialValues?.requireIntrusiveActionApproval ?? true);
+  const [requireReportReleaseApproval, setRequireReportReleaseApproval] =
+    useState(initialValues?.requireReportReleaseApproval ?? false);
   const [error, setError] = useState<string | null>(null);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -79,6 +88,9 @@ export function EngagementForm({
         status,
         allowedTools: parseTools(allowedTools),
         requireIsolation,
+        requireScopeExpansionApproval,
+        requireIntrusiveActionApproval,
+        requireReportReleaseApproval,
       });
     } catch (submitError) {
       setError(getErrorMessage(submitError));
@@ -230,6 +242,64 @@ export function EngagementForm({
           </p>
         </div>
       </div>
+
+      <fieldset className="space-y-3 rounded-md border border-slate-200 p-4">
+        <legend className="text-sm font-medium text-slate-900">
+          Autonomy gates
+        </legend>
+        <p className="text-xs text-slate-500">
+          The workflow runs autonomously by default; only configured gates pause
+          the affected branch for a human decision.
+        </p>
+        <div className="flex items-start gap-3">
+          <input
+            id="engagement-scope-gate"
+            type="checkbox"
+            checked={requireScopeExpansionApproval}
+            onChange={(event) =>
+              setRequireScopeExpansionApproval(event.target.checked)
+            }
+            className="mt-1 h-4 w-4 rounded border-slate-300"
+          />
+          <label htmlFor="engagement-scope-gate" className="text-sm text-slate-700">
+            Require approval before expanding engagement scope from discoveries
+          </label>
+        </div>
+        <div className="flex items-start gap-3">
+          <input
+            id="engagement-intrusive-gate"
+            type="checkbox"
+            checked={requireIntrusiveActionApproval}
+            onChange={(event) =>
+              setRequireIntrusiveActionApproval(event.target.checked)
+            }
+            className="mt-1 h-4 w-4 rounded border-slate-300"
+          />
+          <label
+            htmlFor="engagement-intrusive-gate"
+            className="text-sm text-slate-700"
+          >
+            Require approval for policy-designated intrusive actions
+          </label>
+        </div>
+        <div className="flex items-start gap-3">
+          <input
+            id="engagement-report-gate"
+            type="checkbox"
+            checked={requireReportReleaseApproval}
+            onChange={(event) =>
+              setRequireReportReleaseApproval(event.target.checked)
+            }
+            className="mt-1 h-4 w-4 rounded border-slate-300"
+          />
+          <label
+            htmlFor="engagement-report-gate"
+            className="text-sm text-slate-700"
+          >
+            Require human sign-off before report export/release
+          </label>
+        </div>
+      </fieldset>
 
       <div className="flex items-center gap-3 pt-2">
         <Button type="submit" disabled={isSubmitting}>
