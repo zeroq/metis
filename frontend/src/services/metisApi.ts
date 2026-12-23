@@ -36,6 +36,19 @@ import type {
   Report,
   ReportCreateInput,
   ReportListItem,
+  AgentMessage,
+  AgentMessageCreateInput,
+  AgentRun,
+  BudgetSnapshot,
+  BudgetUpdateInput,
+  Conflict,
+  ConflictResolveInput,
+  EngagementPlan,
+  EngagementPlanCreateInput,
+  MessageRoute,
+  ObservabilitySummary,
+  OrchestrationDecision,
+  RunTimelineEntry,
 } from "../types/api";
 
 function engagementPath(slug: string): string {
@@ -375,4 +388,119 @@ export const metisApi = {
 
   listKnowledgeEntries: () =>
     apiRequest<KnowledgeEntry[]>("/api/knowledge/catalog/"),
+
+  // Agent runs and observability (#29)
+  listAgentRuns: (
+    slug: string,
+    options: { status?: string; task?: string; agent_role?: string; page?: number } = {},
+  ) =>
+    apiRequest<PaginatedResponse<AgentRun>>(
+      `${engagementPath(slug)}/agent-runs/${buildQuery(options)}`,
+    ),
+
+  getAgentRun: (slug: string, runId: string) =>
+    apiRequest<AgentRun>(
+      `${engagementPath(slug)}/agent-runs/${encodeURIComponent(runId)}/`,
+    ),
+
+  getAgentRunTimeline: (slug: string, runId: string) =>
+    apiRequest<{ run_id: string; timeline: RunTimelineEntry[] }>(
+      `${engagementPath(slug)}/agent-runs/${encodeURIComponent(runId)}/timeline/`,
+    ),
+
+  cancelAgentRun: (slug: string, runId: string, rationale = "") =>
+    apiRequest<AgentRun>(
+      `${engagementPath(slug)}/agent-runs/${encodeURIComponent(runId)}/cancel/`,
+      { method: "POST", body: { rationale } },
+    ),
+
+  requeueAgentRun: (slug: string, runId: string, rationale = "") =>
+    apiRequest<{
+      run: AgentRun;
+      task_id: string;
+      task_status: string;
+      attempt_count: number;
+      next_attempt: number;
+    }>(
+      `${engagementPath(slug)}/agent-runs/${encodeURIComponent(runId)}/requeue/`,
+      { method: "POST", body: { rationale } },
+    ),
+
+  getAgentObservability: (slug: string) =>
+    apiRequest<ObservabilitySummary>(
+      `${engagementPath(slug)}/agent-runs/observability/`,
+    ),
+
+  getAgentBudget: (slug: string) =>
+    apiRequest<BudgetSnapshot>(`${engagementPath(slug)}/agent-budget/`),
+
+  updateAgentBudget: (slug: string, input: BudgetUpdateInput) =>
+    apiRequest<BudgetSnapshot>(`${engagementPath(slug)}/agent-budget/`, {
+      method: "PUT",
+      body: input,
+    }),
+
+  // Collaboration routing, plans, and conflicts (#30)
+  listMessages: (
+    slug: string,
+    options: {
+      page?: number;
+      message_type?: string;
+      task?: string;
+      recipient_type?: string;
+      recipient_role?: string;
+      thread_id?: string;
+      agent_run?: string;
+    } = {},
+  ) =>
+    apiRequest<PaginatedResponse<AgentMessage>>(
+      `${engagementPath(slug)}/messages/${buildQuery(options)}`,
+    ),
+
+  createMessage: (slug: string, input: AgentMessageCreateInput) =>
+    apiRequest<AgentMessage>(`${engagementPath(slug)}/messages/`, {
+      method: "POST",
+      body: input,
+    }),
+
+  listMessageRoutes: (
+    slug: string,
+    options: { page?: number; status?: string; recipient_type?: string } = {},
+  ) =>
+    apiRequest<PaginatedResponse<MessageRoute>>(
+      `${engagementPath(slug)}/message-routes/${buildQuery(options)}`,
+    ),
+
+  listPlans: (slug: string, options: { status?: string; page?: number } = {}) =>
+    apiRequest<PaginatedResponse<EngagementPlan>>(
+      `${engagementPath(slug)}/plans/${buildQuery(options)}`,
+    ),
+
+  createPlan: (slug: string, input: EngagementPlanCreateInput) =>
+    apiRequest<EngagementPlan>(`${engagementPath(slug)}/plans/`, {
+      method: "POST",
+      body: input,
+    }),
+
+  listConflicts: (
+    slug: string,
+    options: { status?: string; kind?: string; page?: number } = {},
+  ) =>
+    apiRequest<PaginatedResponse<Conflict>>(
+      `${engagementPath(slug)}/conflicts/${buildQuery(options)}`,
+    ),
+
+  resolveConflict: (slug: string, conflictId: string, input: ConflictResolveInput) =>
+    apiRequest<Conflict>(
+      `${engagementPath(slug)}/conflicts/${encodeURIComponent(conflictId)}/resolve/`,
+      { method: "POST", body: input },
+    ),
+
+  listOrchestrationDecisions: (
+    slug: string,
+    options: { action?: string; task?: string; page?: number } = {},
+  ) =>
+    apiRequest<PaginatedResponse<OrchestrationDecision>>(
+      `${engagementPath(slug)}/orchestration-decisions/${buildQuery(options)}`,
+    ),
 };

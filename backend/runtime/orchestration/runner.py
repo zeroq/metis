@@ -15,6 +15,7 @@ import threading
 import time
 from dataclasses import asdict, replace
 
+from apps.agents import observability
 from apps.agents import services as agent_services
 from apps.agents.models import AgentRun
 from apps.approvals import services as approval_services
@@ -35,9 +36,11 @@ from runtime.orchestration.tool_bridge import (
 from runtime.providers.base import (
     AssistantMessage,
     CompletionRequest,
+    CompletionResponse,
     ProviderCapability,
     ProviderCapabilityError,
     ProviderError,
+    ProviderRateLimitError,
     ProviderRole,
     ProviderTimeoutError,
     SystemMessage,
@@ -418,6 +421,80 @@ def _call_provider_with_controls(
         raise payload
 
 
+def _call_provider_stream_with_controls(
+    provider,
+    request: CompletionRequest,
+    *,
+    timeout_seconds: float,
+    poll_interval: float,
+    should_cancel,
+    shutdown_event,
+    on_delta,
+):
+    """Iterate provider streaming chunks with timeout/cancel checks.
+
+    Chunk assembly happens on the caller thread so persistence and policy
+    hooks never run inside the provider worker thread.
+    """
+    result_queue: queue.Queue = queue.Queue()
+
+    def invoke():
+        try:
+            iterator = provider.complete_stream(request)
+            for chunk in iterator:
+                result_queue.put(("chunk", chunk))
+            result_queue.put(("done", None))
+        except BaseException as exc:  # noqa: BLE001 - relay to caller thread
+            result_queue.put(("error", exc))
+
+    thread = threading.Thread(target=invoke, name="metis-provider-stream", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + float(timeout_seconds)
+    content_parts: list[str] = []
+    tool_calls: list[ToolCall] = []
+    usage = None
+    finish_reason = None
+    while True:
+        if shutdown_event is not None and shutdown_event.is_set():
+            raise AgentRunInterrupted("Worker shutdown requested while run was active.")
+        if should_cancel():
+            raise AgentRunCancelled("Task was cancelled.")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProviderTimeoutError(
+                f"Provider call exceeded task timeout of {timeout_seconds} seconds."
+            )
+        try:
+            kind, payload = result_queue.get(timeout=min(poll_interval, remaining))
+        except queue.Empty:
+            continue
+        if kind == "error":
+            raise payload
+        if kind == "done":
+            break
+        chunk = payload
+        delta = getattr(chunk, "delta", "") or ""
+        if delta:
+            content_parts.append(delta)
+            on_delta(delta)
+        tool_call = getattr(chunk, "tool_call", None)
+        if tool_call is not None:
+            tool_calls.append(tool_call)
+        chunk_usage = getattr(chunk, "usage", None)
+        if chunk_usage is not None:
+            usage = chunk_usage
+        if getattr(chunk, "finished", False) and finish_reason is None:
+            finish_reason = "tool_calls" if tool_calls else "stop"
+    return CompletionResponse(
+        role="assistant",
+        content="".join(content_parts),
+        tool_calls=tool_calls or None,
+        usage=usage,
+        model=getattr(provider, "model", "") or request.model,
+        finish_reason=finish_reason or "stop",
+    )
+
+
 def _create_provider(provider_factory, provider_id: str, model: str):
     """Instantiate a provider while supporting zero-argument test factories."""
     factory = provider_factory or get_provider
@@ -458,6 +535,43 @@ def execute_agent_run(
         )
     if task.status == Task.Status.CANCELLED:
         return agent_services.cancel_run(run_id=run.id)
+
+    run_started_monotonic = time.monotonic()
+    metric_totals = {
+        "provider_calls": 0,
+        "provider_success": 0,
+        "provider_failed": 0,
+        "provider_latency_ms_total": 0,
+        "provider_latency_ms_max": 0,
+        "rate_limits": 0,
+        "errors": 0,
+        "tool_calls": 0,
+        "tool_failures": 0,
+    }
+
+    def total_latency_ms() -> int:
+        return int((time.monotonic() - run_started_monotonic) * 1000)
+
+    def metrics_snapshot() -> dict:
+        return {
+            "provider_calls": {
+                "total": metric_totals["provider_calls"],
+                "success": metric_totals["provider_success"],
+                "failed": metric_totals["provider_failed"],
+                "latency_ms_total": metric_totals["provider_latency_ms_total"],
+                "latency_ms_max": metric_totals["provider_latency_ms_max"],
+            },
+            "rate_limits": {"total": metric_totals["rate_limits"]},
+            "retries": {
+                "total": max(0, int(run.attempt_number or 1) - 1),
+                "attempt_number": int(run.attempt_number or 1),
+            },
+            "errors": {"total": metric_totals["errors"]},
+            "tool_calls": {
+                "total": metric_totals["tool_calls"],
+                "failed": metric_totals["tool_failures"],
+            },
+        }
 
     catalog = catalog or CatalogRegistry()
     try:
@@ -707,6 +821,43 @@ def execute_agent_run(
         evidence_refs = []
         usage_totals = {}
     final_response = None
+    stream_state = {
+        "buffer": "",
+        "last_flush": 0.0,
+        "received": 0,
+        "round_started": False,
+    }
+
+    def flush_stream(round_index: int, *, replace_round: bool | None = None) -> None:
+        buffer = stream_state["buffer"]
+        if not buffer:
+            return
+        replace = (
+            not stream_state["round_started"]
+            if replace_round is None
+            else replace_round
+        )
+        try:
+            observability.append_run_stream(
+                run_id=run.id,
+                delta=buffer,
+                round_index=round_index,
+                replace_round=replace,
+            )
+            stream_state["round_started"] = True
+        except Exception:
+            logger.exception("Failed to persist streamed model output.")
+        stream_state["buffer"] = ""
+        stream_state["last_flush"] = time.monotonic()
+
+    def handle_stream_delta(delta: str, round_index: int) -> None:
+        stream_state["buffer"] += delta
+        stream_state["received"] += len(delta)
+        if (
+            len(stream_state["buffer"]) >= 120
+            or time.monotonic() - stream_state["last_flush"] >= 0.25
+        ):
+            flush_stream(round_index)
 
     def persist_state(pending: dict | None = None) -> None:
         _persist_run_runtime_state(
@@ -958,6 +1109,8 @@ def execute_agent_run(
                         return run
 
             invocation = None
+            tool_started = time.monotonic()
+            metric_totals["tool_calls"] += 1
             try:
                 result = tool_executor.execute(inv_request)
                 if result.invocation_id:
@@ -1014,6 +1167,24 @@ def execute_agent_run(
                     "invocation_id": str(invocation.id) if invocation else None,
                 }
 
+            tool_failed = status != "succeeded"
+            if tool_failed:
+                metric_totals["tool_failures"] += 1
+            try:
+                observability.record_run_metrics(
+                    run_id=run.id,
+                    metrics_patch={
+                        "tool_calls": {
+                            "total": 1,
+                            "failed": 1 if tool_failed else 0,
+                            "latency_ms_total": int(
+                                (time.monotonic() - tool_started) * 1000
+                            ),
+                        }
+                    },
+                )
+            except Exception:
+                logger.exception("Failed to record tool metrics.")
             invocation_id = str(invocation.id) if invocation is not None else payload.get(
                 "invocation_id"
             )
@@ -1113,41 +1284,185 @@ def execute_agent_run(
                 ],
             )
         try:
-            response = _call_provider_with_controls(
-                provider,
-                request,
-                timeout_seconds=task.timeout_seconds,
-                poll_interval=poll_interval
-                or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
-                should_cancel=should_cancel,
-                shutdown_event=shutdown_event,
-            )
-        except AgentRunCancelled:
-            return agent_services.cancel_run(run_id=run.id)
-        except AgentRunInterrupted as exc:
-            return agent_services.interrupt_run(run_id=run.id, reason=str(exc))
-        except ProviderTimeoutError as exc:
-            return agent_services.timeout_run(run_id=run.id, error_message=str(exc))
-        except ProviderCapabilityError as exc:
+            observability.assert_budget_available(run.engagement)
+        except observability.BudgetExceededError as exc:
             return agent_services.fail_run(
-                run_id=run.id, error_message=f"Provider capability error: {exc}"
+                run_id=run.id,
+                error_message=str(exc),
+                usage=usage_totals,
+                metrics=metrics_snapshot(),
+                latency_ms=total_latency_ms(),
+            )
+        call_started = time.monotonic()
+        stream_state["round_started"] = False
+        stream_state["buffer"] = ""
+        use_stream = bool(
+            getattr(settings, "METIS_RUNTIME_LIVE_STREAMING", True)
+        ) and callable(getattr(provider, "complete_stream", None))
+        try:
+            if use_stream:
+                try:
+                    response = _call_provider_stream_with_controls(
+                        provider,
+                        replace(request, stream=True),
+                        timeout_seconds=task.timeout_seconds,
+                        poll_interval=poll_interval
+                        or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
+                        should_cancel=should_cancel,
+                        shutdown_event=shutdown_event,
+                        on_delta=lambda delta: handle_stream_delta(delta, round_index),
+                    )
+                    flush_stream(round_index)
+                except (AgentRunCancelled, AgentRunInterrupted, ProviderTimeoutError):
+                    raise
+                except ProviderRateLimitError:
+                    raise
+                except ProviderError:
+                    if stream_state["received"]:
+                        raise
+                    logger.warning(
+                        "Streaming provider call failed before any output; "
+                        "falling back to non-streaming completion."
+                    )
+                    stream_state["round_started"] = False
+                    response = _call_provider_with_controls(
+                        provider,
+                        request,
+                        timeout_seconds=task.timeout_seconds,
+                        poll_interval=poll_interval
+                        or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
+                        should_cancel=should_cancel,
+                        shutdown_event=shutdown_event,
+                    )
+            else:
+                response = _call_provider_with_controls(
+                    provider,
+                    request,
+                    timeout_seconds=task.timeout_seconds,
+                    poll_interval=poll_interval
+                    or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
+                    should_cancel=should_cancel,
+                    shutdown_event=shutdown_event,
+                )
+        except AgentRunCancelled:
+            metric_totals["provider_calls"] += 1
+            metric_totals["provider_failed"] += 1
+            metric_totals["errors"] += 1
+            return agent_services.cancel_run(
+                run_id=run.id,
+                usage=usage_totals,
+                metrics=metrics_snapshot(),
+                latency_ms=total_latency_ms(),
+            )
+        except AgentRunInterrupted as exc:
+            metric_totals["provider_calls"] += 1
+            metric_totals["provider_failed"] += 1
+            metric_totals["errors"] += 1
+            return agent_services.interrupt_run(
+                run_id=run.id,
+                reason=str(exc),
+                usage=usage_totals,
+                metrics=metrics_snapshot(),
+                latency_ms=total_latency_ms(),
+            )
+        except ProviderTimeoutError as exc:
+            metric_totals["provider_calls"] += 1
+            metric_totals["provider_failed"] += 1
+            metric_totals["errors"] += 1
+            return agent_services.timeout_run(
+                run_id=run.id,
+                error_message=sanitize_text(str(exc), max_length=2000),
+                usage=usage_totals,
+                metrics=metrics_snapshot(),
+                latency_ms=total_latency_ms(),
+            )
+        except ProviderRateLimitError as exc:
+            metric_totals["provider_calls"] += 1
+            metric_totals["provider_failed"] += 1
+            metric_totals["errors"] += 1
+            metric_totals["rate_limits"] += 1
+            return agent_services.fail_run(
+                run_id=run.id,
+                error_message=sanitize_text(
+                    f"Provider rate limit: {exc}", max_length=2000
+                ),
+                usage=usage_totals,
+                metrics=metrics_snapshot(),
+                latency_ms=total_latency_ms(),
+            )
+        except ProviderCapabilityError as exc:
+            metric_totals["provider_calls"] += 1
+            metric_totals["provider_failed"] += 1
+            metric_totals["errors"] += 1
+            return agent_services.fail_run(
+                run_id=run.id,
+                error_message=f"Provider capability error: {exc}",
+                usage=usage_totals,
+                metrics=metrics_snapshot(),
+                latency_ms=total_latency_ms(),
             )
         except ProviderError as exc:
+            metric_totals["provider_calls"] += 1
+            metric_totals["provider_failed"] += 1
+            metric_totals["errors"] += 1
             return agent_services.fail_run(
                 run_id=run.id,
                 error_message=f"Provider error: {type(exc).__name__}: {exc}",
+                usage=usage_totals,
+                metrics=metrics_snapshot(),
+                latency_ms=total_latency_ms(),
             )
         except Exception as exc:  # noqa: BLE001 - bounded failure with persisted reason
+            metric_totals["provider_calls"] += 1
+            metric_totals["provider_failed"] += 1
+            metric_totals["errors"] += 1
             return agent_services.fail_run(
                 run_id=run.id,
                 error_message=f"{type(exc).__name__}: {exc}",
+                usage=usage_totals,
+                metrics=metrics_snapshot(),
+                latency_ms=total_latency_ms(),
             )
 
+        provider_elapsed_ms = int((time.monotonic() - call_started) * 1000)
+        metric_totals["provider_calls"] += 1
+        metric_totals["provider_success"] += 1
+        metric_totals["provider_latency_ms_total"] += provider_elapsed_ms
+        metric_totals["provider_latency_ms_max"] = max(
+            metric_totals["provider_latency_ms_max"], provider_elapsed_ms
+        )
         final_response = response
         if response.usage is not None:
             for key, value in asdict(response.usage).items():
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     usage_totals[key] = usage_totals.get(key, 0) + int(value)
+        if not use_stream and response.content:
+            try:
+                observability.append_run_stream(
+                    run_id=run.id,
+                    delta=response.content,
+                    round_index=round_index,
+                    replace_round=True,
+                )
+            except Exception:
+                logger.exception("Failed to persist model response text.")
+        try:
+            observability.record_run_usage(
+                run_id=run.id,
+                usage=usage_totals,
+                latency_ms=total_latency_ms(),
+                metrics_patch={
+                    "provider_calls": {
+                        "total": 1,
+                        "success": 1,
+                        "failed": 0,
+                        "latency_ms_total": provider_elapsed_ms,
+                        "latency_ms_max": provider_elapsed_ms,
+                    }
+                },
+            )
+        except Exception:
+            logger.exception("Failed to persist incremental run usage metrics.")
 
         raw_calls = list(response.tool_calls or [])
         if not raw_calls:
@@ -1239,4 +1554,10 @@ def execute_agent_run(
         _clear_run_runtime_state(run)
     except Exception:
         logger.exception("Failed to clear transient run runtime state.")
-    return agent_services.complete_run(run_id=run.id, output=output, usage=usage)
+    return agent_services.complete_run(
+        run_id=run.id,
+        output=output,
+        usage=usage,
+        metrics=metrics_snapshot(),
+        latency_ms=total_latency_ms(),
+    )

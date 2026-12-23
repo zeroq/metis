@@ -278,6 +278,43 @@ document):
   filters and rendered on the Approvals page with rationale, targets, expected
   impact, constraints, and action fingerprint.
 
+### Agent observability, budgets, and streaming (#29)
+
+- Agent run usage, token counts, latency, provider/tool metrics, estimated cost
+  (USD), and bounded streamed output are persisted on `AgentRun` and surfaced at
+  `/api/engagements/<slug>/agent-runs/`, `.../<id>/` (with timeline),
+  `.../<id>/timeline/`, and the aggregated `.../observability/` summary.
+- Model pricing is configured via `METIS_PROVIDER_PRICING_JSON` (keys:
+  `provider/model`, `model`, `provider`, `default`) with conservative defaults
+  for `gpt-4o-mini` and `gpt-4o`. Costs are estimates only.
+- Engagement token/cost budgets live at `/api/engagements/<slug>/agent-budget/`
+  (`GET`/`PUT`/`POST`). Threshold alerts are deduplicated per budget version;
+  hard-stop budgets block further model calls in the runtime worker before any
+  provider request.
+- Operators with task-management permission can cancel or requeue runs via
+  `.../agent-runs/<id>/cancel/` and `.../requeue/`. Streamed output uses
+  `complete_stream()` when `METIS_RUNTIME_LIVE_STREAMING=True`, falling back to
+  non-streaming completion, with `METIS_RUNTIME_MAX_TOOL_ROUNDS` bounding tool
+  rounds. The UI exposes these controls on the Agent runs page.
+
+### Message routing, planning, and conflicts (#30)
+
+- Structured messages can target agents, roles, humans, threads, or mentions.
+  Recipient resolution persists idempotent `MessageRoute` rows and records
+  orchestration decisions; routes are exposed at
+  `/api/engagements/<slug>/message-routes/` and embedded on message responses.
+  Messages are sent/listed at `/api/engagements/<slug>/messages/`.
+- Dependency-aware engagement plans are created at `/api/engagements/<slug>/plans/`
+  and materialize idempotent tasks with approval checkpoints. Plan-step
+  approvals resume only the gated branch after a human decision.
+- Contradictory validation results and unresolved challenges create deduplicated
+  `Conflict` records at `/api/engagements/<slug>/conflicts/`. Escalations raise
+  an explicit `HUMAN_ATTENTION` approval; resolutions are recorded with
+  rationale at `.../conflicts/<id>/resolve/`.
+- Orchestration rationale is visible at
+  `/api/engagements/<slug>/orchestration-decisions/` and the Collaboration
+  routing page. All transitions also emit durable events and audit entries.
+
 Frontend API contracts mirror these serializers in
 `frontend/src/types/api.ts`; update backend contracts, frontend types, and tests
 together.

@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -151,6 +152,31 @@ METIS_PROVIDER_TIMEOUT_SECONDS = float(
 METIS_APPROVAL_TTL_SECONDS = float(
     os.environ.get("METIS_APPROVAL_TTL_SECONDS", "86400")
 )
+
+# Model provider pricing for agent run cost accounting (#29). Keys are
+# "provider/model", "model", "provider", or "default"; each value provides
+# input_per_million and output_per_million (list-price estimates only).
+_METIS_PROVIDER_PRICING_ENV = os.environ.get("METIS_PROVIDER_PRICING_JSON", "")
+try:
+    METIS_PROVIDER_PRICING = (
+        json.loads(_METIS_PROVIDER_PRICING_ENV)
+        if _METIS_PROVIDER_PRICING_ENV
+        else {}
+    )
+except json.JSONDecodeError:
+    METIS_PROVIDER_PRICING = {}
+
+
+# Live streaming output from provider complete_stream() for run observability.
+METIS_RUNTIME_LIVE_STREAMING = os.environ.get(
+    "METIS_RUNTIME_LIVE_STREAMING", "True"
+).lower() == "true"
+
+# Maximum tool call rounds per agent run (bounded autonomy).
+METIS_RUNTIME_MAX_TOOL_ROUNDS = int(
+    os.environ.get("METIS_RUNTIME_MAX_TOOL_ROUNDS", "6")
+)
+
 
 # Tool execution hardening (Sections 8.3)
 METIS_TOOL_DOCKER_BIN = os.environ.get("METIS_TOOL_DOCKER_BIN", "docker")

@@ -1,4 +1,13 @@
-from apps.agents.views import AgentMessageViewSet, OrchestrationDecisionViewSet
+from apps.agents.views import (
+    AgentBudgetView,
+    AgentMessageViewSet,
+    AgentObservabilityView,
+    AgentRunViewSet,
+    ConflictViewSet,
+    EngagementPlanViewSet,
+    MessageRouteViewSet,
+    OrchestrationDecisionViewSet,
+)
 from apps.approvals.views import ApprovalRequestViewSet
 from apps.engagements.views import (
     AuditEventViewSet,
@@ -57,10 +66,22 @@ task_list = TaskViewSet.as_view({"get": "list", "post": "create"})
 task_detail = TaskViewSet.as_view(
     {"get": "retrieve", "put": "update", "patch": "partial_update"}
 )
-message_list = AgentMessageViewSet.as_view({"get": "list"})
+message_list = AgentMessageViewSet.as_view({"get": "list", "post": "create"})
 message_detail = AgentMessageViewSet.as_view({"get": "retrieve"})
+message_route_list = MessageRouteViewSet.as_view({"get": "list"})
+message_route_detail = MessageRouteViewSet.as_view({"get": "retrieve"})
 orchestration_list = OrchestrationDecisionViewSet.as_view({"get": "list"})
 orchestration_detail = OrchestrationDecisionViewSet.as_view({"get": "retrieve"})
+agent_run_list = AgentRunViewSet.as_view({"get": "list"})
+agent_run_detail = AgentRunViewSet.as_view({"get": "retrieve"})
+agent_run_cancel = AgentRunViewSet.as_view({"post": "cancel"})
+agent_run_requeue = AgentRunViewSet.as_view({"post": "requeue"})
+agent_run_timeline = AgentRunViewSet.as_view({"get": "timeline"})
+plan_list = EngagementPlanViewSet.as_view({"get": "list", "post": "create"})
+plan_detail = EngagementPlanViewSet.as_view({"get": "retrieve"})
+conflict_list = ConflictViewSet.as_view({"get": "list"})
+conflict_detail = ConflictViewSet.as_view({"get": "retrieve"})
+conflict_resolve = ConflictViewSet.as_view({"post": "resolve"})
 report_list = ReportViewSet.as_view({"get": "list", "post": "create"})
 report_detail = ReportViewSet.as_view({"get": "retrieve"})
 report_export = ReportViewSet.as_view({"get": "export"})
@@ -224,6 +245,76 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/messages/<uuid:pk>/",
         message_detail,
         name="engagement-agent-message-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/message-routes/",
+        message_route_list,
+        name="engagement-message-route-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/message-routes/<uuid:pk>/",
+        message_route_detail,
+        name="engagement-message-route-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/agent-runs/",
+        agent_run_list,
+        name="engagement-agent-run-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/agent-runs/observability/",
+        AgentObservabilityView.as_view(),
+        name="engagement-agent-observability",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/agent-runs/<uuid:pk>/",
+        agent_run_detail,
+        name="engagement-agent-run-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/agent-runs/<uuid:pk>/cancel/",
+        agent_run_cancel,
+        name="engagement-agent-run-cancel",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/agent-runs/<uuid:pk>/requeue/",
+        agent_run_requeue,
+        name="engagement-agent-run-requeue",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/agent-runs/<uuid:pk>/timeline/",
+        agent_run_timeline,
+        name="engagement-agent-run-timeline",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/agent-budget/",
+        AgentBudgetView.as_view(),
+        name="engagement-agent-budget",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/plans/",
+        plan_list,
+        name="engagement-plan-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/plans/<uuid:pk>/",
+        plan_detail,
+        name="engagement-plan-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/conflicts/",
+        conflict_list,
+        name="engagement-conflict-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/conflicts/<uuid:pk>/",
+        conflict_detail,
+        name="engagement-conflict-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/conflicts/<uuid:pk>/resolve/",
+        conflict_resolve,
+        name="engagement-conflict-resolve",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/orchestration-decisions/",

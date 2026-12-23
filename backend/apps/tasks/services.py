@@ -12,7 +12,13 @@ from rest_framework.exceptions import ValidationError
 from .models import Task
 
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
-    Task.Status.QUEUED: frozenset({Task.Status.CLAIMED, Task.Status.CANCELLED}),
+    Task.Status.QUEUED: frozenset(
+        {
+            Task.Status.CLAIMED,
+            Task.Status.WAITING_FOR_APPROVAL,
+            Task.Status.CANCELLED,
+        }
+    ),
     Task.Status.CLAIMED: frozenset(
         {Task.Status.RUNNING, Task.Status.QUEUED, Task.Status.FAILED, Task.Status.CANCELLED}
     ),
@@ -30,7 +36,12 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
         {Task.Status.RUNNING, Task.Status.FAILED, Task.Status.CANCELLED}
     ),
     Task.Status.WAITING_FOR_APPROVAL: frozenset(
-        {Task.Status.RUNNING, Task.Status.FAILED, Task.Status.CANCELLED}
+        {
+            Task.Status.RUNNING,
+            Task.Status.QUEUED,
+            Task.Status.FAILED,
+            Task.Status.CANCELLED,
+        }
     ),
     Task.Status.COMPLETED: frozenset(),
     Task.Status.FAILED: frozenset(),

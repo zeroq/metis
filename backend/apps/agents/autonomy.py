@@ -2598,11 +2598,21 @@ def process_engagement_workflow(
 
     expired = expire_stale_approvals()
     attention = process_attention_requests(engagement=engagement)
+    from .conflicts import detect_conflicts
+    from .planner import sync_plans
+    from .routing import process_message_routes
+
+    routed = process_message_routes(engagement=engagement)
+    plans = sync_plans(engagement=engagement)
+    conflicts = detect_conflicts(engagement=engagement)
     return {
         "observations": observations,
         "findings": findings,
         "attention": attention,
         "expired_approvals": expired,
+        "message_routes": routed,
+        "plans": plans,
+        "conflicts": conflicts,
     }
 
 

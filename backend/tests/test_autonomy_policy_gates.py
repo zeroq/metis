@@ -353,7 +353,11 @@ def test_report_release_gate_blocks_export_until_approved(
     assert exported.status_code == 200
     assert exported["Content-Type"].startswith("text/markdown")
     assert "Gated Report" in exported.content.decode("utf-8")
-    assert OrchestrationDecision.objects.filter(engagement=engagement).count() == 0
+    # Report release must not enqueue orchestration work. Approval messages are
+    # now durably routed (#30), so only MESSAGE_ROUTED decisions are allowed.
+    assert not OrchestrationDecision.objects.filter(engagement=engagement).exclude(
+        action=OrchestrationDecision.Action.MESSAGE_ROUTED
+    ).exists()
 
 
 def test_human_attention_request_for_agent_questions_has_timeout(

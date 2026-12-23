@@ -749,6 +749,36 @@ def decide_approval_request(
                 task_id=resolved.task_id,
                 agent_run_id=resolved.agent_run_id,
             )
+    # Plan checkpoints and conflict escalations are bound to specific durable
+    # records via provenance; resolve only that affected branch.
+    provenance = resolved.provenance if isinstance(resolved.provenance, dict) else {}
+    try:
+        if provenance.get("source") == "plan_step":
+            from apps.agents import planner
+
+            planner.resolve_plan_step_approval(approval=resolved, actor=actor)
+        elif provenance.get("source") == "conflict_escalation":
+            from apps.agents import conflicts
+
+            conflicts.resolve_conflict_escalation(approval=resolved, actor=actor)
+    except Exception as exc:  # noqa: BLE001 - decision remains recorded
+        record_event(
+            engagement=resolved.engagement,
+            event_type="approval.gate_failed",
+            actor=actor,
+            payload={
+                "approval_id": str(resolved.id),
+                "action_type": resolved.action_type,
+                "source": provenance.get("source"),
+                "error": f"{type(exc).__name__}: {exc}"[:500],
+                "summary": (
+                    f"Approval {resolved.id} decision was recorded but its "
+                    "workflow branch could not be resumed automatically."
+                ),
+            },
+            task_id=resolved.task_id,
+            agent_run_id=resolved.agent_run_id,
+        )
     return resolved
 
 
@@ -822,6 +852,27 @@ def expire_stale_approvals(*, now=None, limit: int = 100) -> list[str]:
             request.status = ApprovalRequest.Status.EXPIRED
             request.decided_at = stamp
             request.save(update_fields=["status", "decided_at", "updated_at"])
+            provenance = (
+                request.provenance if isinstance(request.provenance, dict) else {}
+            )
+            if provenance.get("source") == "plan_step":
+                try:
+                    from apps.agents import planner
+
+                    planner.resolve_plan_step_approval(
+                        approval=request, actor=None
+                    )
+                except Exception:  # noqa: BLE001 - expiry remains recorded
+                    pass
+            elif provenance.get("source") == "conflict_escalation":
+                try:
+                    from apps.agents import conflicts
+
+                    conflicts.resolve_conflict_escalation(
+                        approval=request, actor=None
+                    )
+                except Exception:  # noqa: BLE001 - expiry remains recorded
+                    pass
             and_expected = request.task is not None and request.task.status == Task.Status.WAITING_FOR_APPROVAL
             if and_expected:
                 _transition_waiting_task(

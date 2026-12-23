@@ -2,12 +2,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { metisApi } from "../services/metisApi";
 import type {
+  AgentMessageCreateInput,
   ApprovalCreateInput,
+  BudgetUpdateInput,
+  ConflictResolveInput,
   CreateEngagementInput,
   EndpointCreateInput,
   EvidenceCreateInput,
   FindingCreateInput,
   FindingTransitionInput,
+  EngagementPlanCreateInput,
   KnowledgeCreateInput,
   KnowledgeReviewInput,
   LoginInput,
@@ -45,6 +49,52 @@ export const queryKeys = {
   knowledgeProposals: (slug: string) =>
     ["engagements", slug, "knowledge-proposals"] as const,
   knowledgeEntries: ["knowledge", "entries"] as const,
+  agentRuns: (
+    slug: string,
+    filters: { status?: string; task?: string; agent_role?: string } = {},
+  ) =>
+    [
+      "engagements",
+      slug,
+      "agent-runs",
+      {
+        status: filters.status ?? null,
+        task: filters.task ?? null,
+        agent_role: filters.agent_role ?? null,
+      },
+    ] as const,
+  agentRun: (slug: string, runId: string) =>
+    ["engagements", slug, "agent-run", runId] as const,
+  agentObservability: (slug: string) =>
+    ["engagements", slug, "agent-observability"] as const,
+  agentBudget: (slug: string) => ["engagements", slug, "agent-budget"] as const,
+  messages: (
+    slug: string,
+    filters: {
+      message_type?: string;
+      task?: string;
+      recipient_role?: string;
+      thread_id?: string;
+    } = {},
+  ) =>
+    [
+      "engagements",
+      slug,
+      "messages",
+      {
+        message_type: filters.message_type ?? null,
+        task: filters.task ?? null,
+        recipient_role: filters.recipient_role ?? null,
+        thread_id: filters.thread_id ?? null,
+      },
+    ] as const,
+  messageRoutes: (slug: string, status?: string) =>
+    ["engagements", slug, "message-routes", { status: status ?? null }] as const,
+  plans: (slug: string) => ["engagements", slug, "plans"] as const,
+  conflicts: (slug: string, status?: string) =>
+    ["engagements", slug, "conflicts", { status: status ?? null }] as const,
+  orchestrationDecisions: (slug: string) =>
+    ["engagements", slug, "orchestration-decisions"] as const,
 };
 
 export function useSession() {
@@ -560,5 +610,189 @@ export function useKnowledgeEntries() {
   return useQuery({
     queryKey: queryKeys.knowledgeEntries,
     queryFn: () => metisApi.listKnowledgeEntries(),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Agent run observability and budgets (#29)
+// ---------------------------------------------------------------------------
+
+export function useAgentRuns(
+  slug: string,
+  filters: { status?: string; task?: string; agent_role?: string } = {},
+  options: { refetchInterval?: number | false } = {},
+) {
+  return useQuery({
+    queryKey: queryKeys.agentRuns(slug, filters),
+    queryFn: () => metisApi.listAgentRuns(slug, filters),
+    enabled: Boolean(slug),
+    refetchInterval: options.refetchInterval,
+  });
+}
+
+export function useAgentRun(slug: string, runId: string) {
+  return useQuery({
+    queryKey: queryKeys.agentRun(slug, runId),
+    queryFn: () => metisApi.getAgentRun(slug, runId),
+    enabled: Boolean(slug && runId),
+  });
+}
+
+export function useAgentObservability(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.agentObservability(slug),
+    queryFn: () => metisApi.getAgentObservability(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useAgentBudget(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.agentBudget(slug),
+    queryFn: () => metisApi.getAgentBudget(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+function invalidateRunViews(
+  client: ReturnType<typeof useQueryClient>,
+  slug: string,
+) {
+  void client.invalidateQueries({ queryKey: ["engagements", slug, "agent-runs"] });
+  void client.invalidateQueries({ queryKey: ["engagements", slug, "agent-run"] });
+  void client.invalidateQueries({ queryKey: queryKeys.agentObservability(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.agentBudget(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+}
+
+export function useUpdateAgentBudget(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: BudgetUpdateInput) =>
+      metisApi.updateAgentBudget(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.agentBudget(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.agentObservability(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useCancelAgentRun(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ runId, rationale = "" }: { runId: string; rationale?: string }) =>
+      metisApi.cancelAgentRun(slug, runId, rationale),
+    onSuccess: () => invalidateRunViews(client, slug),
+  });
+}
+
+export function useRequeueAgentRun(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ runId, rationale = "" }: { runId: string; rationale?: string }) =>
+      metisApi.requeueAgentRun(slug, runId, rationale),
+    onSuccess: () => invalidateRunViews(client, slug),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Collaboration routing, plans, conflicts, and orchestration (#30)
+// ---------------------------------------------------------------------------
+
+export function useMessages(
+  slug: string,
+  filters: {
+    message_type?: string;
+    task?: string;
+    recipient_role?: string;
+    thread_id?: string;
+  } = {},
+) {
+  return useQuery({
+    queryKey: queryKeys.messages(slug, filters),
+    queryFn: () => metisApi.listMessages(slug, filters),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useCreateMessage(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: AgentMessageCreateInput) =>
+      metisApi.createMessage(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["engagements", slug, "messages"] });
+      void client.invalidateQueries({ queryKey: ["engagements", slug, "message-routes"] });
+    },
+  });
+}
+
+export function useMessageRoutes(slug: string, status?: string) {
+  return useQuery({
+    queryKey: queryKeys.messageRoutes(slug, status),
+    queryFn: () => metisApi.listMessageRoutes(slug, { status }),
+    enabled: Boolean(slug),
+  });
+}
+
+export function usePlans(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.plans(slug),
+    queryFn: () => metisApi.listPlans(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useCreatePlan(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: EngagementPlanCreateInput) =>
+      metisApi.createPlan(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.plans(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useConflicts(slug: string, status?: string) {
+  return useQuery({
+    queryKey: queryKeys.conflicts(slug, status),
+    queryFn: () => metisApi.listConflicts(slug, { status }),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useResolveConflict(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      conflictId,
+      input,
+    }: {
+      conflictId: string;
+      input: ConflictResolveInput;
+    }) => metisApi.resolveConflict(slug, conflictId, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["engagements", slug, "conflicts"] });
+      void client.invalidateQueries({ queryKey: queryKeys.approvals(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useOrchestrationDecisions(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.orchestrationDecisions(slug),
+    queryFn: () => metisApi.listOrchestrationDecisions(slug),
+    enabled: Boolean(slug),
   });
 }

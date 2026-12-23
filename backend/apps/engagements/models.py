@@ -199,6 +199,13 @@ class EngagementAuditEvent(models.Model):
         KNOWLEDGE_SUBMITTED = "KNOWLEDGE_SUBMITTED", "Knowledge proposal submitted"
         KNOWLEDGE_REVIEWED = "KNOWLEDGE_REVIEWED", "Knowledge proposal reviewed"
         KNOWLEDGE_PUBLISHED = "KNOWLEDGE_PUBLISHED", "Knowledge entry published"
+        AGENT_RUN_CANCELLED = "AGENT_RUN_CANCELLED", "Agent run cancelled"
+        AGENT_RUN_REQUEUED = "AGENT_RUN_REQUEUED", "Agent run requeued"
+        BUDGET_UPDATED = "BUDGET_UPDATED", "Agent budget updated"
+        BUDGET_ALERT = "BUDGET_ALERT", "Agent budget alert"
+        PLAN_CREATED = "PLAN_CREATED", "Engagement plan created"
+        CONFLICT_DETECTED = "CONFLICT_DETECTED", "Conflict detected"
+        CONFLICT_RESOLVED = "CONFLICT_RESOLVED", "Conflict resolved"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     engagement = models.ForeignKey(

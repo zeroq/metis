@@ -1,6 +1,7 @@
 """Agent runs, structured collaboration messages, and runtime lifecycle services."""
 
 import json
+import logging
 import time
 import uuid
 from datetime import timedelta
@@ -20,7 +21,10 @@ from jsonschema import Draft202012Validator
 from jsonschema import ValidationError as JsonSchemaValidationError
 from rest_framework.exceptions import ValidationError
 
-from .models import AgentMessage, AgentRun
+from . import observability
+from .models import AgentMessage, AgentRun, OrchestrationDecision
+
+logger = logging.getLogger("metis.agents")
 
 MESSAGE_SCHEMA_PATH = (
     Path(__file__).resolve().parents[3] / "schemas" / "agent-message.schema.json"
@@ -100,6 +104,12 @@ def message_to_dict(message: AgentMessage) -> dict:
         "sender": message.sender_name,
         "recipient_type": message.recipient_type,
         "recipient": message.recipient,
+        "recipient_role": message.recipient_role,
+        "thread_id": message.thread_id,
+        "mentions": list(message.mentions or []),
+        "parent_message_id": (
+            str(message.parent_message_id) if message.parent_message_id else None
+        ),
         "message_type": message.message_type,
         "schema_version": message.schema_version,
         "payload": message.payload,
@@ -122,9 +132,14 @@ def record_agent_message(
     sender_name: str = "",
     recipient_type: str = AgentMessage.RecipientType.BROADCAST,
     recipient: str = "",
+    recipient_role: str = "",
+    thread_id: str = "",
+    mentions: list[str] | None = None,
+    parent_message: AgentMessage | None = None,
     correlation_id: str | None = None,
     dedupe: bool = False,
     additional_events: list[dict] | None = None,
+    route_message: bool = True,
 ) -> AgentMessage:
     """Validate and persist a typed message, emitting a durable outbox event.
 
@@ -142,6 +157,36 @@ def record_agent_message(
         raise ValidationError({"sender_type": "Invalid sender type."})
     if recipient_type not in AgentMessage.RecipientType.values:
         raise ValidationError({"recipient_type": "Invalid recipient type."})
+    if parent_message is not None and parent_message.engagement_id != engagement.id:
+        raise ValidationError(
+            {"parent_message": "Parent message must belong to the same engagement."}
+        )
+    if mentions is None:
+        mentions = []
+    if not isinstance(mentions, list) or any(
+        not isinstance(item, str) or not item.strip() for item in mentions
+    ):
+        raise ValidationError(
+            {"mentions": "Mentions must be a list of non-empty recipient names."}
+        )
+    clean_mentions = list(
+        dict.fromkeys(item.strip()[:80] for item in mentions if item.strip())
+    )[:20]
+    clean_role = (recipient_role or "").strip()[:40]
+    clean_recipient = (recipient or "").strip()[:160]
+    if recipient_type == AgentMessage.RecipientType.ROLE:
+        if not clean_role:
+            clean_role = clean_recipient
+        if not clean_role:
+            raise ValidationError(
+                {"recipient_role": "A recipient role is required for ROLE messages."}
+            )
+        clean_recipient = clean_recipient or clean_role
+    clean_thread = (thread_id or "").strip()[:64]
+    if not clean_thread and parent_message is not None:
+        clean_thread = parent_message.thread_id or str(parent_message.id)
+    if not clean_thread and clean_mentions:
+        clean_thread = ""
 
     clean_payload = sanitize_data(payload)
     if not isinstance(clean_payload, dict):
@@ -187,7 +232,11 @@ def record_agent_message(
                 sender_actor=actor,
                 sender_name=resolved_sender,
                 recipient_type=recipient_type,
-                recipient=(recipient or "").strip()[:160],
+                recipient=clean_recipient,
+                recipient_role=clean_role,
+                thread_id=clean_thread,
+                mentions=clean_mentions,
+                parent_message=parent_message,
                 message_type=message_type,
                 schema_version=schema_version,
                 payload=clean_payload,
@@ -205,6 +254,14 @@ def record_agent_message(
                     "sender": message.sender_name,
                     "recipient_type": message.recipient_type,
                     "recipient": message.recipient,
+                    "recipient_role": message.recipient_role,
+                    "thread_id": message.thread_id,
+                    "mentions": clean_mentions,
+                    "parent_message_id": (
+                        str(message.parent_message_id)
+                        if message.parent_message_id
+                        else None
+                    ),
                     "payload": message.payload,
                     "summary": f"{message.message_type} from {message.sender_name}",
                 },
@@ -233,6 +290,14 @@ def record_agent_message(
                     finding_id=finding_id,
                     agent_run_id=agent_run.id if agent_run is not None else None,
                 )
+            if route_message:
+                from .routing import should_route_message, route_message as route_one
+
+                if should_route_message(message):
+                    try:
+                        route_one(message=message)
+                    except Exception:
+                        logger.exception("Failed to route structured agent message.")
             return message
 
     return _with_sqlite_lock_retries(persist)
@@ -778,6 +843,8 @@ def _finish_run(
     usage: dict | None = None,
     error_message: str = "",
     retryable: bool = False,
+    metrics: dict | None = None,
+    latency_ms: int | None = None,
     now=None,
 ) -> AgentRun:
     def finish():
@@ -791,20 +858,67 @@ def _finish_run(
             run.status = run_status
             run.finished_at = stamp
             run.error_message = error_text
+            update_fields = [
+                "status",
+                "finished_at",
+                "error_message",
+                "updated_at",
+            ]
             if output is not None:
                 run.output = sanitize_data(output)
+                update_fields.append("output")
             if usage is not None:
                 run.usage = sanitize_data(usage)
-            run.save(
-                update_fields=[
-                    "status",
-                    "finished_at",
-                    "error_message",
-                    "output",
-                    "usage",
-                    "updated_at",
-                ]
-            )
+                counts = observability.extract_token_counts(run.usage)
+                run.prompt_tokens = counts["prompt"]
+                run.completion_tokens = counts["completion"]
+                run.total_tokens = counts["total"]
+                run.estimated_cost_usd = observability.estimate_cost(
+                    provider=run.provider,
+                    model=run.model,
+                    prompt_tokens=counts["prompt"],
+                    completion_tokens=counts["completion"],
+                )
+                update_fields.extend(
+                    [
+                        "usage",
+                        "prompt_tokens",
+                        "completion_tokens",
+                        "total_tokens",
+                        "estimated_cost_usd",
+                    ]
+                )
+            if latency_ms is not None:
+                run.latency_ms = int(latency_ms)
+                update_fields.append("latency_ms")
+            if metrics:
+                merged_metrics = dict(run.metrics or {})
+                for key, value in sanitize_data(metrics).items():
+                    if key in (
+                        "provider_calls",
+                        "tool_calls",
+                        "retries",
+                        "rate_limits",
+                        "errors",
+                    ) and isinstance(value, dict) and isinstance(merged_metrics.get(key), dict):
+                        target = dict(merged_metrics[key])
+                        target.update(value)
+                        merged_metrics[key] = target
+                    else:
+                        merged_metrics[key] = value
+                rates = observability.pricing_for(run.provider, run.model)
+                merged_metrics["pricing"] = {
+                    "input_per_million": str(
+                        rates["input_per_token"] * 1_000_000
+                    ),
+                    "output_per_million": str(
+                        rates["output_per_token"] * 1_000_000
+                    ),
+                    "source": rates["source"],
+                }
+                run.metrics = merged_metrics
+                update_fields.append("metrics")
+            run.save(update_fields=list(dict.fromkeys(update_fields)))
 
             if task.status == Task.Status.CANCELLED:
                 # A human cancelled the task while the provider call was in flight.
@@ -900,6 +1014,11 @@ def _finish_run(
                     "will_retry": will_retry,
                     "output": run.output,
                     "usage": run.usage,
+                    "prompt_tokens": run.prompt_tokens,
+                    "completion_tokens": run.completion_tokens,
+                    "total_tokens": run.total_tokens,
+                    "estimated_cost_usd": str(run.estimated_cost_usd),
+                    "latency_ms": run.latency_ms,
                     "error": run.error_message,
                     "summary": summary,
                 },
@@ -909,10 +1028,25 @@ def _finish_run(
             )
             return run
 
-    return _with_sqlite_lock_retries(finish)
+    result = _with_sqlite_lock_retries(finish)
+    if result is not None:
+        try:
+            observability.evaluate_budget(
+                result.engagement, trigger=f"run_{run_status.lower()}"
+            )
+        except Exception:
+            logger.exception("Failed to evaluate engagement budget after run finish.")
+    return result
 
 
-def complete_run(*, run_id, output: dict | None = None, usage: dict | None = None) -> AgentRun:
+def complete_run(
+    *,
+    run_id,
+    output: dict | None = None,
+    usage: dict | None = None,
+    metrics: dict | None = None,
+    latency_ms: int | None = None,
+) -> AgentRun:
     return _finish_run(
         run_id=run_id,
         run_status=AgentRun.Status.COMPLETED,
@@ -920,22 +1054,42 @@ def complete_run(*, run_id, output: dict | None = None, usage: dict | None = Non
         outcome="completed",
         output=output or {},
         usage=usage or {},
+        metrics=metrics,
+        latency_ms=latency_ms,
     )
 
 
-def fail_run(*, run_id, error_message: str, output: dict | None = None) -> AgentRun:
+def fail_run(
+    *,
+    run_id,
+    error_message: str,
+    output: dict | None = None,
+    usage: dict | None = None,
+    metrics: dict | None = None,
+    latency_ms: int | None = None,
+) -> AgentRun:
     return _finish_run(
         run_id=run_id,
         run_status=AgentRun.Status.FAILED,
         event_type="agent_run.failed",
         outcome="failed",
         output=output or {},
+        usage=usage,
         error_message=error_message,
         retryable=True,
+        metrics=metrics,
+        latency_ms=latency_ms,
     )
 
 
-def timeout_run(*, run_id, error_message: str = "Agent run timed out.") -> AgentRun:
+def timeout_run(
+    *,
+    run_id,
+    error_message: str = "Agent run timed out.",
+    usage: dict | None = None,
+    metrics: dict | None = None,
+    latency_ms: int | None = None,
+) -> AgentRun:
     return _finish_run(
         run_id=run_id,
         run_status=AgentRun.Status.TIMED_OUT,
@@ -943,10 +1097,20 @@ def timeout_run(*, run_id, error_message: str = "Agent run timed out.") -> Agent
         outcome="timed out",
         error_message=error_message,
         retryable=True,
+        usage=usage,
+        metrics=metrics,
+        latency_ms=latency_ms,
     )
 
 
-def cancel_run(*, run_id, error_message: str = "Task was cancelled.") -> AgentRun:
+def cancel_run(
+    *,
+    run_id,
+    error_message: str = "Task was cancelled.",
+    usage: dict | None = None,
+    metrics: dict | None = None,
+    latency_ms: int | None = None,
+) -> AgentRun:
     return _finish_run(
         run_id=run_id,
         run_status=AgentRun.Status.CANCELLED,
@@ -954,10 +1118,20 @@ def cancel_run(*, run_id, error_message: str = "Task was cancelled.") -> AgentRu
         outcome="cancelled",
         error_message=error_message,
         retryable=False,
+        usage=usage,
+        metrics=metrics,
+        latency_ms=latency_ms,
     )
 
 
-def interrupt_run(*, run_id, reason: str = "Worker interrupted.") -> AgentRun:
+def interrupt_run(
+    *,
+    run_id,
+    reason: str = "Worker interrupted.",
+    usage: dict | None = None,
+    metrics: dict | None = None,
+    latency_ms: int | None = None,
+) -> AgentRun:
     return _finish_run(
         run_id=run_id,
         run_status=AgentRun.Status.INTERRUPTED,
@@ -965,6 +1139,9 @@ def interrupt_run(*, run_id, reason: str = "Worker interrupted.") -> AgentRun:
         outcome="interrupted",
         error_message=reason,
         retryable=True,
+        usage=usage,
+        metrics=metrics,
+        latency_ms=latency_ms,
     )
 
 

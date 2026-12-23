@@ -156,6 +156,22 @@ export function EngagementDetailPage() {
             <Link
               to={`/engagements/${encodeURIComponent(
                 engagementQuery.data.slug,
+              )}/agent-runs`}
+              className={buttonClassName("secondary")}
+            >
+              Agent runs
+            </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
+              )}/collaboration`}
+              className={buttonClassName("secondary")}
+            >
+              Collaboration routing
+            </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
               )}/reports`}
               className={buttonClassName("secondary")}
             >

@@ -636,3 +636,314 @@ export interface KnowledgeReviewInput {
   decision: "APPROVE" | "REJECT" | "REQUEST_CHANGES";
   rationale?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Agent runs, observability, and budgets (#29)
+// ---------------------------------------------------------------------------
+
+export type AgentRunStatus =
+  | "CLAIMED"
+  | "RUNNING"
+  | "WAITING_FOR_INPUT"
+  | "WAITING_FOR_APPROVAL"
+  | "COMPLETED"
+  | "FAILED"
+  | "TIMED_OUT"
+  | "INTERRUPTED"
+  | "CANCELLED";
+
+export interface RunTimelineEntry {
+  kind: "event" | "tool";
+  id: string;
+  event_type: string;
+  timestamp: string;
+  summary: string;
+  data: Record<string, unknown>;
+}
+
+export interface AgentRun {
+  id: string;
+  engagement_id: string;
+  task_id: string | null;
+  task_title: string | null;
+  agent_id: string;
+  agent_version: string;
+  agent_commit_hash: string;
+  agent_role: string;
+  provider: string;
+  model: string;
+  status: AgentRunStatus;
+  attempt_number: number;
+  worker_id: string;
+  correlation_id: string;
+  metadata: Record<string, unknown>;
+  output: Record<string, unknown>;
+  usage: Record<string, unknown>;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: string;
+  latency_ms: number | null;
+  metrics: Record<string, unknown>;
+  stream_text: string | null;
+  error_message: string;
+  lease_expires_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
+  timeline: RunTimelineEntry[] | null;
+  can_cancel: boolean;
+  can_requeue: boolean;
+}
+
+export interface BudgetAlert {
+  id: string;
+  engagement_id?: string;
+  budget_id?: string;
+  kind: string;
+  message: string;
+  token_usage: number;
+  cost_usage_usd: string;
+  token_budget: number | null;
+  cost_budget_usd: string | null;
+  created_at: string;
+}
+
+export interface BudgetUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: string;
+}
+
+export interface BudgetSnapshot {
+  configured: boolean;
+  budget_id: string | null;
+  updated_at: string | null;
+  token_budget: number | null;
+  cost_budget_usd: string | null;
+  alert_threshold_percent: number | null;
+  hard_stop: boolean;
+  token_percent: number | null;
+  cost_percent: number | null;
+  token_exceeded: boolean;
+  cost_exceeded: boolean;
+  token_threshold_reached: boolean;
+  cost_threshold_reached: boolean;
+  exceeded: boolean;
+  threshold_reached: boolean;
+  blocked: boolean;
+  usage: BudgetUsage;
+  alerts: BudgetAlert[];
+}
+
+export interface BudgetUpdateInput {
+  token_budget?: number | null;
+  cost_budget_usd?: string | number | null;
+  alert_threshold_percent?: number;
+  hard_stop?: boolean;
+  rationale?: string;
+}
+
+export interface PerAgentObservability {
+  agent_id: string;
+  agent_role: string;
+  run_count: number;
+  completed: number;
+  failed: number;
+  total_tokens: number;
+  estimated_cost_usd: string;
+  provider_calls: number;
+  rate_limits: number;
+}
+
+export interface ObservabilitySummary {
+  engagement_id: string;
+  run_counts: Record<string, number>;
+  total_runs: number;
+  latency_ms: {
+    average: number | null;
+    max: number | null;
+    min: number | null;
+    samples: number;
+  };
+  usage: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    estimated_cost_usd: string;
+    cost_per_token_usd: string | null;
+  };
+  metrics: {
+    provider_calls: number;
+    provider_retries: number;
+    rate_limits: number;
+    tool_calls: number;
+    tool_failures: number;
+    errors: number;
+    provider_latency_ms: number;
+  };
+  per_agent: PerAgentObservability[];
+  budget: BudgetSnapshot;
+  pricing_configured: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Collaboration routing, planning, and conflicts (#30)
+// ---------------------------------------------------------------------------
+
+export type MessageRecipientType =
+  | "BROADCAST"
+  | "AGENT"
+  | "ROLE"
+  | "HUMAN"
+  | "ENGAGEMENT";
+
+export interface AgentMessageRoute {
+  id: string;
+  recipient_type: string;
+  recipient: string;
+  status: string;
+  reason: string;
+  task_id: string | null;
+  dispatched_at: string | null;
+}
+
+export interface AgentMessage {
+  id: string;
+  engagement_id: string;
+  task_id: string | null;
+  finding_id: string | null;
+  agent_run_id: string | null;
+  sender_type: string;
+  sender_actor: string | null;
+  sender: string;
+  recipient_type: MessageRecipientType;
+  recipient: string;
+  recipient_role: string;
+  thread_id: string;
+  mentions: string[];
+  parent_message_id: string | null;
+  message_type: string;
+  schema_version: number;
+  payload: Record<string, unknown>;
+  routes: AgentMessageRoute[];
+  correlation_id: string | null;
+  created_at: string;
+}
+
+export interface AgentMessageCreateInput {
+  message_type: string;
+  payload?: Record<string, unknown>;
+  schema_version?: number;
+  task_id?: string | null;
+  finding_id?: string | null;
+  recipient_type?: MessageRecipientType;
+  recipient?: string;
+  recipient_role?: string;
+  thread_id?: string;
+  mentions?: string[];
+  parent_message_id?: string | null;
+  correlation_id?: string;
+}
+
+export interface MessageRoute {
+  id: string;
+  engagement_id: string;
+  message_id: string;
+  recipient_type: string;
+  recipient: string;
+  status: string;
+  reason: string;
+  task_id: string | null;
+  created_at: string;
+  dispatched_at: string | null;
+}
+
+export interface OrchestrationDecision {
+  id: string;
+  engagement_id: string;
+  action: string;
+  idempotency_key: string;
+  source_event_id: string | null;
+  task_id: string | null;
+  rationale: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PlanStep {
+  id: string;
+  key: string;
+  title: string;
+  description: string;
+  assigned_agent: string;
+  depends_on_keys: string[];
+  requires_approval: boolean;
+  approval_reason: string;
+  task_id: string | null;
+  task_status: string | null;
+  status: string;
+  metadata: Record<string, unknown>;
+  position: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EngagementPlan {
+  id: string;
+  engagement_id: string;
+  objective: string;
+  status: string;
+  idempotency_key: string | null;
+  created_by: string | null;
+  metadata: Record<string, unknown>;
+  steps: PlanStep[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlanStepCreateInput {
+  key: string;
+  title: string;
+  description?: string;
+  assigned_agent: string;
+  depends_on?: string[];
+  priority?: string;
+  scope?: string;
+  requires_approval?: boolean;
+  approval_reason?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface EngagementPlanCreateInput {
+  objective: string;
+  steps: PlanStepCreateInput[];
+  idempotency_key?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface Conflict {
+  id: string;
+  engagement_id: string;
+  kind: string;
+  status: string;
+  dedupe_key: string;
+  summary: string;
+  details: Record<string, unknown>;
+  finding_id: string | null;
+  source_message_id: string | null;
+  escalation_approval_id: string | null;
+  resolution: string;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConflictResolveInput {
+  resolution: string;
+  status?: "RESOLVED" | "DISMISSED";
+  rationale?: string;
+}

@@ -4,6 +4,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from apps.agents import observability
 from apps.agents import services as agent_services
 from apps.agents.models import AgentMessage, AgentRun
 from apps.engagements.models import Engagement
@@ -17,6 +18,7 @@ from runtime.providers.base import (
     ProviderError,
     ProviderInfo,
     ProviderRole,
+    StreamingChunk,
     Usage,
 )
 from runtime.worker import Worker
@@ -542,3 +544,105 @@ def test_worker_uses_task_provider_and_model_selection(engagement):
     assert run.model == "anthropic/claude-sonnet-4"
     assert provider.requests[0].model == "anthropic/claude-sonnet-4"
     assert run.metadata["provider"]["id"] == "openrouter"
+
+
+class StreamingScriptedProvider(ScriptedProvider):
+    def __init__(self, chunks, *, model="gpt-4o-mini"):
+        super().__init__(model=model)
+        self.chunks = chunks
+
+    def complete_stream(self, request):
+        self.requests.append(request)
+        yield from self.chunks
+
+
+@pytest.mark.django_db(transaction=True)
+def test_worker_streams_run_output_and_records_usage_metrics(engagement, settings):
+    settings.METIS_RUNTIME_LIVE_STREAMING = True
+    task = _task(
+        engagement,
+        title="Streaming run",
+        timeout_seconds=30,
+        max_retries=0,
+        provider="openrouter",
+        model="gpt-4o-mini",
+    )
+    provider = StreamingScriptedProvider(
+        [
+            StreamingChunk(index=0, delta='{"summary":'),
+            StreamingChunk(index=1, delta='"streamed evidence"}'),
+            StreamingChunk(
+                index=2,
+                usage=Usage(prompt_tokens=11, completion_tokens=7, total_tokens=18),
+                finished=True,
+            ),
+        ],
+        model="gpt-4o-mini",
+    )
+    worker = _worker(provider)
+    assert worker.run_once() == 1
+    assert worker.wait_for_idle(timeout=10)
+
+    task.refresh_from_db()
+    run = AgentRun.objects.get(task=task, attempt_number=1)
+    assert task.status == Task.Status.COMPLETED
+    assert run.status == AgentRun.Status.COMPLETED
+    assert run.output["summary"] == "streamed evidence"
+    assert run.stream_text == '{"summary":"streamed evidence"}'
+    assert run.total_tokens == 18
+    assert run.estimated_cost_usd > 0
+    assert run.latency_ms is not None
+    assert run.metrics["provider_calls"]["total"] == 1
+    assert run.metrics["provider_calls"]["success"] == 1
+    assert run.metrics["pricing"]["source"] == "configured"
+    assert Event.objects.filter(
+        event_type="agent_run.stream", agent_run_id=run.id
+    ).exists()
+    assert Event.objects.filter(
+        event_type="agent_run.completed", agent_run_id=run.id
+    ).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_worker_hard_stop_budget_blocks_provider_call(engagement):
+    # Seed usage beyond the configured hard-stop token budget.
+    observability.update_budget(
+        engagement=engagement,
+        actor=None,
+        data={"token_budget": 10, "alert_threshold_percent": 50, "hard_stop": True},
+        rationale="Hard stop before provider calls.",
+    )
+    used_task = _task(engagement, title="Used tokens", status=Task.Status.COMPLETED)
+    AgentRun.objects.create(
+        engagement=engagement,
+        task=used_task,
+        agent_id="recon-agent",
+        agent_role="recon",
+        provider="openrouter",
+        model="gpt-4o-mini",
+        status=AgentRun.Status.COMPLETED,
+        usage={"prompt_tokens": 15, "completion_tokens": 0, "total_tokens": 15},
+        prompt_tokens=15,
+        completion_tokens=0,
+        total_tokens=15,
+    )
+    task = _task(
+        engagement,
+        title="Blocked by budget",
+        timeout_seconds=30,
+        max_retries=0,
+        provider="openrouter",
+        model="gpt-4o-mini",
+    )
+    provider = ScriptedProvider(model="gpt-4o-mini")
+    worker = _worker(provider)
+    assert worker.run_once() == 1
+    assert worker.wait_for_idle(timeout=10)
+
+    task.refresh_from_db()
+    run = AgentRun.objects.get(task=task, attempt_number=1)
+    assert provider.calls == 0
+    assert task.status == Task.Status.FAILED
+    assert run.status == AgentRun.Status.FAILED
+    assert "budget" in run.error_message.lower()
+    assert run.total_tokens == 0

@@ -2,7 +2,9 @@ import { Route, Routes } from "react-router-dom";
 
 import { Layout } from "../components/Layout";
 import { RequireAuth } from "../components/RequireAuth";
+import { AgentRunsPage } from "../pages/AgentRunsPage";
 import { AuditPage } from "../pages/AuditPage";
+import { CollaborationPage } from "../pages/CollaborationPage";
 import { ApprovalsPage } from "../pages/ApprovalsPage";
 import { DashboardPage } from "../pages/DashboardPage";
 import { EngagementDetailPage } from "../pages/EngagementDetailPage";
@@ -63,6 +65,14 @@ export function AppRoutes() {
           <Route
             path="engagements/:slug/approvals"
             element={<ApprovalsPage />}
+          />
+          <Route
+            path="engagements/:slug/agent-runs"
+            element={<AgentRunsPage />}
+          />
+          <Route
+            path="engagements/:slug/collaboration"
+            element={<CollaborationPage />}
           />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
