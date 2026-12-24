@@ -170,6 +170,70 @@ class ScopeRule(models.Model):
         return f"[{self.rule_type}] {self.target_kind}: {self.pattern}"
 
 
+class ReconCandidate(models.Model):
+    """Deterministic, deduplicated recon target candidate from approved scope (#56).
+
+    Large CIDR/wildcard expansions are represented by a marker candidate in
+    ``PENDING_APPROVAL`` until an action-bound human gate is approved.
+    """
+
+    class Kind(models.TextChoices):
+        DOMAIN = "DOMAIN", "Domain / Hostname"
+        IP = "IP", "IP address"
+        URL_PREFIX = "URL_PREFIX", "URL prefix"
+        CIDR = "CIDR", "CIDR expansion marker"
+        WILDCARD = "WILDCARD", "Wildcard expansion marker"
+
+    class State(models.TextChoices):
+        READY = "READY", "Ready for recon"
+        PENDING_APPROVAL = "PENDING_APPROVAL", "Pending approval"
+        EXPANDED = "EXPANDED", "Expansion approved and applied"
+        REJECTED = "REJECTED", "Rejected / skipped"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.ForeignKey(
+        Engagement,
+        on_delete=models.CASCADE,
+        related_name="recon_candidates",
+    )
+    key = models.CharField(max_length=200)
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    value = models.CharField(max_length=500)
+    state = models.CharField(
+        max_length=20, choices=State.choices, default=State.READY, db_index=True
+    )
+    reason = models.TextField(blank=True, default="")
+    resolved_addresses = models.JSONField(default=list, blank=True)
+    sources = models.JSONField(default=list, blank=True)
+    approval = models.ForeignKey(
+        "approvals.ApprovalRequest",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recon_candidates",
+    )
+    metadata = models.JSONField(default=dict, blank=True)
+    first_seen_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["first_seen_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["engagement", "key"],
+                name="unique_recon_candidate_per_engagement",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["engagement", "state"], name="recon_cand_eng_state_idx"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.kind}:{self.value} ({self.state})"
+
+
 class EngagementAuditEvent(models.Model):
     """Persisted audit trail for engagement and scope mutations (AGENTS.md §9)."""
 
@@ -224,6 +288,10 @@ class EngagementAuditEvent(models.Model):
         CONFLICT_DETECTED = "CONFLICT_DETECTED", "Conflict detected"
         CONFLICT_RESOLVED = "CONFLICT_RESOLVED", "Conflict resolved"
         MODEL_POLICY_UPDATED = "MODEL_POLICY_UPDATED", "Model and routing policy updated"
+        RECON_EXPANSION_EVALUATED = "RECON_EXPANSION_EVALUATED", "Recon scope expansion evaluated"
+        RECON_CANDIDATE_GATED = "RECON_CANDIDATE_GATED", "Recon expansion gated for approval"
+        RECON_CANDIDATE_REJECTED = "RECON_CANDIDATE_REJECTED", "Recon candidate rejected"
+        RECON_EXPANSION_APPROVED = "RECON_EXPANSION_APPROVED", "Recon expansion approved"
         SECRET_CREDENTIAL_REGISTERED = "SECRET_CREDENTIAL_REGISTERED", "Secret credential registered"
         SECRET_CREDENTIAL_UPDATED = "SECRET_CREDENTIAL_UPDATED", "Secret credential updated"
         SECRET_CREDENTIAL_VALIDATED = "SECRET_CREDENTIAL_VALIDATED", "Secret credential validated"

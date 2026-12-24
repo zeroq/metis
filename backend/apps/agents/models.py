@@ -222,6 +222,10 @@ class OrchestrationDecision(models.Model):
         CONFLICT_RESOLVED = "CONFLICT_RESOLVED", "Conflict resolved"
         RUN_CANCELLED = "RUN_CANCELLED", "Agent run cancelled"
         RUN_REQUEUED = "RUN_REQUEUED", "Agent run requeued"
+        RECON_EXPANSION_EVALUATED = "RECON_EXPANSION_EVALUATED", "Recon expansion evaluated"
+        RECON_CANDIDATE_GATED = "RECON_CANDIDATE_GATED", "Recon expansion gated"
+        RECON_CANDIDATE_REJECTED = "RECON_CANDIDATE_REJECTED", "Recon candidate rejected"
+        RECON_EXPANSION_APPROVED = "RECON_EXPANSION_APPROVED", "Recon expansion approved"
         SKIPPED = "SKIPPED", "Skipped"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

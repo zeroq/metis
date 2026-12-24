@@ -186,6 +186,24 @@ METIS_RUNTIME_MAX_TOOL_ROUNDS = int(
 )
 
 
+# Recon scope expansion limits (#56). Large CIDR/wildcard expansions beyond
+# these thresholds require an action-bound human approval gate and are always
+# bounded by the absolute limit.
+METIS_RECON_CIDR_HOST_LIMIT = int(os.environ.get("METIS_RECON_CIDR_HOST_LIMIT", "256"))
+METIS_RECON_WILDCARD_HOST_LIMIT = int(
+    os.environ.get("METIS_RECON_WILDCARD_HOST_LIMIT", "25")
+)
+METIS_RECON_EXPANSION_ABSOLUTE_LIMIT = int(
+    os.environ.get("METIS_RECON_EXPANSION_ABSOLUTE_LIMIT", "4096")
+)
+METIS_RECON_WILDCARD_LABELS = [
+    label.strip()
+    for label in os.environ.get(
+        "METIS_RECON_WILDCARD_LABELS", "www,api,app"
+    ).split(",")
+    if label.strip()
+]
+
 # Tool execution hardening (Sections 8.3)
 METIS_TOOL_DOCKER_BIN = os.environ.get("METIS_TOOL_DOCKER_BIN", "docker")
 METIS_TOOL_REQUIRE_ISOLATION = (

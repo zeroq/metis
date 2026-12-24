@@ -17,6 +17,7 @@ from apps.approvals.views import ApprovalRequestViewSet
 from apps.engagements.views import (
     AuditEventViewSet,
     EngagementViewSet,
+    ReconExpansionView,
     ScopeRuleViewSet,
 )
 from apps.events.views import EventViewSet
@@ -40,6 +41,7 @@ scope_detail = ScopeRuleViewSet.as_view(
 )
 audit_list = AuditEventViewSet.as_view({"get": "list"})
 audit_detail = AuditEventViewSet.as_view({"get": "retrieve"})
+recon_expansion = ReconExpansionView.as_view()
 evidence_list = EvidenceViewSet.as_view({"get": "list", "post": "create"})
 evidence_detail = EvidenceViewSet.as_view({"get": "retrieve"})
 evidence_verify = EvidenceViewSet.as_view({"get": "verify"})
@@ -148,6 +150,11 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/scope-rules/<uuid:pk>/",
         scope_detail,
         name="engagement-scope-rule-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/recon/expansion/",
+        recon_expansion,
+        name="engagement-recon-expansion",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/audit-events/",

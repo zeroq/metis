@@ -122,6 +122,50 @@ export interface ScopeRuleInput {
   notes?: string;
 }
 
+export type ReconCandidateState =
+  | "READY"
+  | "PENDING_APPROVAL"
+  | "EXPANDED"
+  | "REJECTED";
+
+export interface ReconCandidateSource {
+  rule_id?: string;
+  rule_type?: RuleType;
+  target_kind?: TargetKind;
+  pattern?: string;
+}
+
+export interface ReconExpansionCandidate {
+  id: string;
+  kind: "DOMAIN" | "IP" | "URL_PREFIX" | "CIDR" | "WILDCARD";
+  value: string;
+  state: ReconCandidateState;
+  reason: string;
+  resolved_addresses: string[];
+  sources: ReconCandidateSource[];
+  approval_id: string | null;
+  approval_status: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReconExpansionRuleSummary {
+  scope_rule_id: string;
+  pattern: string;
+  target_kind: TargetKind;
+  candidate_count: number;
+  state_counts: Record<string, number>;
+}
+
+export interface ReconExpansionSummary {
+  schema_version: number;
+  generated_at: string;
+  counts: Record<string, number>;
+  total: number;
+  rules: ReconExpansionRuleSummary[];
+  candidates: ReconExpansionCandidate[];
+}
+
 export interface AuditEvent {
   id: string;
   actor: string | null;

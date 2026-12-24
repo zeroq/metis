@@ -55,6 +55,24 @@ def canonical_scope_action(
     }
 
 
+def canonical_recon_expansion_action(
+    *,
+    target_kind: str,
+    pattern: str,
+    requested_count: int,
+    limit: int,
+    hard_limit: int,
+) -> dict:
+    return {
+        "action_type": ApprovalRequest.ActionType.RECON_EXPANSION,
+        "target_kind": str(target_kind or ""),
+        "pattern": str(pattern or ""),
+        "requested_count": int(requested_count or 0),
+        "limit": int(limit or 0),
+        "hard_limit": int(hard_limit or 0),
+    }
+
+
 def canonical_report_action(*, report_id: str) -> dict:
     return {
         "action_type": ApprovalRequest.ActionType.REPORT_RELEASE,
@@ -258,6 +276,48 @@ def create_approval_request(
         action = canonical_scope_action(
             scope_change=scope_change, candidate=candidate
         )
+    elif action_type == ApprovalRequest.ActionType.RECON_EXPANSION:
+        from apps.engagements.models import ScopeRule
+        from apps.engagements.validators import validate_scope_pattern
+
+        target_kind = data.get("target_kind")
+        if target_kind not in (
+            ScopeRule.TargetKind.CIDR,
+            ScopeRule.TargetKind.DOMAIN,
+        ):
+            raise ValidationError(
+                {"target_kind": "Recon expansion requires CIDR or DOMAIN."}
+            )
+        pattern = validate_scope_pattern(target_kind, data.get("pattern"))
+        if target_kind == ScopeRule.TargetKind.DOMAIN and not pattern.startswith("*."):
+            raise ValidationError(
+                {"pattern": "Recon expansion gate applies only to wildcard domains."}
+            )
+        requested_count = data.get("requested_count")
+        limit = data.get("limit")
+        hard_limit = data.get("hard_limit")
+        for name, value in (
+            ("requested_count", requested_count),
+            ("limit", limit),
+            ("hard_limit", hard_limit),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValidationError(
+                    {name: "Must be a non-negative integer."}
+                )
+        if requested_count <= limit or requested_count > hard_limit:
+            raise ValidationError(
+                {"requested_count": "Expansion must be above the limit and within the hard limit."}
+            )
+        action = canonical_recon_expansion_action(
+            target_kind=target_kind,
+            pattern=pattern,
+            requested_count=requested_count,
+            limit=limit,
+            hard_limit=hard_limit,
+        )
+        tool_id = (data.get("tool_id") or "recon-expansion").strip()[:64]
+        targets = [pattern]
     elif action_type == ApprovalRequest.ActionType.REPORT_RELEASE:
         report_id = str(data.get("report_id") or "").strip()
         if not report_id:
@@ -358,6 +418,13 @@ def create_approval_request(
                 f"{scope_change.get('target_kind')}: {scope_change.get('pattern')}."
             )
             action_label = f"scope expansion {scope_change.get('pattern')}"
+        elif action_type == ApprovalRequest.ActionType.RECON_EXPANSION:
+            summary = (
+                "Requested approval for bounded recon expansion of "
+                f"{action.get('target_kind')}: {action.get('pattern')} "
+                f"({action.get('requested_count')} candidates)."
+            )
+            action_label = f"recon expansion {action.get('pattern')}"
         elif action_type == ApprovalRequest.ActionType.REPORT_RELEASE:
             summary = f"Requested sign-off to release report {report_id}."
             action_label = f"report release {report_id}"
@@ -434,6 +501,41 @@ def create_approval_request(
             correlation_id=correlation_id,
         )
     return request
+
+
+def create_recon_expansion_gate(
+    *,
+    engagement,
+    actor=None,
+    target_kind: str,
+    pattern: str,
+    requested_count: int,
+    limit: int,
+    hard_limit: int,
+    rationale: str,
+    expected_impact: str = "",
+    task=None,
+    agent_run=None,
+    provenance: dict | None = None,
+) -> ApprovalRequest:
+    return create_approval_request(
+        engagement=engagement,
+        actor=actor,
+        data={
+            "action_type": ApprovalRequest.ActionType.RECON_EXPANSION,
+            "target_kind": target_kind,
+            "pattern": pattern,
+            "requested_count": requested_count,
+            "limit": limit,
+            "hard_limit": hard_limit,
+            "rationale": rationale,
+            "expected_impact": expected_impact,
+            "provenance": provenance or {},
+        },
+        task=task,
+        agent_run=agent_run,
+        dedupe=True,
+    )
 
 
 def create_scope_change_gate(
@@ -749,6 +851,28 @@ def decide_approval_request(
                 task_id=resolved.task_id,
                 agent_run_id=resolved.agent_run_id,
             )
+    if resolved.action_type == ApprovalRequest.ActionType.RECON_EXPANSION:
+        from apps.engagements.recon_scope import resolve_recon_expansion_gate
+
+        try:
+            resolve_recon_expansion_gate(approval=resolved, actor=actor)
+        except Exception as exc:  # noqa: BLE001 - decision remains recorded
+            record_event(
+                engagement=resolved.engagement,
+                event_type="approval.gate_failed",
+                actor=actor,
+                payload={
+                    "approval_id": str(resolved.id),
+                    "action_type": resolved.action_type,
+                    "error": f"{type(exc).__name__}: {exc}"[:500],
+                    "summary": (
+                        f"Recon expansion gate {resolved.id} could not be applied "
+                        "automatically; human follow-up is required."
+                    ),
+                },
+                task_id=resolved.task_id,
+                agent_run_id=resolved.agent_run_id,
+            )
     # Plan checkpoints and conflict escalations are bound to specific durable
     # records via provenance; resolve only that affected branch.
     provenance = resolved.provenance if isinstance(resolved.provenance, dict) else {}
@@ -871,6 +995,15 @@ def expire_stale_approvals(*, now=None, limit: int = 100) -> list[str]:
                     conflicts.resolve_conflict_escalation(
                         approval=request, actor=None
                     )
+                except Exception:  # noqa: BLE001 - expiry remains recorded
+                    pass
+            elif provenance.get("source") == "recon_expansion":
+                try:
+                    from apps.engagements.recon_scope import (
+                        resolve_recon_expansion_gate,
+                    )
+
+                    resolve_recon_expansion_gate(approval=request, actor=None)
                 except Exception:  # noqa: BLE001 - expiry remains recorded
                     pass
             and_expected = request.task is not None and request.task.status == Task.Status.WAITING_FOR_APPROVAL

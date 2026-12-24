@@ -68,6 +68,15 @@ function page<T>(results: T[]) {
   return { count: results.length, next: null, previous: null, results };
 }
 
+const emptyReconExpansion = {
+  schema_version: 1,
+  generated_at: "2026-12-24T10:00:00Z",
+  counts: { READY: 0, PENDING_APPROVAL: 0, EXPANDED: 0, REJECTED: 0 },
+  total: 0,
+  rules: [],
+  candidates: [],
+};
+
 function noContent(): Response {
   return new Response(null, { status: 204 });
 }
@@ -95,6 +104,9 @@ describe("engagement management workflows", () => {
         }
         if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
           return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/recon/expansion/") {
+          return jsonResponse(emptyReconExpansion);
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([auditEvent]));
@@ -176,6 +188,9 @@ describe("engagement management workflows", () => {
         }
         if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
           return jsonResponse(page([scopeRule]));
+        }
+        if (url === "/api/engagements/acme-web/recon/expansion/") {
+          return jsonResponse(emptyReconExpansion);
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([auditEvent]));
@@ -265,6 +280,9 @@ describe("engagement management workflows", () => {
               rules.find((rule) => rule.id === ruleId),
             );
           }
+        }
+        if (url === "/api/engagements/acme-web/recon/expansion/") {
+          return jsonResponse(emptyReconExpansion);
         }
         if (
           url.endsWith("/scope-rules/22222222-2222-2222-2222-222222222222/") &&
@@ -397,6 +415,9 @@ describe("engagement management workflows", () => {
         if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
           return jsonResponse(page([]));
         }
+        if (url === "/api/engagements/acme-web/recon/expansion/") {
+          return jsonResponse(emptyReconExpansion);
+        }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([]));
         }
@@ -443,6 +464,9 @@ describe("engagement management workflows", () => {
         }
         if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
           return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/recon/expansion/") {
+          return jsonResponse(emptyReconExpansion);
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([auditEvent]));

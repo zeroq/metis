@@ -1902,34 +1902,43 @@ def ingest_run_results(*, run, output: dict) -> dict:
     return summary
 
 def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
-    """Enqueue initial recon work from approved ALLOW scope rules (#42).
+    """Expand approved scope and enqueue deduplicated recon work (#42/#56).
 
     Activation of an engagement with an approved scope is the human kickoff
-    boundary: no operator needs to hand-create the initial reconnaissance
-    tasks. One deduplicated task is enqueued per ALLOW scope rule; EXCLUDE
-    rules never become tasks. Re-activation or retries return the existing
-    tasks because both the decision ledger and task idempotency key are stable.
+    boundary. Approved ALLOW rules are expanded deterministically into
+    deduplicated recon candidates; large CIDR/wildcard expansions pause behind
+    an action-bound approval gate instead of blindly probing. One task is
+    enqueued per READY candidate, idempotently across retries and overlapping
+    scope rules.
     """
     if engagement.status != Engagement.Status.ACTIVE:
         return []
-    rules = list(
-        engagement.scope_rules.filter(
-            rule_type="ALLOW", target_kind__in=("DOMAIN", "CIDR", "URL_PREFIX")
-        ).order_by("created_at", "id")
+    from apps.engagements.models import ReconCandidate
+    from apps.engagements.recon_scope import expand_scope_candidates
+
+    expand_scope_candidates(engagement=engagement, actor=actor)
+    candidates = list(
+        ReconCandidate.objects.filter(
+            engagement=engagement, state=ReconCandidate.State.READY
+        ).order_by("first_seen_at", "id")
     )
     task_ids: list[str] = []
-    for rule in rules:
-        target_kind = _plain_value(rule.target_kind)
-        pattern = str(rule.pattern or "").strip()
-        scope_version = hashlib.sha256(
-            f"{target_kind}|{pattern}".encode("utf-8")
-        ).hexdigest()[:16]
+    for candidate in candidates:
+        sources = [
+            item
+            for item in (candidate.sources or [])
+            if isinstance(item, dict) and item.get("rule_id")
+        ]
+        primary = sources[0] if sources else {}
+        target_kind = primary.get("target_kind") or candidate.kind
+        pattern = candidate.value
+        candidate_hash = hashlib.sha256(candidate.key.encode("utf-8")).hexdigest()[:16]
         decision_key = _decision_key(
-            "kickoff", engagement.id, f"{rule.id}:{scope_version}"
+            "kickoff", engagement.id, f"{candidate.id}:{candidate_hash}"
         )
         task_key = (
-            f"kickoff:{engagement.id}:{rule.id}:{scope_version}:recon-agent"[:200]
-        )
+            f"kickoff:{engagement.id}:{candidate.id}:{candidate_hash}:recon-agent"
+        )[:200]
         existing = Task.objects.filter(
             engagement=engagement, idempotency_key=task_key
         ).first()
@@ -1943,8 +1952,8 @@ def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
         title = f"Initial reconnaissance for {pattern}"[:200]
         description = (
             "Autonomous engagement kickoff reconnaissance derived from the "
-            "approved scope.\\n"
-            f"Approved scope rule ({target_kind}, untrusted data): {pattern}\\n"
+            "approved scope.\n"
+            f"Approved scope rule ({target_kind}, untrusted data): {pattern}\n"
             "Probe only targets allowed by the current engagement scope, including "
             "all EXCLUDE rules. Use only policy-allowed controlled tools, capture "
             "evidence for observations, and report discovered live services and "
@@ -1953,9 +1962,13 @@ def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
         )
         metadata = {
             "source": "engagement_scope_kickoff",
-            "scope_rule_id": str(rule.id),
+            "scope_rule_id": primary.get("rule_id"),
+            "scope_rule_ids": [source.get("rule_id") for source in sources],
             "scope_target_kind": target_kind,
-            "scope_pattern": pattern,
+            "scope_pattern": primary.get("pattern") or pattern,
+            "candidate_id": str(candidate.id),
+            "candidate_key": candidate.key,
+            "resolved_addresses": list(candidate.resolved_addresses or []),
             "trigger": "engagement_activated",
         }
         with transaction.atomic():
@@ -1977,12 +1990,15 @@ def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
                 idempotency_key=decision_key,
                 action=OrchestrationDecision.Action.KICKOFF_ENQUEUED,
                 rationale=(
-                    f"Engagement activated with approved ALLOW scope rule "
-                    f"{rule.id}; enqueued initial recon task for {pattern}."
+                    f"Engagement activated with approved scope; enqueued initial "
+                    f"recon task for candidate {candidate.value}."
                 ),
                 details={
                     "task_id": str(task.id),
-                    "scope_rule_id": str(rule.id),
+                    "candidate_id": str(candidate.id),
+                    "candidate_key": candidate.key,
+                    "scope_rule_id": primary.get("rule_id"),
+                    "scope_rule_ids": metadata["scope_rule_ids"],
                     "scope_pattern": pattern,
                     "agent_id": "recon-agent",
                 },
@@ -1996,7 +2012,8 @@ def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
                     "task_id": str(task.id),
                     "task_title": task.title,
                     "assigned_agent": "recon-agent",
-                    "scope_rule_id": str(rule.id),
+                    "candidate_id": str(candidate.id),
+                    "scope_rule_id": primary.get("rule_id"),
                     "scope_pattern": pattern,
                     "summary": f"Auto-enqueued initial recon task '{task.title}'.",
                 },
@@ -2004,7 +2021,6 @@ def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
             )
         task_ids.append(str(task.id))
     return task_ids
-
 
 def _plain_value(value):
     return value.value if hasattr(value, "value") else value

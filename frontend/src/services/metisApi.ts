@@ -19,6 +19,7 @@ import type {
   HealthStatus,
   LoginInput,
   PaginatedResponse,
+  ReconExpansionSummary,
   ScopeRule,
   ScopeRuleInput,
   SessionInfo,
@@ -143,6 +144,11 @@ export const metisApi = {
     apiRequest<void>(
       `${engagementPath(slug)}/scope-rules/${encodeURIComponent(ruleId)}/`,
       { method: "DELETE" },
+    ),
+
+  getReconExpansion: (slug: string) =>
+    apiRequest<ReconExpansionSummary>(
+      `${engagementPath(slug)}/recon/expansion/`,
     ),
 
   listAuditEvents: (slug: string, page?: number) =>

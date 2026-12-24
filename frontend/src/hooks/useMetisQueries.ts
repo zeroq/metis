@@ -42,6 +42,8 @@ export const queryKeys = {
   engagementList: (page: number) => ["engagements", "list", { page }] as const,
   engagement: (slug: string) => ["engagements", "detail", slug] as const,
   scopeRules: (slug: string) => ["engagements", slug, "scope-rules"] as const,
+  reconExpansion: (slug: string) =>
+    ["engagements", slug, "recon-expansion"] as const,
   auditEvents: (slug: string) => ["engagements", slug, "audit-events"] as const,
   evidence: (slug: string) => ["engagements", slug, "evidence"] as const,
   evidenceContent: (slug: string, evidenceId: string) =>
@@ -189,6 +191,14 @@ export function useScopeRules(slug: string) {
   });
 }
 
+export function useReconExpansion(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.reconExpansion(slug),
+    queryFn: () => metisApi.getReconExpansion(slug),
+    enabled: Boolean(slug),
+  });
+}
+
 export function useAuditEvents(slug: string) {
   return useQuery({
     queryKey: queryKeys.auditEvents(slug),
@@ -292,6 +302,7 @@ export function useCreateScopeRule(slug: string) {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: queryKeys.scopeRules(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.reconExpansion(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
     },
@@ -311,6 +322,7 @@ export function useUpdateScopeRule(slug: string) {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: queryKeys.scopeRules(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.reconExpansion(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
     },
@@ -324,6 +336,7 @@ export function useDeleteScopeRule(slug: string) {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: queryKeys.scopeRules(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.reconExpansion(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
     },
@@ -536,6 +549,7 @@ export function useDecideApproval(slug: string) {
       void client.invalidateQueries({ queryKey: queryKeys.approvals(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.reconExpansion(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
     },
   });
@@ -549,6 +563,7 @@ export function useCancelApproval(slug: string) {
       void client.invalidateQueries({ queryKey: queryKeys.approvals(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.reconExpansion(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
     },
   });

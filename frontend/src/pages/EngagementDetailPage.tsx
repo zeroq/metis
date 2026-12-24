@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { ActivityStreamPanel } from "../components/ActivityStreamPanel";
 import { CollaborationWhiteboard } from "../components/CollaborationWhiteboard";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ReconExpansionPanel } from "../components/ReconExpansionPanel";
 import { ScopeRulesPanel } from "../components/ScopeRulesPanel";
 import { TaskBoardPanel } from "../components/TaskBoardPanel";
 import { Button } from "../components/ui/Button";
@@ -294,6 +295,10 @@ export function EngagementDetailPage() {
             </Card>
 
             <ScopeRulesPanel slug={slug} />
+
+            <div className="mt-6">
+              <ReconExpansionPanel slug={slug} />
+            </div>
           </div>
 
           <div className="mt-6">

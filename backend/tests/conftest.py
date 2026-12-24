@@ -4,6 +4,15 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def stub_dns_resolution(monkeypatch):
+    """Keep tests deterministic and offline; tests can override the resolver."""
+    monkeypatch.setattr(
+        "apps.engagements.recon_scope.resolve_hostname",
+        lambda host: ["93.184.216.34"],
+    )
+
+
+@pytest.fixture(autouse=True)
 def fast_password_hasher(settings):
     settings.PASSWORD_HASHERS = [
         "django.contrib.auth.hashers.MD5PasswordHasher",

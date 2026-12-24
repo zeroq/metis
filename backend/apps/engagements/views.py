@@ -7,6 +7,8 @@ from apps.accounts.permissions import (
 )
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
+from rest_framework.response import Response
+from rest_framework.views import APIView
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 
@@ -67,6 +69,17 @@ class ScopeRuleViewSet(EngagementChildMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance: ScopeRule):
         services.delete_scope_rule(rule=instance, actor=self.request.user)
+
+
+class ReconExpansionView(EngagementChildMixin, APIView):
+    """Read-only operator summary of scope expansion candidates (#56)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, engagement_slug):
+        from .recon_scope import expansion_summary
+
+        return Response(expansion_summary(self.engagement))
 
 
 class AuditEventViewSet(EngagementChildMixin, viewsets.ReadOnlyModelViewSet):

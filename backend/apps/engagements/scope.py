@@ -24,8 +24,16 @@ def _extract_host(target: str) -> str:
     if "://" in raw:
         parsed = urlparse(raw)
         return (parsed.hostname or "").lower().rstrip(".")
-    # Strip optional port or path if given without scheme
-    host_part = raw.split("/", 1)[0].split(":", 1)[0]
+    # Strip optional port or path if given without scheme. IPv6 literals are
+    # recognized before splitting on ':' so the address is not truncated.
+    host_part = raw.split("/", 1)[0]
+    if host_part.startswith("["):
+        host_part = host_part[1:].split("]", 1)[0]
+    else:
+        try:
+            ipaddress.ip_address(host_part)
+        except ValueError:
+            host_part = host_part.split(":", 1)[0]
     return host_part.lower().rstrip(".")
 
 

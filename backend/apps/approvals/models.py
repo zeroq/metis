@@ -17,6 +17,7 @@ class ApprovalRequest(models.Model):
     class ActionType(models.TextChoices):
         TOOL_EXECUTION = "TOOL_EXECUTION", "Tool execution"
         SCOPE_CHANGE = "SCOPE_CHANGE", "Scope change"
+        RECON_EXPANSION = "RECON_EXPANSION", "Recon expansion"
         REPORT_RELEASE = "REPORT_RELEASE", "Report release"
         HUMAN_ATTENTION = "HUMAN_ATTENTION", "Human attention"
 

@@ -30,6 +30,10 @@ const statusTones: Record<string, BadgeTone> = {
   MEDIUM: "info",
   HIGH: "warning",
   CRITICAL: "danger",
+  READY: "success",
+  PENDING_APPROVAL: "warning",
+  EXPANDED: "info",
+  REJECTED: "danger",
 };
 
 interface StatusBadgeProps {

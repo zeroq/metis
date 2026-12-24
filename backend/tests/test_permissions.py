@@ -91,6 +91,8 @@ def test_engagement_role_capability_matrix(people, engagement):
             Capability.READ_AUDIT,
             Capability.READ_EVIDENCE,
             Capability.REVIEW_FINDINGS,
+            Capability.REVIEW_REPORTS,
+            Capability.RELEASE_REPORTS,
             Capability.PROPOSE_KNOWLEDGE,
             Capability.REVIEW_KNOWLEDGE,
         },
