@@ -39,6 +39,16 @@ const baseRun = {
   estimated_cost_usd: "0.000039",
   latency_ms: 820,
   metrics: { provider_calls: { total: 2 }, rate_limits: { total: 1 } },
+  knowledge_used: [
+    {
+      id: "sql-injection",
+      version: "1.0.0",
+      commit_hash: "b".repeat(40),
+      path: "knowledge-base/vulnerability-pattern/sql-injection.yaml",
+      title: "SQL Injection Pattern",
+      category: "vulnerability-pattern",
+    },
+  ],
   stream_text: "Streaming evidence from admin route...",
   error_message: "",
   lease_expires_at: null,
@@ -189,6 +199,14 @@ describe("Agent run observability UI (#29)", () => {
     ).toBeInTheDocument();
     expect(
       await screen.findByText("Streaming evidence from admin route..."),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("SQL Injection Pattern"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /knowledge-base\/vulnerability-pattern\/sql-injection\.yaml/,
+      ),
     ).toBeInTheDocument();
     expect(
       await screen.findByText(

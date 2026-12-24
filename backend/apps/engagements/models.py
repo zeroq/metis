@@ -211,6 +211,7 @@ class EngagementAuditEvent(models.Model):
         KNOWLEDGE_SUPERSEDED = "KNOWLEDGE_SUPERSEDED", "Knowledge entry superseded"
         KNOWLEDGE_RETIRED = "KNOWLEDGE_RETIRED", "Knowledge entry retired"
         KNOWLEDGE_REVALIDATED = "KNOWLEDGE_REVALIDATED", "Knowledge entry revalidated"
+        KNOWLEDGE_REVALIDATION_DUE = "KNOWLEDGE_REVALIDATION_DUE", "Knowledge entry revalidation due"
         KNOWLEDGE_REVIEWER_ASSIGNED = "KNOWLEDGE_REVIEWER_ASSIGNED", "Knowledge reviewer assigned"
         KNOWLEDGE_SUBMITTED = "KNOWLEDGE_SUBMITTED", "Knowledge proposal submitted"
         KNOWLEDGE_REVIEWED = "KNOWLEDGE_REVIEWED", "Knowledge proposal reviewed"

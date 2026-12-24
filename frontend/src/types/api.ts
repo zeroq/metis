@@ -655,12 +655,25 @@ export interface KnowledgeEntry {
   title: string;
   category: KnowledgeCategory;
   summary: string;
-  content: string;
+  content?: string;
   tags: string[];
   safety_notes: string[];
   provenance: KnowledgeProvenance;
   path: string;
   commit_hash: string;
+  lifecycle_status?: string;
+  proposal_id?: string | null;
+  owner?: string;
+  assigned_reviewer?: string;
+  supersedes?: string | null;
+  superseded_by?: string | null;
+  retired_at?: string | null;
+  retired_by?: string;
+  retirement_rationale?: string;
+  last_revalidated_at?: string | null;
+  review_due_at?: string | null;
+  revalidation_interval_days?: number;
+  published_at?: string | null;
 }
 
 export interface KnowledgeProposal {
@@ -683,6 +696,18 @@ export interface KnowledgeProposal {
   reviewed_by: string | null;
   reviewed_at: string | null;
   review_rationale: string;
+  owner?: string;
+  assigned_reviewer?: string;
+  assigned_at?: string | null;
+  assigned_by?: string;
+  supersedes?: string | null;
+  superseded_by?: string | null;
+  retired_at?: string | null;
+  retired_by?: string;
+  retirement_rationale?: string;
+  last_revalidated_at?: string | null;
+  review_due_at?: string | null;
+  revalidation_interval_days?: number;
   git_commit_hash: string;
   git_path: string;
   published_at: string | null;
@@ -702,12 +727,79 @@ export interface KnowledgeCreateInput {
   safety_notes?: string[];
   source?: string;
   finding_ids?: string[];
+  revalidation_interval_days?: number;
   submit?: boolean;
 }
 
 export interface KnowledgeReviewInput {
   decision: "APPROVE" | "REJECT" | "REQUEST_CHANGES";
   rationale?: string;
+}
+
+export interface KnowledgeAssignInput {
+  assigned_reviewer?: string;
+  owner?: string;
+  rationale?: string;
+}
+
+export interface KnowledgeRetireInput {
+  rationale: string;
+}
+
+export interface KnowledgeRevalidateInput {
+  rationale?: string;
+  revalidation_interval_days?: number;
+}
+
+export interface KnowledgeReviewer {
+  username: string;
+  role: string;
+}
+
+export interface KnowledgeSnapshot {
+  id?: string;
+  entry_id?: string;
+  version: string;
+  title: string;
+  category: string;
+  summary: string;
+  content: string;
+  tags: string[];
+  safety_notes: string[];
+  provenance: Record<string, unknown>;
+  status?: string;
+  git_commit_hash?: string;
+  git_path?: string;
+  published_at?: string | null;
+  path?: string;
+  commit_hash?: string;
+}
+
+export interface KnowledgeFieldChange {
+  before: unknown;
+  after: unknown;
+  changed: boolean;
+}
+
+export interface KnowledgeDiff {
+  proposal_id: string;
+  entry_id: string;
+  proposed_version: string;
+  published_version: string | null;
+  is_new: boolean;
+  has_changes: boolean;
+  changes: Record<string, KnowledgeFieldChange>;
+  content_diff: string[];
+  published: KnowledgeSnapshot | null;
+  proposed: KnowledgeSnapshot;
+  prior_versions: KnowledgeSnapshot[];
+}
+
+export interface KnowledgeCatalogFilters {
+  q?: string;
+  category?: string;
+  tag?: string;
+  lifecycle?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -724,6 +816,15 @@ export type AgentRunStatus =
   | "TIMED_OUT"
   | "INTERRUPTED"
   | "CANCELLED";
+
+export interface AgentRunKnowledgeReference {
+  id: string;
+  version: string;
+  commit_hash: string;
+  path: string;
+  title: string;
+  category: string;
+}
 
 export interface RunTimelineEntry {
   kind: "event" | "tool";
@@ -766,6 +867,7 @@ export interface AgentRun {
   created_at: string;
   updated_at: string;
   timeline: RunTimelineEntry[] | null;
+  knowledge_used: AgentRunKnowledgeReference[];
   can_cancel: boolean;
   can_requeue: boolean;
 }

@@ -119,8 +119,16 @@ knowledge_list = KnowledgeProposalViewSet.as_view({"get": "list", "post": "creat
 knowledge_detail = KnowledgeProposalViewSet.as_view(
     {"get": "retrieve", "patch": "partial_update", "put": "partial_update"}
 )
+knowledge_reviewers = KnowledgeProposalViewSet.as_view({"get": "reviewers"})
 knowledge_submit = KnowledgeProposalViewSet.as_view({"post": "submit"})
 knowledge_review = KnowledgeProposalViewSet.as_view({"post": "review"})
+knowledge_diff = KnowledgeProposalViewSet.as_view({"get": "diff"})
+knowledge_assign = KnowledgeProposalViewSet.as_view({"post": "assign"})
+knowledge_retire = KnowledgeProposalViewSet.as_view({"post": "retire"})
+knowledge_revalidate = KnowledgeProposalViewSet.as_view({"post": "revalidate"})
+knowledge_revalidation_due = KnowledgeProposalViewSet.as_view(
+    {"post": "revalidation_due"}
+)
 knowledge_catalog = KnowledgeCatalogView.as_view()
 
 urlpatterns = [
@@ -487,6 +495,11 @@ urlpatterns = [
         name="engagement-knowledge-list",
     ),
     path(
+        "api/engagements/<slug:engagement_slug>/knowledge/reviewers/",
+        knowledge_reviewers,
+        name="engagement-knowledge-reviewers",
+    ),
+    path(
         "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/",
         knowledge_detail,
         name="engagement-knowledge-detail",
@@ -500,5 +513,30 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/review/",
         knowledge_review,
         name="engagement-knowledge-review",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/diff/",
+        knowledge_diff,
+        name="engagement-knowledge-diff",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/assign/",
+        knowledge_assign,
+        name="engagement-knowledge-assign",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/retire/",
+        knowledge_retire,
+        name="engagement-knowledge-retire",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/revalidate/",
+        knowledge_revalidate,
+        name="engagement-knowledge-revalidate",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/knowledge/<uuid:pk>/revalidation-due/",
+        knowledge_revalidation_due,
+        name="engagement-knowledge-revalidation-due",
     ),
 ]

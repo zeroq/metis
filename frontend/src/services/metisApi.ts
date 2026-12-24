@@ -29,10 +29,16 @@ import type {
   TargetCreateInput,
   TaskUpdateInput,
   UpdateEngagementInput,
+  KnowledgeAssignInput,
+  KnowledgeCatalogFilters,
   KnowledgeCreateInput,
+  KnowledgeDiff,
   KnowledgeEntry,
   KnowledgeProposal,
+  KnowledgeRevalidateInput,
+  KnowledgeRetireInput,
   KnowledgeReviewInput,
+  KnowledgeReviewer,
   Report,
   ReportCreateInput,
   ReportDiff,
@@ -444,8 +450,65 @@ export const metisApi = {
       { method: "POST", body: input },
     ),
 
-  listKnowledgeEntries: () =>
-    apiRequest<KnowledgeEntry[]>("/api/knowledge/catalog/"),
+  getKnowledgeProposalDiff: (slug: string, proposalId: string) =>
+    apiRequest<KnowledgeDiff>(
+      `${engagementPath(slug)}/knowledge/${encodeURIComponent(proposalId)}/diff/`,
+    ),
+
+  assignKnowledgeProposal: (
+    slug: string,
+    proposalId: string,
+    input: KnowledgeAssignInput,
+  ) =>
+    apiRequest<KnowledgeProposal>(
+      `${engagementPath(slug)}/knowledge/${encodeURIComponent(proposalId)}/assign/`,
+      { method: "POST", body: input },
+    ),
+
+  retireKnowledgeProposal: (
+    slug: string,
+    proposalId: string,
+    input: KnowledgeRetireInput,
+  ) =>
+    apiRequest<KnowledgeProposal>(
+      `${engagementPath(slug)}/knowledge/${encodeURIComponent(proposalId)}/retire/`,
+      { method: "POST", body: input },
+    ),
+
+  revalidateKnowledgeProposal: (
+    slug: string,
+    proposalId: string,
+    input: KnowledgeRevalidateInput,
+  ) =>
+    apiRequest<KnowledgeProposal>(
+      `${engagementPath(slug)}/knowledge/${encodeURIComponent(proposalId)}/revalidate/`,
+      { method: "POST", body: input },
+    ),
+
+  flagKnowledgeProposalRevalidationDue: (
+    slug: string,
+    proposalId: string,
+    input: { rationale?: string },
+  ) =>
+    apiRequest<KnowledgeProposal>(
+      `${engagementPath(slug)}/knowledge/${encodeURIComponent(proposalId)}/revalidation-due/`,
+      { method: "POST", body: input },
+    ),
+
+  listKnowledgeReviewers: (slug: string) =>
+    apiRequest<KnowledgeReviewer[]>(
+      `${engagementPath(slug)}/knowledge/reviewers/`,
+    ),
+
+  listKnowledgeEntries: (filters: KnowledgeCatalogFilters = {}) =>
+    apiRequest<KnowledgeEntry[]>(
+      `/api/knowledge/catalog/${buildQuery(
+        filters as Record<
+          string,
+          string | number | boolean | null | undefined
+        >,
+      )}`,
+    ),
 
   // Agent runs and observability (#29)
   listAgentRuns: (

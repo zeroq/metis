@@ -19,9 +19,9 @@ from apps.agents import observability
 from apps.agents import services as agent_services
 from apps.agents.models import AgentRun
 from apps.approvals import services as approval_services
+from apps.engagements.autonomy import approval_required_tool
 from apps.events.sanitize import sanitize_data, sanitize_text
 from apps.events.services import record_event
-from apps.engagements.autonomy import approval_required_tool
 from apps.evidence.services import create_agent_output_artifact
 from apps.executions.models import ToolInvocation
 from apps.gitstore.catalog import CatalogRegistry
@@ -217,7 +217,7 @@ def _provider_capabilities_metadata(provider) -> dict:
         try:
             value = getattr(provider.discover().capabilities, name)
             capabilities[name] = bool(value)
-        except Exception:  # noqa: BLE001
+        except Exception:
             capabilities[name] = False
     return capabilities
 
@@ -225,7 +225,7 @@ def _provider_capabilities_metadata(provider) -> dict:
 def _structured_output_supported(provider) -> bool:
     try:
         capabilities = provider.discover().capabilities
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     includes = getattr(capabilities, "includes", None)
     if callable(includes):
@@ -233,7 +233,7 @@ def _structured_output_supported(provider) -> bool:
             from runtime.providers.base import ProviderCapability
 
             return bool(includes(ProviderCapability.STRUCTURED_OUTPUT))
-        except Exception:  # noqa: BLE001
+        except Exception:
             return False
     return bool(getattr(capabilities, "structured_output", False))
 
@@ -241,7 +241,7 @@ def _structured_output_supported(provider) -> bool:
 def _tool_calling_supported(provider) -> bool:
     try:
         capabilities = provider.discover().capabilities
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     includes = getattr(capabilities, "includes", None)
     if callable(includes):
@@ -250,7 +250,7 @@ def _tool_calling_supported(provider) -> bool:
                 includes(ProviderCapability.TOOL_CALLING)
                 or includes(ProviderCapability.FUNCTION_CALLING)
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             return False
     return bool(
         getattr(capabilities, "tool_calling", False)
@@ -418,7 +418,7 @@ def _call_provider_with_controls(
     def invoke():
         try:
             result_queue.put(("ok", provider.complete(request)))
-        except BaseException as exc:  # noqa: BLE001 - relay to caller thread
+        except BaseException as exc:
             result_queue.put(("error", exc))
 
     thread = threading.Thread(target=invoke, name="metis-provider-call", daemon=True)
@@ -466,7 +466,7 @@ def _call_provider_stream_with_controls(
             for chunk in iterator:
                 result_queue.put(("chunk", chunk))
             result_queue.put(("done", None))
-        except BaseException as exc:  # noqa: BLE001 - relay to caller thread
+        except BaseException as exc:
             result_queue.put(("error", exc))
 
     thread = threading.Thread(target=invoke, name="metis-provider-stream", daemon=True)
@@ -588,7 +588,7 @@ def _secret_resolver_for(engagement, secret_ref: str = "", correlation_id: str =
                 secret_ref=secret_ref or "",
                 correlation_id=correlation_id or "",
             )
-        except Exception:  # noqa: BLE001 - fall back to env, never log values
+        except Exception:
             logger.warning(
                 "Managed secret resolution unavailable for provider '%s'; using environment.",
                 provider_id,
@@ -659,7 +659,7 @@ def execute_agent_run(
         artifact = _resolve_agent_definition(catalog, task.assigned_agent)
         skills = catalog.load_skills()
         tools = catalog.load_tools()
-    except Exception as exc:  # noqa: BLE001 - persisted as a failed attempt
+    except Exception as exc:
         return agent_services.fail_run(
             run_id=run.id,
             error_message=f"Catalog error: {type(exc).__name__}: {exc}",
@@ -787,7 +787,7 @@ def execute_agent_run(
                     candidate.get("model", ""),
                     secret_resolver=resolver,
                 )
-            except Exception as exc:  # noqa: BLE001 - persisted without secrets
+            except Exception as exc:
                 safe_message = sanitize_text(str(exc), max_length=240)
                 route_metadata["attempts"].append(
                     {
@@ -920,7 +920,7 @@ def execute_agent_run(
     # unvalidated content to an agent; it is also recorded for diagnostics.
     try:
         knowledge_catalog = catalog.load_knowledge()
-    except Exception as exc:  # noqa: BLE001 - persisted failure without secrets
+    except Exception as exc:
         return agent_services.fail_run(
             run_id=run.id,
             error_message=f"Knowledge catalog error: {type(exc).__name__}: {exc}",
@@ -931,6 +931,8 @@ def execute_agent_run(
             "version": entry.version,
             "commit_hash": entry.git_commit_hash,
             "path": entry.relative_path,
+            "title": entry.data.get("title", ""),
+            "category": entry.data.get("category", ""),
         }
         for entry_id, entry in sorted(knowledge_catalog.items())
     }
@@ -1524,7 +1526,7 @@ def execute_agent_run(
                 reason=str(exc),
                 rate_limited=rate_limited,
             )
-        except Exception:  # noqa: BLE001 - health tracking is best-effort
+        except Exception:
             logger.warning("Failed to record provider failure health.")
 
     def _record_route_success(provider_name, model_name):
@@ -1534,7 +1536,7 @@ def execute_agent_run(
             from apps.agents import provider_routing
 
             provider_routing.record_provider_success(provider_name, model_name)
-        except Exception:  # noqa: BLE001 - health tracking is best-effort
+        except Exception:
             logger.warning("Failed to record provider success health.")
 
     def persist_route_state() -> None:
@@ -1559,7 +1561,7 @@ def execute_agent_run(
             run.save(
                 update_fields=["metadata", "provider", "model", "updated_at"]
             )
-        except Exception:  # noqa: BLE001 - routing metadata must not fail the run
+        except Exception:
             logger.exception("Failed to persist provider route metadata.")
 
     def switch_provider(reason: str, *, error_type: str = "ProviderError") -> bool:
@@ -1596,7 +1598,7 @@ def execute_agent_run(
                     candidate.get("model", ""),
                     secret_resolver=resolver,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 safe_message = sanitize_text(str(exc), max_length=240)
                 route_metadata["attempts"].append(
                     {
@@ -1918,7 +1920,7 @@ def execute_agent_run(
                     metrics=metrics_snapshot(),
                     latency_ms=total_latency_ms(),
                 )
-            except Exception as exc:  # noqa: BLE001 - bounded failure with persisted reason
+            except Exception as exc:
                 metric_totals["provider_calls"] += 1
                 metric_totals["provider_failed"] += 1
                 metric_totals["errors"] += 1

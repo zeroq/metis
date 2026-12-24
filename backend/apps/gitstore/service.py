@@ -99,6 +99,47 @@ class GitStoreService:
             raise FileNotFoundError(f"Artifact not found: {relative_path}")
         return target.read_text(encoding="utf-8")
 
+    def delete_and_commit(
+        self,
+        *,
+        relative_path: str,
+        commit_message: str,
+        author_name: str = "METIS System",
+        author_email: str = "metis@localhost",
+    ) -> GitCommitResult:
+        """Delete a validated repository file and commit the removal."""
+        target = self.resolve_repo_path(relative_path)
+        clean_rel_path = target.relative_to(self.repo_root).as_posix()
+        if not target.is_file():
+            raise FileNotFoundError(f"Artifact not found: {relative_path}")
+
+        with self._write_lock():
+            target.unlink()
+            self._run_git(["add", "-A", "--", clean_rel_path])
+            diff_check = subprocess.run(
+                ["git", "diff", "--cached", "--quiet", "--", clean_rel_path],
+                cwd=self.repo_root,
+                shell=False,
+                check=False,
+            )
+            if diff_check.returncode == 1:
+                self._run_git(
+                    [
+                        "-c",
+                        f"user.name={author_name}",
+                        "-c",
+                        f"user.email={author_email}",
+                        "commit",
+                        "--only",
+                        "-m",
+                        commit_message,
+                        "--",
+                        clean_rel_path,
+                    ]
+                )
+            commit_hash = self._run_git(["rev-parse", "HEAD"])
+        return GitCommitResult(commit_hash=commit_hash, relative_path=clean_rel_path)
+
     def write_and_commit(
         self,
         *,

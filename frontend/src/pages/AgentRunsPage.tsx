@@ -443,6 +443,35 @@ export function AgentRunsPage() {
                   </ol>
                 )}
               </div>
+              <div>
+                <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Knowledge influencing this run
+                </h3>
+                {(selectedRun.knowledge_used ?? []).length === 0 ? (
+                  <p className="text-sm text-slate-600">
+                    No published knowledge entries were loaded for this run.
+                  </p>
+                ) : (
+                  <ul
+                    aria-label="Knowledge used by run"
+                    className="space-y-1 text-xs text-slate-700"
+                  >
+                    {(selectedRun.knowledge_used ?? []).map((entry) => (
+                      <li key={entry.id}>
+                        <span className="font-medium">
+                          {entry.title || entry.id}
+                        </span>{" "}
+                        v{entry.version}
+                        {entry.category ? ` · ${entry.category}` : ""} ·{" "}
+                        <span className="break-all font-mono text-slate-500">
+                          {entry.path || "—"}
+                        </span>{" "}
+                        @ {(entry.commit_hash || "—").slice(0, 12)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
               {actionError && <InlineAlert message={actionError} />}
               <div className="space-y-2 rounded-md bg-slate-50 p-3">
                 <label

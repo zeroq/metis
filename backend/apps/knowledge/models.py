@@ -17,6 +17,9 @@ class KnowledgeProposal(models.Model):
         PENDING_REVIEW = "PENDING_REVIEW", "Pending review"
         REJECTED = "REJECTED", "Rejected"
         PUBLISHED = "PUBLISHED", "Published"
+        SUPERSEDED = "SUPERSEDED", "Superseded"
+        RETIRED = "RETIRED", "Retired"
+        REVALIDATION_DUE = "REVALIDATION_DUE", "Revalidation due"
 
     class Category(models.TextChoices):
         VULNERABILITY_PATTERN = "vulnerability-pattern", "Vulnerability pattern"
@@ -65,6 +68,44 @@ class KnowledgeProposal(models.Model):
     reviewed_by_name = models.CharField(max_length=160, blank=True, default="")
     reviewed_at = models.DateTimeField(null=True, blank=True)
     review_rationale = models.TextField(blank=True, default="")
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="owned_knowledge_proposals",
+    )
+    owner_name = models.CharField(max_length=160, blank=True, default="")
+    assigned_reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_knowledge_proposals",
+    )
+    assigned_reviewer_name = models.CharField(max_length=160, blank=True, default="")
+    assigned_at = models.DateTimeField(null=True, blank=True)
+    assigned_by_name = models.CharField(max_length=160, blank=True, default="")
+    supersedes = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="superseded_by_versions",
+    )
+    superseded_by = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="supersedes_versions",
+    )
+    retired_at = models.DateTimeField(null=True, blank=True)
+    retired_by_name = models.CharField(max_length=160, blank=True, default="")
+    retirement_rationale = models.TextField(blank=True, default="")
+    last_revalidated_at = models.DateTimeField(null=True, blank=True)
+    review_due_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    revalidation_interval_days = models.PositiveIntegerField(default=0)
     git_commit_hash = models.CharField(max_length=40, blank=True)
     git_path = models.CharField(max_length=500, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
@@ -81,6 +122,13 @@ class KnowledgeProposal(models.Model):
             models.Index(fields=["status"], name="know_prop_status_idx"),
             models.Index(
                 fields=["entry_id", "version"], name="know_prop_entry_version_idx"
+            ),
+            models.Index(
+                fields=["status", "review_due_at"], name="know_prop_status_due_idx"
+            ),
+            models.Index(
+                fields=["engagement", "assigned_reviewer"],
+                name="know_prop_eng_assignee_idx",
             ),
         ]
 

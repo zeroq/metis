@@ -355,6 +355,36 @@ together.
   scope services, committed with actor attribution.
 - `schemas/` — JSON Schema contracts; keep manifests and validators in sync.
 
+### Knowledge review, lifecycle, and catalog operations (#33)
+
+- Proposal endpoints live under
+  `/api/engagements/<slug>/knowledge/`. Proposals can be assigned an owner and
+  reviewer at `.../knowledge/<id>/assign/`; eligible reviewers are listed at
+  `.../knowledge/reviewers/`.
+- Reviewers can compare a proposal with the currently published version using
+  `.../knowledge/<id>/diff/`. The response includes field changes, a line-level
+  content diff, and prior published versions.
+- Publishing a new active version for an existing `entry_id` supersedes the
+  previous published version. Published entries can be retired with a rationale
+  at `.../knowledge/<id>/retire/` (Git artifact removed with audit trail), or
+  marked revalidated at `.../knowledge/<id>/revalidate/` with an optional
+  revalidation interval.
+- The catalog at `/api/knowledge/catalog/` supports `q`, `category`, `tag`, and
+  `lifecycle` (`active`, `superseded`, `retired`, `all`) query parameters. The
+  Knowledge page exposes the same search and lifecycle filters.
+- Overdue revalidations are marked by the periodic command:
+
+  ```bash
+  .venv/bin/python backend/manage.py check_knowledge_revalidation
+  ```
+
+  Run it from cron/systemd or the deployment task scheduler. Entries marked
+  `REVALIDATION_DUE` appear in `.../knowledge/revalidation-due/`; audits and
+  durable events record each automatic transition.
+- Agent run details include `knowledge_used` entries (knowledge ID, version,
+  path, commit, title, and category) for the knowledge loaded into the run
+  context; the Agent runs page surfaces this provenance.
+
 `CatalogRegistry` loads and cross-validates tools, skills, and agents from the
 Git repository. Manifest changes are covered by `backend/tests/test_catalog.py`
 and runtime policy tests. Docker-isolated tools require Docker on the worker

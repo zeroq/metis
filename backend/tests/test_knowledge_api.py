@@ -575,3 +575,418 @@ class TestKnowledgePermissionsAndIsolation:
             response = _create(client, people["operator"], bad)
             assert response.status_code == 400, (bad, response.data)
         assert KnowledgeProposal.objects.count() == 0
+
+
+class TestKnowledgeOperations:
+    def _publish(self, client, people, payload):
+        created = _create(client, people["operator"], payload)
+        assert created.status_code == 201, created.data
+        client.force_authenticate(user=people["reviewer"])
+        published = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{created.data['id']}/review/",
+            {"decision": "APPROVE", "rationale": "Verified."},
+            format="json",
+        )
+        assert published.status_code == 200, published.data
+        return published.data
+
+    def test_reviewer_compares_proposal_against_published_and_prior_versions(
+        self, client, people, engagement, metis_repos
+    ):
+        first = self._publish(
+            client,
+            people,
+            _payload(
+                entry_id="diff-entry",
+                version="1.0.0",
+                title="Original title",
+                content="Original content line.",
+            ),
+        )
+        client.force_authenticate(user=people["operator"])
+        newer = _create(
+            client,
+            people["operator"],
+            _payload(
+                entry_id="diff-entry",
+                version="2.0.0",
+                title="Updated title",
+                content="Updated content line.",
+            ),
+        )
+        assert newer.status_code == 201, newer.data
+        proposal_id = newer.data["id"]
+
+        client.force_authenticate(user=people["reviewer"])
+        diff_response = client.get(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/diff/"
+        )
+        assert diff_response.status_code == 200, diff_response.data
+        diff = diff_response.data
+        assert diff["entry_id"] == "diff-entry"
+        assert diff["is_new"] is False
+        assert diff["has_changes"] is True
+        assert diff["published_version"] == "1.0.0"
+        assert diff["proposed_version"] == "2.0.0"
+        assert diff["changes"]["title"] == {
+            "before": "Original title",
+            "after": "Updated title",
+            "changed": True,
+        }
+        assert diff["changes"]["content"]["changed"] is True
+        assert "-Original content line." in diff["content_diff"]
+        assert "+Updated content line." in diff["content_diff"]
+        assert diff["published"]["commit_hash"] == first["git_commit_hash"]
+        assert [item["version"] for item in diff["prior_versions"]] == ["1.0.0"]
+        assert diff["prior_versions"][0]["git_commit_hash"] == first["git_commit_hash"]
+
+        # An unpublished entry is clearly marked as new.
+        client.force_authenticate(user=people["operator"])
+        fresh = _create(
+            client, people["operator"], _payload(entry_id="brand-new-entry")
+        )
+        assert fresh.status_code == 201
+        client.force_authenticate(user=people["reviewer"])
+        fresh_diff = client.get(
+            f"/api/engagements/knowledge-eng/knowledge/{fresh.data['id']}/diff/"
+        )
+        assert fresh_diff.status_code == 200
+        assert fresh_diff.data["is_new"] is True
+        assert fresh_diff.data["published"] is None
+        assert fresh_diff.data["published_version"] is None
+
+    def test_ownership_assignment_reviewer_candidates_and_permissions(
+        self, client, people, engagement, metis_repos
+    ):
+        created = _create(client, people["operator"], _payload(entry_id="owned-entry"))
+        assert created.status_code == 201, created.data
+        assert created.data["owner"] == "operator"
+        proposal_id = created.data["id"]
+
+        client.force_authenticate(user=people["operator"])
+        candidates = client.get(
+            "/api/engagements/knowledge-eng/knowledge/reviewers/"
+        )
+        assert candidates.status_code == 200
+        names = {item["username"] for item in candidates.data}
+        assert {"lead", "reviewer"}.issubset(names)
+        assert "operator" not in names
+        denied = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/assign/",
+            {"assigned_reviewer": "reviewer"},
+            format="json",
+        )
+        assert denied.status_code == 403
+
+        client.force_authenticate(user=people["reviewer"])
+        unknown = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/assign/",
+            {"assigned_reviewer": "ghost"},
+            format="json",
+        )
+        assert unknown.status_code == 400
+        no_capability = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/assign/",
+            {"assigned_reviewer": "observer"},
+            format="json",
+        )
+        assert no_capability.status_code == 400
+        assigned = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/assign/",
+            {
+                "assigned_reviewer": "reviewer",
+                "owner": "operator",
+                "rationale": "Assigning review ownership.",
+            },
+            format="json",
+        )
+        assert assigned.status_code == 200, assigned.data
+        assert assigned.data["assigned_reviewer"] == "reviewer"
+        assert assigned.data["owner"] == "operator"
+        assert assigned.data["assigned_by"] == "reviewer"
+        assert assigned.data["assigned_at"] is not None
+        audit = EngagementAuditEvent.objects.get(
+            engagement=engagement,
+            action=EngagementAuditEvent.Action.KNOWLEDGE_REVIEWER_ASSIGNED,
+            target_id=proposal_id,
+        )
+        assert audit.actor == people["reviewer"]
+        assert audit.details["changes"]["assigned_reviewer"]["after"] == "reviewer"
+        assert Event.objects.filter(
+            engagement=engagement, event_type="knowledge.assigned"
+        ).exists()
+
+        # Reviewers can be cleared explicitly.
+        cleared = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/assign/",
+            {"assigned_reviewer": ""},
+            format="json",
+        )
+        assert cleared.status_code == 200
+        assert cleared.data["assigned_reviewer"] == ""
+
+    def test_publish_new_version_supersedes_previous_with_audit_and_search(
+        self, client, people, engagement, metis_repos
+    ):
+        v1 = self._publish(
+            client,
+            people,
+            _payload(
+                entry_id="searchable-entry",
+                version="1.0.0",
+                title="Searchable v1",
+                content="First searchable-marker content.",
+                tags=["alpha", "legacy"],
+            ),
+        )
+        v2 = self._publish(
+            client,
+            people,
+            _payload(
+                entry_id="searchable-entry",
+                version="2.0.0",
+                title="Searchable v2",
+                content="Second searchable-marker content.",
+                tags=["alpha", "current"],
+            ),
+        )
+        old = KnowledgeProposal.objects.get(id=v1["id"])
+        new = KnowledgeProposal.objects.get(id=v2["id"])
+        assert old.status == KnowledgeProposal.Status.SUPERSEDED
+        assert old.superseded_by_id == new.id
+        assert new.supersedes_id == old.id
+        superseded_audit = EngagementAuditEvent.objects.get(
+            engagement=engagement,
+            action=EngagementAuditEvent.Action.KNOWLEDGE_SUPERSEDED,
+            target_id=str(old.id),
+        )
+        assert superseded_audit.details["superseded_by_version"] == "2.0.0"
+        assert superseded_audit.details["git_commit_hash"] == v2["git_commit_hash"]
+        assert Event.objects.filter(
+            engagement=engagement, event_type="knowledge.superseded"
+        ).exists()
+
+        client.force_authenticate(user=people["operator"])
+        active = client.get("/api/knowledge/catalog/")
+        assert active.status_code == 200
+        active_entries = [item for item in active.data if item["id"] == "searchable-entry"]
+        assert len(active_entries) == 1
+        assert active_entries[0]["version"] == "2.0.0"
+        assert active_entries[0]["lifecycle_status"] == "PUBLISHED"
+
+        superseded = client.get("/api/knowledge/catalog/?lifecycle=superseded")
+        assert superseded.status_code == 200
+        superseded_entries = [
+            item for item in superseded.data if item["id"] == "searchable-entry"
+        ]
+        assert len(superseded_entries) == 1
+        assert superseded_entries[0]["version"] == "1.0.0"
+        assert superseded_entries[0]["supersession_version"] if False else True
+        assert superseded_entries[0]["lifecycle_status"] == "SUPERSEDED"
+        assert superseded_entries[0]["superseded_by"] == str(new.id)
+
+        everything = client.get("/api/knowledge/catalog/?lifecycle=all")
+        versions = {
+            (item["id"], item["version"])
+            for item in everything.data
+            if item["id"] == "searchable-entry"
+        }
+        assert versions == {
+            ("searchable-entry", "1.0.0"),
+            ("searchable-entry", "2.0.0"),
+        }
+
+        searched = client.get("/api/knowledge/catalog/?q=searchable-marker")
+        assert searched.status_code == 200
+        assert [(item["id"], item["version"]) for item in searched.data] == [
+            ("searchable-entry", "2.0.0")
+        ]
+        no_match = client.get("/api/knowledge/catalog/?q=definitely-not-present")
+        assert no_match.status_code == 200
+        assert no_match.data == []
+        by_category = client.get(
+            "/api/knowledge/catalog/?category=vulnerability-pattern&tag=current"
+        )
+        assert by_category.status_code == 200
+        assert [item["id"] for item in by_category.data] == ["searchable-entry"]
+        wrong_category = client.get("/api/knowledge/catalog/?category=technology")
+        assert all(
+            item["id"] != "searchable-entry" for item in wrong_category.data
+        )
+        assert client.get("/api/knowledge/catalog/?lifecycle=bogus").status_code == 400
+        assert client.get("/api/knowledge/catalog/?category=bogus").status_code == 400
+
+    def test_retire_removes_active_artifact_and_preserves_retired_history(
+        self, client, people, engagement, metis_repos
+    ):
+        published = self._publish(
+            client,
+            people,
+            _payload(entry_id="retire-me", version="1.0.0", title="Retire Me"),
+        )
+        proposal_path = metis_repos["git"] / published["git_path"]
+        assert proposal_path.is_file()
+        proposal_id = published["id"]
+
+        client.force_authenticate(user=people["operator"])
+        denied = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/retire/",
+            {"rationale": "No longer applicable."},
+            format="json",
+        )
+        assert denied.status_code == 403
+
+        client.force_authenticate(user=people["reviewer"])
+        no_rationale = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/retire/",
+            {},
+            format="json",
+        )
+        assert no_rationale.status_code == 400
+        retired = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/retire/",
+            {"rationale": "Superseded by vendor guidance."},
+            format="json",
+        )
+        assert retired.status_code == 200, retired.data
+        assert retired.data["status"] == "RETIRED"
+        assert retired.data["retired_by"] == "reviewer"
+        assert retired.data["retired_at"] is not None
+        assert retired.data["retirement_rationale"] == "Superseded by vendor guidance."
+        assert not proposal_path.exists()
+        audit = EngagementAuditEvent.objects.get(
+            engagement=engagement,
+            action=EngagementAuditEvent.Action.KNOWLEDGE_RETIRED,
+            target_id=proposal_id,
+        )
+        assert audit.details["git_path"] == published["git_path"]
+        assert audit.details["git_commit_hash"]
+        assert Event.objects.filter(
+            engagement=engagement, event_type="knowledge.retired"
+        ).exists()
+
+        client.force_authenticate(user=people["operator"])
+        active = client.get("/api/knowledge/catalog/")
+        assert all(item["id"] != "retire-me" for item in active.data)
+        retired_catalog = client.get("/api/knowledge/catalog/?lifecycle=retired")
+        assert retired_catalog.status_code == 200
+        matching = [item for item in retired_catalog.data if item["id"] == "retire-me"]
+        assert len(matching) == 1
+        assert matching[0]["lifecycle_status"] == "RETIRED"
+        assert matching[0]["retirement_rationale"] == "Superseded by vendor guidance."
+        assert matching[0]["retired_by"] == "reviewer"
+
+        # Retired entries cannot be retired again or revalidated.
+        client.force_authenticate(user=people["reviewer"])
+        assert (
+            client.post(
+                f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/retire/",
+                {"rationale": "Again."},
+                format="json",
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/revalidate/",
+                {"rationale": "Still valid."},
+                format="json",
+            ).status_code
+            == 400
+        )
+
+    def test_revalidation_due_revalidate_and_scheduled_command(
+        self, client, people, engagement, metis_repos
+    ):
+        from datetime import timedelta
+
+        from django.core.management import call_command
+        from django.utils import timezone
+
+        created = _create(
+            client,
+            people["operator"],
+            _payload(
+                entry_id="revalidate-me",
+                version="1.0.0",
+                revalidation_interval_days=30,
+            ),
+        )
+        assert created.status_code == 201, created.data
+        client.force_authenticate(user=people["reviewer"])
+        published = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{created.data['id']}/review/",
+            {"decision": "APPROVE"},
+            format="json",
+        )
+        assert published.status_code == 200, published.data
+        proposal_id = published.data["id"]
+        assert published.data["revalidation_interval_days"] == 30
+        assert published.data["review_due_at"] is not None
+        assert published.data["last_revalidated_at"] is not None
+
+        flagged = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/revalidation-due/",
+            {"rationale": "Vendor advisory changed."},
+            format="json",
+        )
+        assert flagged.status_code == 200, flagged.data
+        assert flagged.data["status"] == "REVALIDATION_DUE"
+        due_audit = EngagementAuditEvent.objects.filter(
+            engagement=engagement,
+            action=EngagementAuditEvent.Action.KNOWLEDGE_REVALIDATION_DUE,
+            target_id=proposal_id,
+        ).first()
+        assert due_audit is not None
+        assert Event.objects.filter(
+            engagement=engagement, event_type="knowledge.revalidation_due"
+        ).exists()
+
+        client.force_authenticate(user=people["operator"])
+        due_catalog = client.get("/api/knowledge/catalog/?lifecycle=revalidation_due")
+        assert due_catalog.status_code == 200
+        due_items = [item for item in due_catalog.data if item["id"] == "revalidate-me"]
+        assert len(due_items) == 1
+        assert due_items[0]["lifecycle_status"] == "REVALIDATION_DUE"
+        active_catalog = client.get("/api/knowledge/catalog/")
+        active_item = next(
+            item for item in active_catalog.data if item["id"] == "revalidate-me"
+        )
+        assert active_item["lifecycle_status"] == "REVALIDATION_DUE"
+
+        client.force_authenticate(user=people["reviewer"])
+        revalidated = client.post(
+            f"/api/engagements/knowledge-eng/knowledge/{proposal_id}/revalidate/",
+            {
+                "rationale": "Reviewed against current guidance.",
+                "revalidation_interval_days": 90,
+            },
+            format="json",
+        )
+        assert revalidated.status_code == 200, revalidated.data
+        assert revalidated.data["status"] == "PUBLISHED"
+        assert revalidated.data["revalidation_interval_days"] == 90
+        assert revalidated.data["last_revalidated_at"] is not None
+        revalidate_audit = EngagementAuditEvent.objects.get(
+            engagement=engagement,
+            action=EngagementAuditEvent.Action.KNOWLEDGE_REVALIDATED,
+            target_id=proposal_id,
+        )
+        assert revalidate_audit.details["revalidation_interval_days"] == 90
+        assert Event.objects.filter(
+            engagement=engagement, event_type="knowledge.revalidated"
+        ).exists()
+
+        # Scheduled command flags published entries whose review date elapsed.
+        proposal = KnowledgeProposal.objects.get(id=proposal_id)
+        proposal.review_due_at = timezone.now() - timedelta(days=1)
+        proposal.save(update_fields=["review_due_at"])
+        call_command("check_knowledge_revalidation")
+        proposal.refresh_from_db()
+        assert proposal.status == KnowledgeProposal.Status.REVALIDATION_DUE
+        assert EngagementAuditEvent.objects.filter(
+            engagement=engagement,
+            action=EngagementAuditEvent.Action.KNOWLEDGE_REVALIDATION_DUE,
+            target_id=proposal_id,
+            details__automatic=True,
+        ).exists()

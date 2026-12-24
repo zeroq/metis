@@ -482,6 +482,7 @@ class AgentRunSerializer(serializers.ModelSerializer):
     can_cancel = serializers.SerializerMethodField()
     can_requeue = serializers.SerializerMethodField()
     stream_text = serializers.SerializerMethodField()
+    knowledge_used = serializers.SerializerMethodField()
 
     def get_task_title(self, obj):
         return obj.task.title if obj.task_id and obj.task else None
@@ -495,6 +496,27 @@ class AgentRunSerializer(serializers.ModelSerializer):
         if not self.context.get("include_timeline", False):
             return None
         return run_timeline(obj)
+
+    def get_knowledge_used(self, obj):
+        """Versioned knowledge entries loaded into the run's advisory context."""
+        raw = (obj.metadata or {}).get("knowledge")
+        if not isinstance(raw, dict):
+            return []
+        entries = []
+        for entry_id, provenance in sorted(raw.items()):
+            if not isinstance(provenance, dict):
+                continue
+            entries.append(
+                {
+                    "id": str(entry_id),
+                    "version": provenance.get("version", ""),
+                    "commit_hash": provenance.get("commit_hash", ""),
+                    "path": provenance.get("path", ""),
+                    "title": provenance.get("title", ""),
+                    "category": provenance.get("category", ""),
+                }
+            )
+        return entries
 
     def get_can_cancel(self, obj):
         return obj.status in {
@@ -556,6 +578,7 @@ class AgentRunSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
             "timeline",
+            "knowledge_used",
             "can_cancel",
             "can_requeue",
         ]

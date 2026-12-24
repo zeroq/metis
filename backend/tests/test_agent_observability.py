@@ -5,13 +5,12 @@ from decimal import Decimal
 import pytest
 from apps.accounts.permissions import EngagementRole
 from apps.agents import observability
-from apps.agents.models import AgentRun, EngagementBudget, BudgetAlert
+from apps.agents.models import AgentRun, BudgetAlert
 from apps.engagements.models import Engagement, EngagementMembership
 from apps.events.models import Event
 from apps.events.services import record_event
 from apps.tasks.models import Task
 from django.contrib.auth import get_user_model
-from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
@@ -78,13 +77,13 @@ def _client_for(person):
 def test_estimate_cost_pricing_tier_and_unpriced_zero():
     rates = observability.pricing_for("openrouter", "claude-3-haiku")
     assert not rates["configured"]
-    assert rates["input_per_token"] == Decimal("0")
-    assert rates["output_per_token"] == Decimal("0")
+    assert rates["input_per_token"] == Decimal(0)
+    assert rates["output_per_token"] == Decimal(0)
 
     cost = observability.estimate_cost(
         provider="openrouter", model="claude-3-haiku", prompt_tokens=1000, completion_tokens=500
     )
-    assert cost == Decimal("0")
+    assert cost == Decimal(0)
 
 
 def test_estimate_cost_with_configured_pricing(settings):
@@ -392,3 +391,34 @@ def test_api_agent_run_retrieve_includes_timeline():
     assert detail.status_code == 200
     assert "timeline" in detail.data
     assert detail.data["timeline"] is not None
+
+
+def test_api_agent_run_retrieve_includes_knowledge_used_provenance():
+    people = _people()
+    eng = _engagement(people)
+    run = _run(eng)
+    run.metadata = {
+        "knowledge": {
+            "sql-injection": {
+                "version": "1.0.0",
+                "commit_hash": "a" * 40,
+                "path": "knowledge-base/vulnerability-pattern/sql-injection.yaml",
+                "title": "SQL Injection Pattern",
+                "category": "vulnerability-pattern",
+            }
+        }
+    }
+    run.save(update_fields=["metadata"])
+    client = _client_for(people["lead"])
+    detail = client.get(f"/api/engagements/{eng.slug}/agent-runs/{run.id}/")
+    assert detail.status_code == 200
+    assert detail.data["knowledge_used"] == [
+        {
+            "id": "sql-injection",
+            "version": "1.0.0",
+            "commit_hash": "a" * 40,
+            "path": "knowledge-base/vulnerability-pattern/sql-injection.yaml",
+            "title": "SQL Injection Pattern",
+            "category": "vulnerability-pattern",
+        }
+    ]

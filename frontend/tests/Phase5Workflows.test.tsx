@@ -297,4 +297,135 @@ describe("Phase 5 knowledge workflow", () => {
     ).toBeTruthy();
     expect(screen.getByText("No published entries")).toBeTruthy();
   });
+
+  it("supports review diffs, assignment, lifecycle actions, and catalog filters", async () => {
+    const publishedProposal = {
+      ...proposal,
+      id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      entry_id: "retire-me",
+      title: "Retire me",
+      status: "PUBLISHED",
+      status_name: "Published",
+    };
+    const assigned: unknown[] = [];
+    const retired: unknown[] = [];
+    const catalogRequests: string[] = [];
+    setupFetch({
+      "GET /api/engagements/acme-web/knowledge/": () =>
+        jsonResponse([proposal, publishedProposal]),
+      "GET /api/knowledge/catalog/": () => {
+        catalogRequests.push("default");
+        return jsonResponse([entry]);
+      },
+      "GET /api/knowledge/catalog/?q=sql&lifecycle=retired": () => {
+        catalogRequests.push("filtered");
+        return jsonResponse([]);
+      },
+      "GET /api/engagements/acme-web/knowledge/reviewers/": () =>
+        jsonResponse([{ username: "reviewer", role: "REVIEWER" }]),
+      [`GET /api/engagements/acme-web/knowledge/${proposal.id}/diff/`]: () =>
+        jsonResponse({
+          proposal_id: proposal.id,
+          entry_id: proposal.entry_id,
+          proposed_version: "2.0.0",
+          published_version: "1.0.0",
+          is_new: false,
+          has_changes: true,
+          changes: {
+            title: {
+              before: "SQL injection pattern",
+              after: "SQL injection pattern v2",
+              changed: true,
+            },
+          },
+          content_diff: ["-Old line", "+New line"],
+          published: null,
+          proposed: {},
+          prior_versions: [
+            {
+              id: proposal.id,
+              entry_id: proposal.entry_id,
+              version: "1.0.0",
+              title: "SQL injection pattern",
+              category: "vulnerability-pattern",
+              summary: "Old summary",
+              content: "Old line",
+              tags: [],
+              safety_notes: [],
+              provenance: {},
+              status: "SUPERSEDED",
+              git_commit_hash: "e".repeat(40),
+              published_at: "2026-12-19T10:00:00Z",
+            },
+          ],
+        }),
+      [`POST /api/engagements/acme-web/knowledge/${proposal.id}/assign/`]: (
+        _method,
+        body,
+      ) => {
+        assigned.push(body);
+        return jsonResponse({
+          ...proposal,
+          assigned_reviewer: "reviewer",
+          owner: "operator",
+          assigned_by: "reviewer",
+        });
+      },
+      [`POST /api/engagements/acme-web/knowledge/${publishedProposal.id}/retire/`]: (
+        _method,
+        body,
+      ) => {
+        retired.push(body);
+        return jsonResponse({
+          ...publishedProposal,
+          status: "RETIRED",
+          retired_by: "reviewer",
+        });
+      },
+    });
+
+    renderWithProviders(<AppRoutes />, {
+      route: "/engagements/acme-web/knowledge",
+    });
+
+    expect(await screen.findByText("Retire me")).toBeTruthy();
+    expect(catalogRequests).toContain("default");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "View Diff" })[0]);
+    expect(
+      await screen.findByText(/Changes against published v1\.0\.0/),
+    ).toBeTruthy();
+    expect(screen.getByText(/Old line/)).toBeTruthy();
+    expect(screen.getByText(/Prior published versions/)).toBeTruthy();
+    expect(screen.getByText(/SUPERSEDED/)).toBeTruthy();
+
+    fireEvent.change(screen.getAllByLabelText("Assigned Reviewer")[0], {
+      target: { value: "reviewer" },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Assign" })[0]);
+    await waitFor(() => {
+      expect(assigned[0]).toMatchObject({
+        assigned_reviewer: "reviewer",
+        owner: "lead",
+      });
+    });
+
+    expect(await screen.findByText("Retire me")).toBeTruthy();
+    fireEvent.change(screen.getAllByLabelText("Retirement rationale")[0], {
+      target: { value: "No longer accurate." },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Retire" })[0]);
+    await waitFor(() => {
+      expect(retired[0]).toEqual({ rationale: "No longer accurate." });
+    });
+
+    fireEvent.change(screen.getByLabelText("Search catalog"), {
+      target: { value: "sql" },
+    });
+    fireEvent.change(screen.getByLabelText("Lifecycle"), {
+      target: { value: "retired" },
+    });
+    await waitFor(() => expect(catalogRequests).toContain("filtered"));
+    expect(await screen.findByText("No published entries")).toBeTruthy();
+  });
 });
