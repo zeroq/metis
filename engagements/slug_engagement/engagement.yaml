@@ -32,6 +32,12 @@ memberships:
 model_policy: {}
 name: OWASP Juice Shop Test 2
 schema_version: 1
-scope_rules: []
+scope_rules:
+- added_by: admin
+  id: 3c8806c9-0ad9-4d7a-80c3-a629fd2e5b32
+  notes: ''
+  pattern: 192.168.178.0/24
+  rule_type: ALLOW
+  target_kind: CIDR
 slug: slug_engagement
 status: ACTIVE
