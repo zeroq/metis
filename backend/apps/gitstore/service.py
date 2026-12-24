@@ -76,6 +76,22 @@ class GitStoreService:
             raise GitCommandError(f"git {' '.join(args)} failed: {stderr}")
         return result.stdout.strip()
 
+    def last_commit_hash(self, relative_path: str) -> str:
+        """Return the last commit touching a validated repository path."""
+        target = self.resolve_repo_path(relative_path)
+        clean_rel_path = target.relative_to(self.repo_root).as_posix()
+        result = subprocess.run(
+            ["git", "log", "-1", "--format=%H", "--", clean_rel_path],
+            cwd=self.repo_root,
+            capture_output=True,
+            text=True,
+            shell=False,
+            check=False,
+        )
+        if result.returncode != 0:
+            return ""
+        return result.stdout.strip()
+
     def read_text(self, relative_path: str) -> str:
         """Read a UTF-8 text artifact from the repository."""
         target = self.resolve_repo_path(relative_path)

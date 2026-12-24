@@ -324,18 +324,28 @@ def test_report_release_gate_blocks_export_until_approved(
     )
     assert created.status_code == 201, created.data
     report_id = created.data["id"]
-    export_url = (
-        f"/api/engagements/report-gate-eng/reports/{report_id}/export/"
+    report_base = f"/api/engagements/report-gate-eng/reports/{report_id}"
+    export_url = f"{report_base}/export/"
+    # Export cannot bypass the review/release lifecycle.
+    assert client.get(export_url).status_code == 409
+    assert client.post(f"{report_base}/submit-review/", {}, format="json").status_code == 200
+    assert (
+        client.post(
+            f"{report_base}/review/",
+            {"decision": "APPROVE", "rationale": "Report checked."},
+            format="json",
+        ).status_code
+        == 200
     )
-    blocked = client.get(export_url)
+    blocked = client.post(f"{report_base}/release/", {}, format="json")
     assert blocked.status_code == 409, blocked.content
     data = blocked.json()
     assert data["action_type"] == "REPORT_RELEASE"
     approval = ApprovalRequest.objects.get(pk=data["approval_id"])
     assert approval.status == ApprovalRequest.Status.PENDING
     assert approval.action["report_id"] == report_id
-    # Repeated export retries reuse the pending action-bound gate.
-    again = client.get(export_url)
+    # Repeated release retries reuse the pending action-bound gate.
+    again = client.post(f"{report_base}/release/", {}, format="json")
     assert again.status_code == 409
     assert again.json()["approval_id"] == str(approval.id)
     assert ApprovalRequest.objects.filter(
@@ -349,6 +359,9 @@ def test_report_release_gate_blocks_export_until_approved(
         decision="APPROVED",
         rationale="Report checked and approved for release.",
     )
+    released = client.post(f"{report_base}/release/", {}, format="json")
+    assert released.status_code == 200, released.data
+    assert released.data["status"] == "RELEASED"
     exported = client.get(export_url)
     assert exported.status_code == 200
     assert exported["Content-Type"].startswith("text/markdown")

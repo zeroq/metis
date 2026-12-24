@@ -19,6 +19,8 @@ import type {
   ModelPolicy,
   ProviderRouteInput,
   ReportCreateInput,
+  ReportRationaleInput,
+  ReportReviewInput,
   SecretCredentialInput,
   SecretCredentialRotateInput,
   ScopeRuleInput,
@@ -568,6 +570,76 @@ export function useCreateReport(slug: string) {
       void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
     },
+  });
+}
+
+function invalidateReportQueries(
+  client: ReturnType<typeof useQueryClient>,
+  slug: string,
+) {
+  void client.invalidateQueries({ queryKey: queryKeys.reports(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+}
+
+export function useSubmitReportForReview(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      reportId,
+      input,
+    }: {
+      reportId: string;
+      input: ReportRationaleInput;
+    }) => metisApi.submitReportForReview(slug, reportId, input),
+    onSuccess: () => invalidateReportQueries(client, slug),
+  });
+}
+
+export function useReviewReport(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      reportId,
+      input,
+    }: {
+      reportId: string;
+      input: ReportReviewInput;
+    }) => metisApi.reviewReport(slug, reportId, input),
+    onSuccess: () => invalidateReportQueries(client, slug),
+  });
+}
+
+export function useReleaseReport(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      reportId,
+      input,
+    }: {
+      reportId: string;
+      input: ReportRationaleInput;
+    }) => metisApi.releaseReport(slug, reportId, input),
+    onSuccess: () => invalidateReportQueries(client, slug),
+  });
+}
+
+export function useRegenerateReport(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (reportId: string) => metisApi.regenerateReport(slug, reportId),
+    onSuccess: () => {
+      invalidateReportQueries(client, slug);
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+    },
+  });
+}
+
+export function useReportDiff(slug: string, reportId: string | null) {
+  return useQuery({
+    queryKey: [...queryKeys.reports(slug), "diff", reportId],
+    queryFn: () => metisApi.getReportDiff(slug, reportId ?? ""),
+    enabled: Boolean(slug && reportId),
   });
 }
 

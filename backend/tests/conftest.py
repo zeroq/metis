@@ -37,8 +37,44 @@ def temp_git_repo(tmp_path):
 
 @pytest.fixture
 def metis_repos(temp_git_repo, tmp_path, settings):
+    import shutil
+    from pathlib import Path
+
     evidence_dir = tmp_path / "evidence"
     evidence_dir.mkdir()
+    source_root = Path(__file__).resolve().parents[2]
+    if (source_root / "report-templates").is_dir():
+        shutil.copytree(
+            source_root / "report-templates",
+            temp_git_repo / "report-templates",
+            dirs_exist_ok=True,
+        )
+        (temp_git_repo / "schemas").mkdir(exist_ok=True)
+        shutil.copy2(
+            source_root / "schemas" / "report-template.schema.json",
+            temp_git_repo / "schemas" / "report-template.schema.json",
+        )
+        subprocess.run(
+            ["git", "add", "report-templates", "schemas/report-template.schema.json"],
+            cwd=temp_git_repo,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Seed",
+                "-c",
+                "user.email=seed@local",
+                "commit",
+                "-m",
+                "seed report templates",
+            ],
+            cwd=temp_git_repo,
+            check=True,
+            capture_output=True,
+        )
     settings.METIS_GIT_REPO_PATH = temp_git_repo
     settings.METIS_EVIDENCE_DIR = evidence_dir
     return {"git": temp_git_repo, "evidence": evidence_dir}

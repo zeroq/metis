@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 
 from apps.accounts.permissions import (
     accessible_engagements,
     can_generate_reports,
     can_read_evidence,
+    can_release_reports,
+    can_review_reports,
 )
 from apps.approvals import services as approval_services
+from apps.engagements.audit import record_audit_event
 from apps.engagements.autonomy import gate_enabled
+from apps.engagements.models import EngagementAuditEvent
 from apps.gitstore.exceptions import GitStoreError
 from apps.gitstore.service import GitStoreService
 from django.http import HttpResponse, JsonResponse
@@ -22,34 +27,29 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from . import services
+from .models import Report
 from .serializers import (
     ReportCreateInput,
     ReportListSerializer,
+    ReportRationaleInput,
+    ReportReviewInput,
     ReportSerializer,
 )
 
 
 class ReportViewSet(viewsets.GenericViewSet):
-    """Engagement-scoped report listing, generation, and verified export.
-
-    Listing/retrieval require engagement view access (including evidence read
-    capability so sensitive report content is not exposed accidentally).
-    Generation and export require the reports.generate capability.
-    """
+    """Engagement-scoped report listing, generation, review, release, and export."""
 
     serializer_class = ReportSerializer
     permission_classes = [IsAuthenticated]
     lookup_field = "pk"
 
     def get_format_suffix(self, **kwargs):
-        # ``format`` is the report export format (markdown/json), not DRF's
-        # renderer override query parameter.
+        # ``format`` is the report export format (markdown/json/html/pdf), not
+        # DRF's renderer override query parameter.
         return None
 
     def perform_content_negotiation(self, request, force=False):
-        # The export action returns a plain Django HttpResponse and treats
-        # ``?format=markdown|json`` itself; bypass DRF's URL format override
-        # so it does not reject the request before the action runs.
         if getattr(self, "action", None) == "export":
             renderer = self.get_renderers()[0]
             return renderer, renderer.media_type
@@ -65,9 +65,9 @@ class ReportViewSet(viewsets.GenericViewSet):
             raise PermissionDenied("You do not have access to this engagement.")
 
     def get_queryset(self):
-        return self.engagement.reports.select_related("generated_by").order_by(
-            "-created_at"
-        )
+        return self.engagement.reports.select_related(
+            "generated_by", "reviewed_by", "released_by", "regenerated_from"
+        ).order_by("-created_at")
 
     def get_serializer_class(self):
         if self.action == "create":
@@ -101,12 +101,41 @@ class ReportViewSet(viewsets.GenericViewSet):
             ReportSerializer(report).data, status=status.HTTP_201_CREATED
         )
 
-    @action(detail=True, methods=["get"], url_path="export")
-    def export(self, request, *args, **kwargs):
+    @action(detail=True, methods=["post"], url_path="submit-review")
+    def submit_review(self, request, *args, **kwargs):
         if not can_generate_reports(request.user, self.engagement):
             raise PermissionDenied(
-                "You do not have permission to export reports for this engagement."
+                "You do not have permission to submit reports for review."
             )
+        serializer = ReportRationaleInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        report = services.submit_report_for_review(
+            report=self.get_object(),
+            actor=request.user,
+            rationale=serializer.validated_data.get("rationale", ""),
+        )
+        return Response(ReportSerializer(report).data)
+
+    @action(detail=True, methods=["post"], url_path="review")
+    def review(self, request, *args, **kwargs):
+        if not can_review_reports(request.user, self.engagement):
+            raise PermissionDenied("You do not have permission to review reports.")
+        serializer = ReportReviewInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        report = services.review_report(
+            report=self.get_object(),
+            actor=request.user,
+            decision=serializer.validated_data["decision"],
+            rationale=serializer.validated_data.get("rationale", ""),
+        )
+        return Response(ReportSerializer(report).data)
+
+    @action(detail=True, methods=["post"], url_path="release")
+    def release(self, request, *args, **kwargs):
+        if not can_release_reports(request.user, self.engagement):
+            raise PermissionDenied("You do not have permission to release reports.")
+        serializer = ReportRationaleInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
         report = self.get_object()
         if gate_enabled(self.engagement, "require_report_release_approval"):
             approval = approval_services.ensure_report_release_approval(
@@ -128,10 +157,52 @@ class ReportViewSet(viewsets.GenericViewSet):
                     },
                     status=status.HTTP_409_CONFLICT,
                 )
-        export_format = request.query_params.get("format", "markdown").lower()
-        if export_format not in ("markdown", "json"):
+        report = services.release_report(
+            report=report,
+            actor=request.user,
+            rationale=serializer.validated_data.get("rationale", ""),
+        )
+        return Response(ReportSerializer(report).data)
+
+    @action(detail=True, methods=["get"], url_path="diff")
+    def diff(self, request, *args, **kwargs):
+        report = self.get_object()
+        return Response(services.report_source_diff(report))
+
+    @action(detail=True, methods=["post"], url_path="regenerate")
+    def regenerate(self, request, *args, **kwargs):
+        if not can_generate_reports(request.user, self.engagement):
+            raise PermissionDenied(
+                "You do not have permission to regenerate reports for this engagement."
+            )
+        report = services.regenerate_report(
+            report=self.get_object(), actor=request.user
+        )
+        return Response(
+            ReportSerializer(report).data, status=status.HTTP_201_CREATED
+        )
+
+    @action(detail=True, methods=["get"], url_path="export")
+    def export(self, request, *args, **kwargs):
+        if not can_generate_reports(request.user, self.engagement):
+            raise PermissionDenied(
+                "You do not have permission to export reports for this engagement."
+            )
+        report = self.get_object()
+        if report.status != Report.Status.RELEASED:
             return JsonResponse(
-                {"detail": "Unsupported format. Use 'markdown' or 'json'."},
+                {
+                    "detail": "Report must be reviewed and explicitly released before export.",
+                    "status": report.status,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        export_format = request.query_params.get("format", "markdown").lower()
+        if export_format not in ("markdown", "json", "html", "pdf"):
+            return JsonResponse(
+                {
+                    "detail": "Unsupported format. Use 'markdown', 'json', 'html', or 'pdf'."
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         git_service = GitStoreService()
@@ -140,11 +211,21 @@ class ReportViewSet(viewsets.GenericViewSet):
             expected_hash = report.sha256
             filename = f"report_{report.id}.md"
             content_type = "text/markdown; charset=utf-8"
-        else:
+        elif export_format == "json":
             relative_path = report.manifest_path
             expected_hash = report.manifest_sha256
             filename = f"manifest_{report.id}.json"
             content_type = "application/json"
+        elif export_format == "html":
+            relative_path = report.html_path
+            expected_hash = report.html_sha256
+            filename = f"report_{report.id}.html"
+            content_type = "text/html; charset=utf-8"
+        else:
+            relative_path = report.pdf_path
+            expected_hash = report.pdf_sha256
+            filename = f"report_{report.id}.pdf"
+            content_type = "application/pdf"
         try:
             content = git_service.read_text(relative_path)
         except (GitStoreError, FileNotFoundError, ValueError):
@@ -152,13 +233,30 @@ class ReportViewSet(viewsets.GenericViewSet):
                 {"detail": "Report artifact is unavailable."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        actual_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        content_bytes = content.encode("utf-8")
+        actual_hash = hashlib.sha256(content_bytes).hexdigest()
         if actual_hash != expected_hash:
             return JsonResponse(
                 {"detail": "Report artifact integrity verification failed."},
                 status=status.HTTP_409_CONFLICT,
             )
-        response = HttpResponse(content.encode("utf-8"), content_type=content_type)
+        response = HttpResponse(content_bytes, content_type=content_type)
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
         response["X-Content-SHA256"] = actual_hash
+        record_audit_event(
+            engagement=self.engagement,
+            actor=request.user,
+            action=EngagementAuditEvent.Action.REPORT_EXPORTED,
+            target_type="report",
+            target_id=str(report.id),
+            summary=f"Report exported as {export_format}: {report.title}",
+            details={
+                "report_id": str(report.id),
+                "format": export_format,
+                "sha256": actual_hash,
+                "git_commit_hash": report.git_commit_hash,
+            },
+            rationale="Exported a verified released report artifact.",
+            correlation_id=str(uuid.uuid4()),
+        )
         return response

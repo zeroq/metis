@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metis.local/schemas/report-template.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "name", "body"],
+  "properties": {
+    "id": {"type": "string", "enum": ["TECHNICAL", "EXECUTIVE"]},
+    "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 120},
+    "description": {"type": "string", "maxLength": 1000},
+    "body": {"type": "string", "minLength": 20, "maxLength": 50000}
+  }
+}

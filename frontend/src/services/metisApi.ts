@@ -35,7 +35,10 @@ import type {
   KnowledgeReviewInput,
   Report,
   ReportCreateInput,
+  ReportDiff,
   ReportListItem,
+  ReportRationaleInput,
+  ReportReviewInput,
   AgentMessage,
   AgentMessageCreateInput,
   AgentMessageInboxResponse,
@@ -350,11 +353,52 @@ export const metisApi = {
   exportReport: (
     slug: string,
     reportId: string,
-    format: "markdown" | "json",
+    format: "markdown" | "json" | "html" | "pdf",
   ) =>
     apiRequest<Blob>(
       `${engagementPath(slug)}/reports/${encodeURIComponent(reportId)}/export/?format=${format}`,
       { responseType: "blob" },
+    ),
+
+  submitReportForReview: (
+    slug: string,
+    reportId: string,
+    input: ReportRationaleInput,
+  ) =>
+    apiRequest<Report>(
+      `${engagementPath(slug)}/reports/${encodeURIComponent(reportId)}/submit-review/`,
+      { method: "POST", body: input },
+    ),
+
+  reviewReport: (
+    slug: string,
+    reportId: string,
+    input: ReportReviewInput,
+  ) =>
+    apiRequest<Report>(
+      `${engagementPath(slug)}/reports/${encodeURIComponent(reportId)}/review/`,
+      { method: "POST", body: input },
+    ),
+
+  releaseReport: (
+    slug: string,
+    reportId: string,
+    input: ReportRationaleInput,
+  ) =>
+    apiRequest<Report>(
+      `${engagementPath(slug)}/reports/${encodeURIComponent(reportId)}/release/`,
+      { method: "POST", body: input },
+    ),
+
+  getReportDiff: (slug: string, reportId: string) =>
+    apiRequest<ReportDiff>(
+      `${engagementPath(slug)}/reports/${encodeURIComponent(reportId)}/diff/`,
+    ),
+
+  regenerateReport: (slug: string, reportId: string) =>
+    apiRequest<Report>(
+      `${engagementPath(slug)}/reports/${encodeURIComponent(reportId)}/regenerate/`,
+      { method: "POST", body: {} },
     ),
 
   // Knowledge

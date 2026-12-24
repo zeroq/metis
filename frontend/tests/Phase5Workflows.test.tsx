@@ -13,9 +13,24 @@ const report = {
   title: "Acme Technical Report",
   template: "TECHNICAL",
   template_name: "Technical",
-  status: "GENERATED",
-  status_name: "Generated",
+  status: "RELEASED",
+  status_name: "Released",
   generated_by: "lead",
+  template_version: "1.0.0",
+  template_commit_hash: "f".repeat(40),
+  template_path: "report-templates/technical.yaml",
+  template_sha256: "1".repeat(64),
+  reviewed_by: "reviewer",
+  reviewed_at: "2026-12-19T10:05:00Z",
+  review_rationale: "Verified.",
+  released_by: "lead",
+  released_at: "2026-12-19T10:10:00Z",
+  release_rationale: "Approved.",
+  regenerated_from: null,
+  html_path: "engagements/acme-web/reports/report.html",
+  html_sha256: "2".repeat(64),
+  pdf_path: "engagements/acme-web/reports/report.pdf",
+  pdf_sha256: "3".repeat(64),
   finding_count: 2,
   evidence_count: 3,
   source_hash: "a".repeat(64),
@@ -146,6 +161,62 @@ describe("Phase 5 reports workflow", () => {
       screen.getAllByRole("button", { name: "Export Markdown" })[0],
     );
     await waitFor(() => expect(exported).toEqual(["markdown"]));
+  });
+
+  it("shows report diff and exports released HTML/PDF artifacts", async () => {
+    const exported: string[] = [];
+    setupFetch({
+      "GET /api/engagements/acme-web/reports/": () => jsonResponse([report]),
+      [`GET /api/engagements/acme-web/reports/${report.id}/diff/`]: () =>
+        jsonResponse({
+          report_id: report.id,
+          report_source_hash: report.source_hash,
+          current_source_hash: "f".repeat(64),
+          has_changes: true,
+          findings: {
+            added: [{ id: "new-finding", title: "New SSRF" }],
+            removed: [],
+            changed: [],
+          },
+          evidence: { added: [], removed: [], changed: [] },
+          counts: {
+            findings_added: 1,
+            findings_removed: 0,
+            findings_changed: 0,
+            evidence_added: 0,
+            evidence_removed: 0,
+            evidence_changed: 0,
+          },
+        }),
+      [`GET /api/engagements/acme-web/reports/${report.id}/export/?format=html`]: () => {
+        exported.push("html");
+        return new Response("<html></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      },
+      [`GET /api/engagements/acme-web/reports/${report.id}/export/?format=pdf`]: () => {
+        exported.push("pdf");
+        return new Response("%PDF-1.4", {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        });
+      },
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:report");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    renderWithProviders(<AppRoutes />, { route: "/engagements/acme-web/reports" });
+    expect(await screen.findByText("Acme Technical Report")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Check for Newer Findings" }));
+    expect(await screen.findByText(/Newer confirmed findings/)).toBeTruthy();
+    expect(screen.getByText(/Added finding: New SSRF/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Export HTML" }));
+    await waitFor(() => expect(exported).toContain("html"));
+    fireEvent.click(screen.getByRole("button", { name: "Export PDF" }));
+    await waitFor(() => expect(exported).toContain("pdf"));
   });
 
   it("shows an error state with retry when reports fail to load", async () => {

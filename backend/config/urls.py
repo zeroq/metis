@@ -110,6 +110,11 @@ conflict_resolve = ConflictViewSet.as_view({"post": "resolve"})
 report_list = ReportViewSet.as_view({"get": "list", "post": "create"})
 report_detail = ReportViewSet.as_view({"get": "retrieve"})
 report_export = ReportViewSet.as_view({"get": "export"})
+report_submit_review = ReportViewSet.as_view({"post": "submit_review"})
+report_review = ReportViewSet.as_view({"post": "review"})
+report_release = ReportViewSet.as_view({"post": "release"})
+report_diff = ReportViewSet.as_view({"get": "diff"})
+report_regenerate = ReportViewSet.as_view({"post": "regenerate"})
 knowledge_list = KnowledgeProposalViewSet.as_view({"get": "list", "post": "create"})
 knowledge_detail = KnowledgeProposalViewSet.as_view(
     {"get": "retrieve", "patch": "partial_update", "put": "partial_update"}
@@ -450,6 +455,31 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/reports/<uuid:pk>/export/",
         report_export,
         name="engagement-report-export",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/<uuid:pk>/submit-review/",
+        report_submit_review,
+        name="engagement-report-submit-review",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/<uuid:pk>/review/",
+        report_review,
+        name="engagement-report-review",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/<uuid:pk>/release/",
+        report_release,
+        name="engagement-report-release",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/<uuid:pk>/diff/",
+        report_diff,
+        name="engagement-report-diff",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/<uuid:pk>/regenerate/",
+        report_regenerate,
+        name="engagement-report-regenerate",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/knowledge/",

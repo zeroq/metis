@@ -519,18 +519,42 @@ export interface ApprovalCreateInput {
 
 export type ReportTemplate = "TECHNICAL" | "EXECUTIVE";
 
+export type ReportStatus =
+  | "GENERATED"
+  | "IN_REVIEW"
+  | "CHANGES_REQUESTED"
+  | "APPROVED"
+  | "REJECTED"
+  | "RELEASED"
+  | "SUPERSEDED";
+
 export interface Report {
   id: string;
   engagement: string;
   title: string;
   template: ReportTemplate;
   template_name: string;
-  status: string;
+  template_version: string;
+  template_commit_hash: string;
+  template_path: string;
+  template_sha256: string;
+  status: ReportStatus;
   status_name: string;
   generated_by: string;
+  reviewed_by: string;
+  reviewed_at: string | null;
+  review_rationale: string;
+  released_by: string;
+  released_at: string | null;
+  release_rationale: string;
+  regenerated_from: string | null;
   git_commit_hash: string;
   git_path: string;
   manifest_path: string;
+  html_path: string;
+  html_sha256: string;
+  pdf_path: string;
+  pdf_sha256: string;
   sha256: string;
   manifest_sha256: string;
   finding_count: number;
@@ -538,6 +562,7 @@ export interface Report {
   source_hash: string;
   metadata: Record<string, unknown>;
   created_at: string;
+  updated_at: string;
 }
 
 export interface ReportListItem {
@@ -545,23 +570,68 @@ export interface ReportListItem {
   title: string;
   template: ReportTemplate;
   template_name: string;
-  status: string;
+  template_version?: string;
+  status: ReportStatus;
   status_name: string;
   generated_by: string;
+  reviewed_by?: string;
+  reviewed_at?: string | null;
+  review_rationale?: string;
+  released_by?: string;
+  released_at?: string | null;
+  release_rationale?: string;
+  regenerated_from?: string | null;
   finding_count: number;
   evidence_count: number;
   source_hash: string;
   sha256: string;
   manifest_sha256: string;
+  html_sha256?: string;
+  pdf_sha256?: string;
   git_commit_hash: string;
   git_path: string;
   manifest_path: string;
+  html_path?: string;
+  pdf_path?: string;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface ReportCreateInput {
   title?: string;
   template?: ReportTemplate;
+}
+
+export interface ReportRationaleInput {
+  rationale?: string;
+}
+
+export interface ReportReviewInput {
+  decision: "APPROVE" | "REQUEST_CHANGES" | "REJECT";
+  rationale?: string;
+}
+
+export interface ReportDiffEntry {
+  added: Array<Record<string, unknown>>;
+  removed: Array<Record<string, unknown>>;
+  changed: Array<Record<string, unknown>>;
+}
+
+export interface ReportDiff {
+  report_id: string;
+  report_source_hash: string;
+  current_source_hash: string;
+  has_changes: boolean;
+  findings: ReportDiffEntry;
+  evidence: ReportDiffEntry;
+  counts: {
+    findings_added: number;
+    findings_removed: number;
+    findings_changed: number;
+    evidence_added: number;
+    evidence_removed: number;
+    evidence_changed: number;
+  };
 }
 
 export type KnowledgeCategory =

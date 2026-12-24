@@ -29,6 +29,8 @@ class Capability:
     REVIEW_FINDINGS = "findings.review"
     APPROVE_ACTIONS = "approvals.decide"
     GENERATE_REPORTS = "reports.generate"
+    REVIEW_REPORTS = "reports.review"
+    RELEASE_REPORTS = "reports.release"
     PROPOSE_KNOWLEDGE = "knowledge.propose"
     REVIEW_KNOWLEDGE = "knowledge.review"
 
@@ -48,6 +50,8 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
             Capability.REVIEW_FINDINGS,
             Capability.APPROVE_ACTIONS,
             Capability.GENERATE_REPORTS,
+            Capability.REVIEW_REPORTS,
+            Capability.RELEASE_REPORTS,
             Capability.PROPOSE_KNOWLEDGE,
             Capability.REVIEW_KNOWLEDGE,
         }
@@ -71,6 +75,8 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
             Capability.READ_AUDIT,
             Capability.READ_EVIDENCE,
             Capability.REVIEW_FINDINGS,
+            Capability.REVIEW_REPORTS,
+            Capability.RELEASE_REPORTS,
             Capability.PROPOSE_KNOWLEDGE,
             Capability.REVIEW_KNOWLEDGE,
         }
@@ -195,6 +201,16 @@ def can_approve_actions(user, engagement) -> bool:
 def can_generate_reports(user, engagement) -> bool:
     """Whether the user may generate and export engagement reports."""
     return has_engagement_capability(user, engagement, Capability.GENERATE_REPORTS)
+
+
+def can_review_reports(user, engagement) -> bool:
+    """Whether the user may review report snapshots before release."""
+    return has_engagement_capability(user, engagement, Capability.REVIEW_REPORTS)
+
+
+def can_release_reports(user, engagement) -> bool:
+    """Whether the user may explicitly release an approved report."""
+    return has_engagement_capability(user, engagement, Capability.RELEASE_REPORTS)
 
 
 def can_propose_knowledge(user, engagement) -> bool:
