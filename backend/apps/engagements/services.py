@@ -23,6 +23,7 @@ from .models import (
 from .validators import (
     validate_autonomy_policy,
     validate_execution_policy,
+    validate_model_policy,
     validate_scope_pattern,
 )
 
@@ -70,6 +71,7 @@ def build_engagement_document(
         "allowed_tools": [_plain(tool) for tool in (engagement.allowed_tools or [])],
         "execution_policy": engagement.execution_policy or {},
         "autonomy_policy": engagement.autonomy_policy or {},
+        "model_policy": engagement.model_policy or {},
         "created_by": _username(engagement.created_by),
         "memberships": [
             {
@@ -146,6 +148,8 @@ def create_engagement(*, actor, data: dict) -> Engagement:
         validate_execution_policy(data["execution_policy"])
     if "autonomy_policy" in data:
         validate_autonomy_policy(data["autonomy_policy"])
+    if "model_policy" in data:
+        validate_model_policy(data["model_policy"])
 
     engagement = Engagement(
         id=uuid.uuid4(),
@@ -156,6 +160,7 @@ def create_engagement(*, actor, data: dict) -> Engagement:
         allowed_tools=data.get("allowed_tools", []),
         execution_policy=data.get("execution_policy") or _default_policy(),
         autonomy_policy=data.get("autonomy_policy") or _default_autonomy_policy(),
+        model_policy=data.get("model_policy") or _default_model_policy(),
         created_by=actor,
     )
     membership = EngagementMembership(engagement=engagement, user=actor, role="LEAD")
@@ -215,6 +220,12 @@ def _default_autonomy_policy() -> dict:
     return default_autonomy_policy()
 
 
+def _default_model_policy() -> dict:
+    from .models import default_model_policy
+
+    return default_model_policy()
+
+
 def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engagement:
     updates = {key: value for key, value in changes.items() if key in {
         "name",
@@ -223,11 +234,14 @@ def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engage
         "allowed_tools",
         "execution_policy",
         "autonomy_policy",
+        "model_policy",
     }}
     if "execution_policy" in updates:
         validate_execution_policy(updates["execution_policy"])
     if "autonomy_policy" in updates:
         validate_autonomy_policy(updates["autonomy_policy"])
+    if "model_policy" in updates:
+        validate_model_policy(updates["model_policy"])
 
     before = {key: getattr(engagement, key) for key in updates}
     changed = {key: value for key, value in updates.items() if before[key] != value}
@@ -269,6 +283,21 @@ def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engage
                 }
                 for key, value in changed.items()
             }
+            if "model_policy" in changed:
+                _audit(
+                    engagement,
+                    actor,
+                    EngagementAuditEvent.Action.MODEL_POLICY_UPDATED,
+                    target_type="engagement",
+                    target_id=str(engagement.id),
+                    summary=f"Updated model routing policy for engagement '{engagement.slug}'.",
+                    details={
+                        "before": _json_value(before["model_policy"]),
+                        "after": _json_value(changed["model_policy"]),
+                        "git_commit_hash": commit_hash,
+                    },
+                    correlation_id=correlation_id,
+                )
             if "status" in changed:
                 status_summary = (
                     f"Changed engagement '{engagement.slug}' status "

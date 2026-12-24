@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { metisApi } from "../services/metisApi";
 import type {
   AgentMessageCreateInput,
+  AgentMessageReplyInput,
   ApprovalCreateInput,
   BudgetUpdateInput,
   ConflictResolveInput,
@@ -15,7 +16,11 @@ import type {
   KnowledgeCreateInput,
   KnowledgeReviewInput,
   LoginInput,
+  ModelPolicy,
+  ProviderRouteInput,
   ReportCreateInput,
+  SecretCredentialInput,
+  SecretCredentialRotateInput,
   ScopeRuleInput,
   TargetCreateInput,
   TaskCreateInput,
@@ -95,6 +100,22 @@ export const queryKeys = {
     ["engagements", slug, "conflicts", { status: status ?? null }] as const,
   orchestrationDecisions: (slug: string) =>
     ["engagements", slug, "orchestration-decisions"] as const,
+  messageInbox: (slug: string, status?: string) =>
+    ["engagements", slug, "message-inbox", { status: status ?? null }] as const,
+  messageThread: (slug: string, messageId: string) =>
+    ["engagements", slug, "message-thread", messageId] as const,
+  modelPolicy: (slug: string) =>
+    ["engagements", slug, "model-policy"] as const,
+  providerRoutes: ["provider-routes"] as const,
+  providerHealth: (filters: { provider?: string; status?: string } = {}) =>
+    [
+      "provider-health",
+      { provider: filters.provider ?? null, status: filters.status ?? null },
+    ] as const,
+  secretCredentials: (slug: string) =>
+    ["engagements", slug, "secret-credentials"] as const,
+  secretAccessAudits: (slug: string) =>
+    ["engagements", slug, "secret-access-audits"] as const,
 };
 
 export function useSession() {
@@ -794,5 +815,218 @@ export function useOrchestrationDecisions(slug: string) {
     queryKey: queryKeys.orchestrationDecisions(slug),
     queryFn: () => metisApi.listOrchestrationDecisions(slug),
     enabled: Boolean(slug),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Human-in-the-loop inbox (#27)
+// ---------------------------------------------------------------------------
+
+export function useMessageInbox(slug: string, status?: string) {
+  return useQuery({
+    queryKey: queryKeys.messageInbox(slug, status),
+    queryFn: () => metisApi.listMessageInbox(slug, { status }),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useMessageThread(slug: string, messageId: string) {
+  return useQuery({
+    queryKey: queryKeys.messageThread(slug, messageId),
+    queryFn: () => metisApi.getMessageThread(slug, messageId),
+    enabled: Boolean(slug && messageId),
+  });
+}
+
+function invalidateInbox(client: ReturnType<typeof useQueryClient>, slug: string) {
+  void client.invalidateQueries({ queryKey: ["engagements", slug, "message-inbox"] });
+  void client.invalidateQueries({ queryKey: ["engagements", slug, "messages"] });
+  void client.invalidateQueries({ queryKey: ["engagements", slug, "message-thread"] });
+  void client.invalidateQueries({ queryKey: ["engagements", slug, "approvals"] });
+  void client.invalidateQueries({ queryKey: ["engagements", slug, "audit-events"] });
+  void client.invalidateQueries({ queryKey: ["engagements", slug, "events"] });
+}
+
+export function useReplyToMessage(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      messageId,
+      input,
+    }: {
+      messageId: string;
+      input: AgentMessageReplyInput;
+    }) => metisApi.replyToMessage(slug, messageId, input),
+    onSuccess: () => invalidateInbox(client, slug),
+  });
+}
+
+export function useMarkMessageRead(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ messageId, read }: { messageId: string; read: boolean }) =>
+      read
+        ? metisApi.markMessageRead(slug, messageId)
+        : metisApi.markMessageUnread(slug, messageId),
+    onSuccess: () => invalidateInbox(client, slug),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Provider routing and per-engagement model policy (#28)
+// ---------------------------------------------------------------------------
+
+export function useModelPolicy(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.modelPolicy(slug),
+    queryFn: () => metisApi.getModelPolicy(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useUpdateModelPolicy(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      modelPolicy,
+      rationale = "",
+    }: {
+      modelPolicy: ModelPolicy;
+      rationale?: string;
+    }) => metisApi.updateModelPolicy(slug, modelPolicy, rationale),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.modelPolicy(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+    },
+  });
+}
+
+export function useProviderRoutes() {
+  return useQuery({
+    queryKey: queryKeys.providerRoutes,
+    queryFn: metisApi.listProviderRoutes,
+  });
+}
+
+export function useCreateProviderRoute() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ProviderRouteInput) =>
+      metisApi.createProviderRoute(input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.providerRoutes });
+      void client.invalidateQueries({ queryKey: ["provider-health"] });
+    },
+  });
+}
+
+export function useUpdateProviderRoute() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      routeId,
+      input,
+    }: {
+      routeId: string;
+      input: Partial<ProviderRouteInput>;
+    }) => metisApi.updateProviderRoute(routeId, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.providerRoutes });
+    },
+  });
+}
+
+export function useDeleteProviderRoute() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (routeId: string) => metisApi.deleteProviderRoute(routeId),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.providerRoutes });
+    },
+  });
+}
+
+export function useProviderHealth(filters: { provider?: string; status?: string } = {}) {
+  return useQuery({
+    queryKey: queryKeys.providerHealth(filters),
+    queryFn: () => metisApi.listProviderHealth(filters),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Secret manager credential references (#31)
+// ---------------------------------------------------------------------------
+
+export function useSecretCredentials(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.secretCredentials(slug),
+    queryFn: () => metisApi.listSecretCredentials(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useSecretAccessAudits(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.secretAccessAudits(slug),
+    queryFn: () => metisApi.listSecretAccessAudits(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useCreateSecretCredential(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SecretCredentialInput) =>
+      metisApi.createSecretCredential(slug, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.secretCredentials(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.secretAccessAudits(slug) });
+    },
+  });
+}
+
+export function useValidateSecretCredential(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (credentialId: string) =>
+      metisApi.validateSecretCredential(slug, credentialId),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.secretCredentials(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.secretAccessAudits(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useRotateSecretCredential(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      credentialId,
+      input,
+    }: {
+      credentialId: string;
+      input: SecretCredentialRotateInput;
+    }) => metisApi.rotateSecretCredential(slug, credentialId, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.secretCredentials(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.secretAccessAudits(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
+export function useRevokeSecretCredential(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ credentialId, rationale = "" }: { credentialId: string; rationale?: string }) =>
+      metisApi.revokeSecretCredential(slug, credentialId, rationale),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.secretCredentials(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.secretAccessAudits(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
   });
 }

@@ -2,6 +2,7 @@ import { Route, Routes } from "react-router-dom";
 
 import { Layout } from "../components/Layout";
 import { RequireAuth } from "../components/RequireAuth";
+import { AgentConfigurationPage } from "../pages/AgentConfigurationPage";
 import { AgentRunsPage } from "../pages/AgentRunsPage";
 import { AuditPage } from "../pages/AuditPage";
 import { CollaborationPage } from "../pages/CollaborationPage";
@@ -13,6 +14,7 @@ import { EngagementNewPage } from "../pages/EngagementNewPage";
 import { EngagementsPage } from "../pages/EngagementsPage";
 import { EvidencePage } from "../pages/EvidencePage";
 import { FindingsPage } from "../pages/FindingsPage";
+import { InboxPage } from "../pages/InboxPage";
 import { KnowledgePage } from "../pages/KnowledgePage";
 import { LoginPage } from "../pages/LoginPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
@@ -73,6 +75,14 @@ export function AppRoutes() {
           <Route
             path="engagements/:slug/collaboration"
             element={<CollaborationPage />}
+          />
+          <Route
+            path="engagements/:slug/inbox"
+            element={<InboxPage />}
+          />
+          <Route
+            path="engagements/:slug/agent-config"
+            element={<AgentConfigurationPage />}
           />
           <Route path="*" element={<NotFoundPage />} />
         </Route>

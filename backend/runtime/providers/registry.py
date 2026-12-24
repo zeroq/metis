@@ -22,7 +22,12 @@ from .openai_compatible import OpenAICompatibleProvider, _parse_config
 from .openrouter import OpenRouterProvider, OpenRouterProviderConfig, _openrouter_default_model
 
 
-def get_provider(provider_id: str | None = None, model: str | None = None):
+def get_provider(
+    provider_id: str | None = None,
+    model: str | None = None,
+    *,
+    secret_resolver=None,
+):
     """Create a provider adapter for ``provider_id``, optionally overriding ``model``.
 
     ``provider_id`` resolution order:
@@ -58,13 +63,17 @@ def get_provider(provider_id: str | None = None, model: str | None = None):
             timeout_seconds=float(os.environ.get("METIS_PROVIDER_TIMEOUT_SECONDS", "60")),
             max_retries=int(os.environ.get("METIS_PROVIDER_MAX_RETRIES", "2")),
         )
-        return OpenRouterProvider(config=cfg, model=requested_model)
+        return OpenRouterProvider(
+            config=cfg, model=requested_model, secret_resolver=secret_resolver
+        )
 
     if role == ProviderRole.OPENAI_COMPATIBLE:
         cfg = _parse_config()
         if requested_model:
             cfg = replace(cfg, default_model=requested_model)
-        return OpenAICompatibleProvider(config=cfg)
+        return OpenAICompatibleProvider(
+            config=cfg, secret_resolver=secret_resolver
+        )
 
     raise ProviderConfigurationError(
         f"Provider '{role.value}' is not yet supported in the registry. "

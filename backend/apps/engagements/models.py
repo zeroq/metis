@@ -39,6 +39,11 @@ def default_autonomy_policy() -> dict:
     }
 
 
+def default_model_policy() -> dict:
+    """Explicit per-engagement provider/model routing policy (#28)."""
+    return {}
+
+
 class Engagement(models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -63,6 +68,8 @@ class Engagement(models.Model):
     execution_policy = models.JSONField(default=default_execution_policy, blank=True)
     # Policy-defined human-decision gates; autonomy is the default (#46).
     autonomy_policy = models.JSONField(default=default_autonomy_policy, blank=True)
+    # Explicit per-engagement provider/model routing and model policy (#28).
+    model_policy = models.JSONField(default=default_model_policy, blank=True)
     git_commit_hash = models.CharField(max_length=40, blank=True)
 
     created_by = models.ForeignKey(
@@ -206,6 +213,13 @@ class EngagementAuditEvent(models.Model):
         PLAN_CREATED = "PLAN_CREATED", "Engagement plan created"
         CONFLICT_DETECTED = "CONFLICT_DETECTED", "Conflict detected"
         CONFLICT_RESOLVED = "CONFLICT_RESOLVED", "Conflict resolved"
+        MODEL_POLICY_UPDATED = "MODEL_POLICY_UPDATED", "Model and routing policy updated"
+        SECRET_CREDENTIAL_REGISTERED = "SECRET_CREDENTIAL_REGISTERED", "Secret credential registered"
+        SECRET_CREDENTIAL_UPDATED = "SECRET_CREDENTIAL_UPDATED", "Secret credential updated"
+        SECRET_CREDENTIAL_VALIDATED = "SECRET_CREDENTIAL_VALIDATED", "Secret credential validated"
+        SECRET_CREDENTIAL_ROTATED = "SECRET_CREDENTIAL_ROTATED", "Secret credential rotated"
+        SECRET_CREDENTIAL_REVOKED = "SECRET_CREDENTIAL_REVOKED", "Secret credential revoked"
+        SECRET_ACCESSED = "SECRET_ACCESSED", "Secret accessed"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     engagement = models.ForeignKey(

@@ -551,3 +551,249 @@ class BudgetAlert(models.Model):
 
     def __str__(self) -> str:
         return f"{self.kind} alert ({self.engagement_id})"
+
+
+class MessageInboxState(models.Model):
+    """Per-user read/unread state for structured agent messages (#27)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.ForeignKey(
+        "engagements.Engagement",
+        on_delete=models.CASCADE,
+        related_name="message_inbox_states",
+    )
+    message = models.ForeignKey(
+        AgentMessage,
+        on_delete=models.CASCADE,
+        related_name="inbox_states",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="message_inbox_states",
+    )
+    read_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "user"],
+                name="unique_message_inbox_state_user",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["engagement", "user", "read_at"],
+                name="msg_inbox_user_read_idx",
+            )
+        ]
+
+    def __str__(self) -> str:
+        state = "read" if self.read_at else "unread"
+        return f"{self.message_id} for {self.user_id} ({state})"
+
+
+class ProviderRoute(models.Model):
+    """Configurable provider/model route matched by agent role or tier (#28)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120, unique=True)
+    agent_role = models.CharField(max_length=40, blank=True, default="", db_index=True)
+    capability_tier = models.CharField(
+        max_length=40, blank=True, default="", db_index=True
+    )
+    provider = models.CharField(max_length=80, db_index=True)
+    model = models.CharField(max_length=160, blank=True, default="")
+    priority = models.PositiveIntegerField(default=100, db_index=True)
+    enabled = models.BooleanField(default=True, db_index=True)
+    required_capabilities = models.JSONField(default=list, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["priority", "created_at", "id"]
+        indexes = [
+            models.Index(
+                fields=["enabled", "priority"],
+                name="prov_route_enabled_prio_idx",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name}: {self.provider}/{self.model or 'default'}"
+
+
+class ProviderHealth(models.Model):
+    """Observed provider health used for capability/health-aware routing (#28)."""
+
+    class Status(models.TextChoices):
+        HEALTHY = "HEALTHY", "Healthy"
+        DEGRADED = "DEGRADED", "Degraded"
+        UNAVAILABLE = "UNAVAILABLE", "Unavailable"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=80, db_index=True)
+    model = models.CharField(max_length=160, blank=True, default="")
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.HEALTHY, db_index=True
+    )
+    consecutive_failures = models.PositiveIntegerField(default=0)
+    failure_count = models.PositiveIntegerField(default=0)
+    success_count = models.PositiveIntegerField(default=0)
+    last_error_code = models.CharField(max_length=80, blank=True, default="")
+    last_error_summary = models.CharField(max_length=300, blank=True, default="")
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_failure_at = models.DateTimeField(null=True, blank=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    cooldown_until = models.DateTimeField(null=True, blank=True, db_index=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["provider", "model"],
+                name="unique_provider_health_model",
+            )
+        ]
+        ordering = ["provider", "model"]
+
+    def __str__(self) -> str:
+        return f"{self.provider}/{self.model or 'default'} ({self.status})"
+
+
+class SecretCredential(models.Model):
+    """Non-secret reference to a provider credential in a secret backend (#31).
+
+    Only metadata and a reference (path/ARN/version) are stored here; the
+    secret value is resolved at runtime and never persisted or logged.
+    """
+
+    class Backend(models.TextChoices):
+        ENV = "ENV", "Environment variables"
+        VAULT = "VAULT", "HashiCorp Vault"
+        AWS_SECRETS_MANAGER = "AWS_SECRETS_MANAGER", "AWS Secrets Manager"
+        GCP_SECRET_MANAGER = "GCP_SECRET_MANAGER", "GCP Secret Manager"
+        AZURE_KEY_VAULT = "AZURE_KEY_VAULT", "Azure Key Vault"
+
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE", "Active"
+        ROTATING = "ROTATING", "Rotating"
+        INVALID = "INVALID", "Invalid"
+        REVOKED = "REVOKED", "Revoked"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.ForeignKey(
+        "engagements.Engagement",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="secret_credentials",
+    )
+    provider = models.CharField(max_length=80, db_index=True)
+    name = models.CharField(max_length=160, db_index=True)
+    backend = models.CharField(max_length=32, choices=Backend.choices)
+    secret_ref = models.CharField(max_length=500, blank=True, default="")
+    options = models.JSONField(default=dict, blank=True)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.ACTIVE, db_index=True
+    )
+    version = models.PositiveIntegerField(default=1)
+    last_validated_at = models.DateTimeField(null=True, blank=True)
+    last_rotated_at = models.DateTimeField(null=True, blank=True)
+    next_rotation_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    rotation_interval_seconds = models.PositiveIntegerField(default=0)
+    last_error = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_secret_credentials",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["provider", "name", "-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["engagement", "provider", "name"],
+                name="unique_secret_credential_scoped",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["provider", "name", "status"],
+                name="secret_cred_provider_name_idx",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.provider}/{self.name} via {self.backend} ({self.status})"
+
+
+class SecretAccessAudit(models.Model):
+    """Audit record for secret access/rotation events without secret values."""
+
+    class Action(models.TextChoices):
+        RESOLVE = "RESOLVE", "Resolved for runtime"
+        VALIDATE = "VALIDATE", "Validated"
+        ROTATE = "ROTATE", "Rotated"
+        REGISTER = "REGISTER", "Registered"
+        UPDATE = "UPDATE", "Updated"
+        REVOKE = "REVOKE", "Revoked"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.ForeignKey(
+        "engagements.Engagement",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="secret_access_audits",
+    )
+    credential = models.ForeignKey(
+        SecretCredential,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="access_audits",
+    )
+    provider = models.CharField(max_length=80, db_index=True)
+    secret_name = models.CharField(max_length=160)
+    backend = models.CharField(max_length=32)
+    action = models.CharField(max_length=16, choices=Action.choices, db_index=True)
+    success = models.BooleanField(default=True, db_index=True)
+    error_code = models.CharField(max_length=80, blank=True, default="")
+    detail = models.TextField(blank=True, default="")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="secret_access_audits",
+    )
+    actor_name = models.CharField(max_length=160, blank=True, default="")
+    correlation_id = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(
+                fields=["engagement", "created_at"],
+                name="secret_audit_eng_created_idx",
+            ),
+            models.Index(
+                fields=["provider", "action", "success"],
+                name="secret_audit_prov_action_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        outcome = "ok" if self.success else "failed"
+        return f"{self.action} {self.provider}/{self.secret_name} ({outcome})"

@@ -197,3 +197,140 @@ def validate_autonomy_policy(policy) -> dict:
                     }
                 )
     return policy
+
+
+_MODEL_POLICY_KEYS = {
+    "default_provider",
+    "default_model",
+    "allowed_providers",
+    "role_routes",
+    "capability_routes",
+    "fallback_routes",
+}
+_ROUTE_KEYS = {"provider", "model", "required_capabilities", "secret_ref", "priority"}
+_CAPABILITY_NAMES = {
+    "chat_completions",
+    "streaming",
+    "tool_calling",
+    "structured_output",
+    "function_calling",
+    "sse_streaming",
+}
+
+
+def _supported_provider_ids() -> set[str]:
+    try:
+        from runtime.providers.base import ProviderRole
+
+        return {member.value for member in ProviderRole}
+    except Exception:  # pragma: no cover - defensive fallback
+        return {"openai_compatible", "openrouter", "anthropic", "google", "cohere", "together"}
+
+
+def _validate_provider(value, field: str, providers: set[str]) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError({"model_policy": f"'{field}' must be a non-empty provider id."})
+    clean = value.strip()
+    if len(clean) > 80 or clean not in providers:
+        raise ValidationError(
+            {"model_policy": f"'{field}' must be one of {sorted(providers)}."}
+        )
+    return clean
+
+
+def _validate_route(route, field: str, providers: set[str]) -> dict:
+    if not isinstance(route, dict):
+        raise ValidationError({"model_policy": f"'{field}' must be a JSON object."})
+    unknown = set(route) - _ROUTE_KEYS
+    if unknown:
+        raise ValidationError(
+            {"model_policy": f"'{field}' has unknown keys: {sorted(unknown)}."}
+        )
+    if "provider" not in route:
+        raise ValidationError({"model_policy": f"'{field}.provider' is required."})
+    clean = {"provider": _validate_provider(route["provider"], f"{field}.provider", providers)}
+    model = route.get("model", "")
+    if model is not None:
+        if not isinstance(model, str) or len(model) > 160:
+            raise ValidationError({"model_policy": f"'{field}.model' must be a string."})
+        clean["model"] = model.strip()
+    required = route.get("required_capabilities", [])
+    if not isinstance(required, list) or any(
+        not isinstance(item, str) or item not in _CAPABILITY_NAMES for item in required
+    ):
+        raise ValidationError(
+            {
+                "model_policy": (
+                    f"'{field}.required_capabilities' must be a list of {sorted(_CAPABILITY_NAMES)}."
+                )
+            }
+        )
+    clean["required_capabilities"] = list(dict.fromkeys(required))
+    secret_ref = route.get("secret_ref", "")
+    if secret_ref is not None:
+        if not isinstance(secret_ref, str) or len(secret_ref) > 500:
+            raise ValidationError({"model_policy": f"'{field}.secret_ref' must be a string."})
+        clean["secret_ref"] = secret_ref.strip()
+    priority = route.get("priority", 100)
+    if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 100000:
+        raise ValidationError({"model_policy": f"'{field}.priority' must be an integer."})
+    clean["priority"] = priority
+    return clean
+
+
+def validate_model_policy(policy) -> dict:
+    """Validate explicit per-engagement model routing/fallback policy (#28)."""
+    if not isinstance(policy, dict):
+        raise ValidationError({"model_policy": "Must be a JSON object."})
+    unknown = set(policy) - _MODEL_POLICY_KEYS
+    if unknown:
+        raise ValidationError(
+            {"model_policy": f"Unknown model_policy keys: {sorted(unknown)}."}
+        )
+    providers = _supported_provider_ids()
+    clean: dict = {}
+    if "default_provider" in policy and policy["default_provider"] not in (None, ""):
+        clean["default_provider"] = _validate_provider(
+            policy["default_provider"], "default_provider", providers
+        )
+    if "default_model" in policy and policy["default_model"] not in (None, ""):
+        if not isinstance(policy["default_model"], str) or len(policy["default_model"]) > 160:
+            raise ValidationError({"model_policy": "'default_model' must be a string."})
+        clean["default_model"] = policy["default_model"].strip()
+    if "allowed_providers" in policy:
+        allowed = policy["allowed_providers"]
+        if not isinstance(allowed, list):
+            raise ValidationError({"model_policy": "'allowed_providers' must be a list."})
+        clean["allowed_providers"] = list(
+            dict.fromkeys(
+                _validate_provider(item, "allowed_providers", providers) for item in allowed
+            )
+        )
+    for key in ("role_routes", "capability_routes"):
+        if key in policy:
+            routes = policy[key]
+            if not isinstance(routes, dict):
+                raise ValidationError({"model_policy": f"'{key}' must be an object."})
+            clean_routes = {}
+            for match_key, route in routes.items():
+                if (
+                    not isinstance(match_key, str)
+                    or not match_key.strip()
+                    or len(match_key) > 80
+                ):
+                    raise ValidationError(
+                        {"model_policy": f"'{key}' keys must be short non-empty strings."}
+                    )
+                clean_routes[match_key.strip()] = _validate_route(
+                    route, f"{key}.{match_key}", providers
+                )
+            clean[key] = clean_routes
+    if "fallback_routes" in policy:
+        fallbacks = policy["fallback_routes"]
+        if not isinstance(fallbacks, list):
+            raise ValidationError({"model_policy": "'fallback_routes' must be a list."})
+        clean["fallback_routes"] = [
+            _validate_route(route, f"fallback_routes[{index}]", providers)
+            for index, route in enumerate(fallbacks)
+        ]
+    return clean

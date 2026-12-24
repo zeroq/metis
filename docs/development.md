@@ -118,8 +118,24 @@ METIS_WORKER_LEASE_SECONDS=600
 ```
 
 Structured agent messages use `schemas/agent-message.schema.json` and are
-available read-only at `/api/engagements/<slug>/messages/` while also emitting
-durable `agent.message` events through the outbox.
+available at `/api/engagements/<slug>/messages/` while also emitting durable
+`agent.message` events through the outbox. Human operators act on questions,
+evidence requests, challenges, and approval requests from the Human inbox UI
+(`/engagements/<slug>/inbox`); replies are schema-validated and threaded.
+
+Provider routing (#28) resolves candidates from task overrides, engagement
+`model_policy` role/capability/default routes, global `ProviderRoute` rules,
+fallback routes, and the environment default. Health-aware ordering avoids
+cooled-down providers, runtime errors/rate limits/capability mismatches fall
+back to the next candidate, and run metadata records the selected route,
+excluded candidates, attempts, and fallback reason. Configure provider routes,
+health, and model policy in the Provider & secrets UI or API.
+
+Secret references (#31) are engagement-scoped `SecretCredential` rows stored in
+the Provider & secrets UI. Runtime resolution prefers scoped managed credentials
+before environment fallback and writes `SecretAccessAudit` rows without values.
+Validate due credentials with
+`.venv/bin/python backend/manage.py validate_due_credentials`.
 
 ### Frontend setup
 
@@ -208,8 +224,18 @@ see it. Mutations also require the appropriate engagement capability.
 | `/api/engagements/<slug>/events/<uuid>/` | GET | Event detail |
 | `/api/engagements/<slug>/tasks/` | GET, POST | List (`?status=`) and create tasks |
 | `/api/engagements/<slug>/tasks/<uuid>/` | GET, PATCH, PUT | Task detail and explicit status/field transitions; includes attempts/claim metadata |
-| `/api/engagements/<slug>/messages/` | GET | Read-only paginated structured agent messages; filters `?message_type=` and `?task=` |
-| `/api/engagements/<slug>/messages/<uuid>/` | GET | Structured agent message detail |
+| `/api/engagements/<slug>/messages/` | GET, POST | Paginated structured agent messages (`?message_type=`, `?task=`, `?finding=`, `?thread_id=`, `?read=`); human-authored structured message create |
+| `/api/engagements/<slug>/messages/<uuid>/` | GET | Structured agent message detail with task/finding links, reply count, and per-user read state |
+| `/api/engagements/<slug>/messages/inbox/` | GET | Human inbox for `QUESTION`, `EVIDENCE_REQUEST`, `CHALLENGE`, `APPROVAL_REQUEST`; `?status=unread|read`; returns `unread_count` |
+| `/api/engagements/<slug>/messages/<uuid>/reply/` | POST | Validated structured human reply (`DECISION` or `APPROVAL_RESULT`); approval replies record the approval decision; supports `idempotency_key` |
+| `/api/engagements/<slug>/messages/<uuid>/read/`, `.../unread/` | POST | Per-user inbox read state |
+| `/api/engagements/<slug>/messages/<uuid>/thread/` | GET | Root message and threaded replies |
+| `/api/engagements/<slug>/model-policy/` | GET, PUT, POST | Explicit per-engagement provider/model/fallback policy; leads only may update |
+| `/api/provider-routes/`, `/api/provider-routes/<uuid>/` | GET, POST, PATCH, PUT, DELETE | Global role/tier provider routing rules; read for authenticated users, mutate for staff only |
+| `/api/provider-health/`, `/api/provider-health/<uuid>/` | GET | Observed provider/model health, cooldowns, and failure summaries |
+| `/api/engagements/<slug>/secret-credentials/`, `.../<uuid>/` | GET, POST, PATCH, PUT | Non-secret credential references (`ENV`, `VAULT`, `AWS_SECRETS_MANAGER`, `GCP_SECRET_MANAGER`, `AZURE_KEY_VAULT`); leads/operators only |
+| `/api/engagements/<slug>/secret-credentials/<uuid>/validate/`, `.../rotate/`, `.../revoke/` | POST | Validate references, rotate reference/version after verification, and revoke; values are never accepted or returned |
+| `/api/engagements/<slug>/secret-access-audits/`, `.../<uuid>/` | GET | Sanitized secret resolve/validate/rotate/register/update/revoke audit history |
 | `/ws/engagements/<slug>/` | WebSocket | Session-authenticated live event notifications (`connection.ready`, `event`, `ping`/`pong`) |
 
 Engagement and scope mutations require the creator, an engagement `LEAD`, or

@@ -4,9 +4,14 @@ from apps.agents.views import (
     AgentObservabilityView,
     AgentRunViewSet,
     ConflictViewSet,
+    EngagementModelPolicyView,
     EngagementPlanViewSet,
     MessageRouteViewSet,
     OrchestrationDecisionViewSet,
+    ProviderHealthViewSet,
+    ProviderRouteViewSet,
+    SecretAccessAuditViewSet,
+    SecretCredentialViewSet,
 )
 from apps.approvals.views import ApprovalRequestViewSet
 from apps.engagements.views import (
@@ -68,6 +73,26 @@ task_detail = TaskViewSet.as_view(
 )
 message_list = AgentMessageViewSet.as_view({"get": "list", "post": "create"})
 message_detail = AgentMessageViewSet.as_view({"get": "retrieve"})
+message_inbox = AgentMessageViewSet.as_view({"get": "inbox"})
+message_reply = AgentMessageViewSet.as_view({"post": "reply"})
+message_read = AgentMessageViewSet.as_view({"post": "mark_read"})
+message_unread = AgentMessageViewSet.as_view({"post": "mark_unread"})
+message_thread = AgentMessageViewSet.as_view({"get": "thread"})
+provider_route_list = ProviderRouteViewSet.as_view({"get": "list", "post": "create"})
+provider_route_detail = ProviderRouteViewSet.as_view(
+    {"get": "retrieve", "put": "update", "patch": "partial_update", "delete": "destroy"}
+)
+provider_health_list = ProviderHealthViewSet.as_view({"get": "list"})
+provider_health_detail = ProviderHealthViewSet.as_view({"get": "retrieve"})
+secret_credential_list = SecretCredentialViewSet.as_view({"get": "list", "post": "create"})
+secret_credential_detail = SecretCredentialViewSet.as_view(
+    {"get": "retrieve", "put": "update", "patch": "partial_update"}
+)
+secret_credential_validate = SecretCredentialViewSet.as_view({"post": "validate_credential"})
+secret_credential_rotate = SecretCredentialViewSet.as_view({"post": "rotate"})
+secret_credential_revoke = SecretCredentialViewSet.as_view({"post": "revoke"})
+secret_audit_list = SecretAccessAuditViewSet.as_view({"get": "list"})
+secret_audit_detail = SecretAccessAuditViewSet.as_view({"get": "retrieve"})
 message_route_list = MessageRouteViewSet.as_view({"get": "list"})
 message_route_detail = MessageRouteViewSet.as_view({"get": "retrieve"})
 orchestration_list = OrchestrationDecisionViewSet.as_view({"get": "list"})
@@ -247,6 +272,31 @@ urlpatterns = [
         name="engagement-agent-message-detail",
     ),
     path(
+        "api/engagements/<slug:engagement_slug>/messages/inbox/",
+        message_inbox,
+        name="engagement-agent-message-inbox",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/messages/<uuid:pk>/reply/",
+        message_reply,
+        name="engagement-agent-message-reply",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/messages/<uuid:pk>/read/",
+        message_read,
+        name="engagement-agent-message-read",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/messages/<uuid:pk>/unread/",
+        message_unread,
+        name="engagement-agent-message-unread",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/messages/<uuid:pk>/thread/",
+        message_thread,
+        name="engagement-agent-message-thread",
+    ),
+    path(
         "api/engagements/<slug:engagement_slug>/message-routes/",
         message_route_list,
         name="engagement-message-route-list",
@@ -285,6 +335,66 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/agent-runs/<uuid:pk>/timeline/",
         agent_run_timeline,
         name="engagement-agent-run-timeline",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/model-policy/",
+        EngagementModelPolicyView.as_view(),
+        name="engagement-model-policy",
+    ),
+    path(
+        "api/provider-routes/",
+        provider_route_list,
+        name="provider-route-list",
+    ),
+    path(
+        "api/provider-routes/<uuid:pk>/",
+        provider_route_detail,
+        name="provider-route-detail",
+    ),
+    path(
+        "api/provider-health/",
+        provider_health_list,
+        name="provider-health-list",
+    ),
+    path(
+        "api/provider-health/<uuid:pk>/",
+        provider_health_detail,
+        name="provider-health-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/secret-credentials/",
+        secret_credential_list,
+        name="engagement-secret-credential-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/secret-credentials/<uuid:pk>/",
+        secret_credential_detail,
+        name="engagement-secret-credential-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/secret-credentials/<uuid:pk>/validate/",
+        secret_credential_validate,
+        name="engagement-secret-credential-validate",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/secret-credentials/<uuid:pk>/rotate/",
+        secret_credential_rotate,
+        name="engagement-secret-credential-rotate",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/secret-credentials/<uuid:pk>/revoke/",
+        secret_credential_revoke,
+        name="engagement-secret-credential-revoke",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/secret-access-audits/",
+        secret_audit_list,
+        name="engagement-secret-access-audit-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/secret-access-audits/<uuid:pk>/",
+        secret_audit_detail,
+        name="engagement-secret-access-audit-detail",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/agent-budget/",

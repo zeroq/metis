@@ -71,6 +71,7 @@ export interface Engagement {
   allowed_tools: string[];
   execution_policy: ExecutionPolicy;
   autonomy_policy: AutonomyPolicy;
+  model_policy: ModelPolicy;
   git_commit_hash: string;
   created_by: string;
   created_at: string;
@@ -85,6 +86,7 @@ export interface CreateEngagementInput {
   allowed_tools?: string[];
   execution_policy?: ExecutionPolicy;
   autonomy_policy?: AutonomyPolicy;
+  model_policy?: ModelPolicy;
 }
 
 export type UpdateEngagementInput = Partial<
@@ -96,6 +98,7 @@ export type UpdateEngagementInput = Partial<
     | "allowed_tools"
     | "execution_policy"
     | "autonomy_policy"
+    | "model_policy"
   >
 >;
 
@@ -829,6 +832,12 @@ export interface AgentMessage {
   schema_version: number;
   payload: Record<string, unknown>;
   routes: AgentMessageRoute[];
+  is_read: boolean;
+  read_at: string | null;
+  task: AgentMessageTaskLink | null;
+  finding: AgentMessageFindingLink | null;
+  reply_count: number;
+  can_reply: boolean;
   correlation_id: string | null;
   created_at: string;
 }
@@ -946,4 +955,177 @@ export interface ConflictResolveInput {
   resolution: string;
   status?: "RESOLVED" | "DISMISSED";
   rationale?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6: inbox, provider routing, and secret credentials (#27/#28/#31)
+// ---------------------------------------------------------------------------
+
+export interface AgentMessageTaskLink {
+  id: string;
+  title: string;
+  status: string;
+}
+
+export interface AgentMessageFindingLink {
+  id: string;
+  title: string;
+  status: string;
+  severity: string;
+}
+
+export interface AgentMessageInboxResponse extends PaginatedResponse<AgentMessage> {
+  unread_count: number;
+}
+
+export interface AgentMessageReplyInput {
+  payload: Record<string, unknown>;
+  message_type?: string;
+  idempotency_key?: string;
+  rationale?: string;
+}
+
+export interface AgentMessageThread {
+  root_message_id: string;
+  thread_id: string;
+  messages: AgentMessage[];
+}
+
+export interface AgentMessageReadState {
+  message_id: string;
+  is_read: boolean;
+  read_at: string | null;
+}
+
+export interface ModelRouteRule {
+  provider: string;
+  model?: string;
+  priority?: number;
+  required_capabilities?: string[];
+  secret_ref?: string;
+}
+
+export interface ModelPolicy {
+  default_provider?: string;
+  default_model?: string;
+  allowed_providers?: string[];
+  role_routes?: Record<string, ModelRouteRule>;
+  capability_routes?: Record<string, ModelRouteRule>;
+  fallback_routes?: ModelRouteRule[];
+}
+
+export interface EngagementModelPolicyResponse {
+  engagement_id: string;
+  model_policy: ModelPolicy;
+}
+
+export interface ProviderRoute {
+  id: string;
+  name: string;
+  agent_role: string;
+  capability_tier: string;
+  provider: string;
+  model: string;
+  priority: number;
+  enabled: boolean;
+  required_capabilities: string[];
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProviderRouteInput {
+  name: string;
+  agent_role?: string;
+  capability_tier?: string;
+  provider: string;
+  model?: string;
+  priority?: number;
+  enabled?: boolean;
+  required_capabilities?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface ProviderHealth {
+  id: string;
+  provider: string;
+  model: string;
+  status: "HEALTHY" | "DEGRADED" | "UNAVAILABLE" | string;
+  consecutive_failures: number;
+  failure_count: number;
+  success_count: number;
+  last_error_code: string;
+  last_error_summary: string;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  last_checked_at: string | null;
+  cooldown_until: string | null;
+  metadata: Record<string, unknown>;
+  updated_at: string;
+}
+
+export type SecretBackend =
+  | "ENV"
+  | "VAULT"
+  | "AWS_SECRETS_MANAGER"
+  | "GCP_SECRET_MANAGER"
+  | "AZURE_KEY_VAULT";
+
+export interface SecretCredential {
+  id: string;
+  engagement_id: string | null;
+  provider: string;
+  name: string;
+  backend: SecretBackend;
+  secret_ref: string;
+  options: Record<string, unknown>;
+  status: string;
+  version: number;
+  last_validated_at: string | null;
+  last_rotated_at: string | null;
+  next_rotation_at: string | null;
+  rotation_interval_seconds: number;
+  last_error: string;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SecretCredentialInput {
+  provider: string;
+  name: string;
+  backend: SecretBackend;
+  secret_ref?: string;
+  options?: Record<string, unknown>;
+  rotation_interval_seconds?: number;
+}
+
+export interface SecretCredentialRotateInput {
+  new_secret_ref?: string;
+  options?: Record<string, unknown>;
+  rationale?: string;
+}
+
+export interface SecretCredentialUpdateInput {
+  secret_ref?: string;
+  options?: Record<string, unknown>;
+  rotation_interval_seconds?: number;
+  rationale?: string;
+}
+
+export interface SecretAccessAudit {
+  id: string;
+  engagement_id: string | null;
+  credential_id: string | null;
+  provider: string;
+  secret_name: string;
+  backend: string;
+  action: string;
+  success: boolean;
+  error_code: string;
+  detail: string;
+  actor: string | null;
+  actor_name: string;
+  correlation_id: string;
+  created_at: string;
 }

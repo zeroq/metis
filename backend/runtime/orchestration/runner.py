@@ -258,6 +258,28 @@ def _tool_calling_supported(provider) -> bool:
     )
 
 
+def _missing_provider_capabilities(provider, required_capabilities) -> list[str]:
+    """Return required capabilities the instantiated provider does not support."""
+    required = [
+        str(item) for item in (required_capabilities or []) if str(item).strip()
+    ]
+    if not required:
+        return []
+    capabilities = _provider_capabilities_metadata(provider)
+    aliases = {
+        "tool_calling": ("tool_calling", "function_calling"),
+        "function_calling": ("function_calling", "tool_calling"),
+        "streaming": ("streaming", "sse_streaming"),
+        "sse_streaming": ("sse_streaming", "streaming"),
+    }
+    missing = []
+    for requirement in required:
+        keys = aliases.get(requirement, (requirement,))
+        if not any(bool(capabilities.get(key, False)) for key in keys):
+            missing.append(requirement)
+    return missing
+
+
 def _truncate_tool_output(text: str, max_chars: int) -> tuple[str, bool]:
     if max_chars <= 0 or len(text) <= max_chars:
         return text, False
@@ -495,26 +517,85 @@ def _call_provider_stream_with_controls(
     )
 
 
-def _create_provider(provider_factory, provider_id: str, model: str):
-    """Instantiate a provider while supporting zero-argument test factories."""
-    factory = provider_factory or get_provider
-    has_override = bool(provider_id or model)
-    if not has_override:
-        return factory()
+def _factory_signature_params(factory) -> dict:
     try:
         import inspect
 
-        params = inspect.signature(factory).parameters
-        accepts_overrides = (
-            "provider_id" in params
-            or "model" in params
-            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        )
+        return inspect.signature(factory).parameters
     except (TypeError, ValueError):
-        accepts_overrides = False
-    if accepts_overrides:
-        return factory(provider_id=provider_id or None, model=model or None)
-    return factory()
+        return {}
+
+
+def _factory_accepts_routing(factory) -> bool:
+    """Whether a provider factory can select providers/models."""
+    if factory is None:
+        return True
+    import inspect
+
+    params = _factory_signature_params(factory)
+    return (
+        "provider_id" in params
+        or "model" in params
+        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    )
+
+
+def _create_provider(
+    provider_factory,
+    provider_id: str,
+    model: str,
+    *,
+    secret_resolver=None,
+):
+    """Instantiate a provider while supporting zero-argument test factories."""
+    import inspect
+
+    factory = provider_factory or get_provider
+    has_override = bool(provider_id or model)
+    params = _factory_signature_params(factory)
+    accepts_overrides = (
+        "provider_id" in params
+        or "model" in params
+        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    )
+    accepts_secret_resolver = "secret_resolver" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    kwargs = {}
+    if accepts_secret_resolver and secret_resolver is not None:
+        kwargs["secret_resolver"] = secret_resolver
+    if has_override and accepts_overrides:
+        return factory(
+            provider_id=provider_id or None,
+            model=model or None,
+            **kwargs,
+        )
+    return factory(**kwargs) if kwargs else factory()
+
+
+def _secret_resolver_for(engagement, secret_ref: str = "", correlation_id: str = ""):
+    """Build a runtime resolver that audits secret access without logging values."""
+    from runtime.providers.base import resolve_secret
+
+    def resolver(provider_id: str, env_name: str):
+        try:
+            from apps.agents.secret_services import resolve_provider_secret_for_runtime
+
+            return resolve_provider_secret_for_runtime(
+                provider_id=provider_id,
+                env_name=env_name,
+                engagement=engagement,
+                secret_ref=secret_ref or "",
+                correlation_id=correlation_id or "",
+            )
+        except Exception:  # noqa: BLE001 - fall back to env, never log values
+            logger.warning(
+                "Managed secret resolution unavailable for provider '%s'; using environment.",
+                provider_id,
+            )
+            return resolve_secret(env_name)
+
+    return resolver
 
 
 def execute_agent_run(
@@ -586,19 +667,203 @@ def execute_agent_run(
 
     requested_provider = (getattr(task, "provider", "") or "").strip()
     requested_model = (getattr(task, "model", "") or "").strip()
-    try:
-        provider = provider or _create_provider(
-            provider_factory, requested_provider, requested_model
-        )
-    except Exception as exc:  # noqa: BLE001 - persisted without secrets
-        return agent_services.fail_run(
-            run_id=run.id,
-            error_message=f"Provider configuration error: {type(exc).__name__}: {exc}",
-        )
-
     model_preferences = artifact.data.get("model_preferences", {})
-    provider_id = ""
+    agent_role = artifact.data.get("role", "")
+    capability_tier = str(model_preferences.get("capability_tier") or "")
+    injected_provider = provider is not None
+    routing_candidates: list[dict] = []
+    excluded_routes: list[dict] = []
+    selected_candidate: dict | None = None
+    if injected_provider:
+        routing_candidates = [
+            {
+                "source": "injected",
+                "provider": "",
+                "model": "",
+                "priority": 0,
+                "required_capabilities": [],
+                "secret_ref": "",
+                "rule_name": "",
+            }
+        ]
+    elif not _factory_accepts_routing(provider_factory):
+        # Zero-argument test/custom factories are a single opaque route.
+        routing_candidates = [
+            {
+                "source": "custom_factory",
+                "provider": "",
+                "model": "",
+                "priority": 0,
+                "required_capabilities": [],
+                "secret_ref": "",
+                "rule_name": "",
+            }
+        ]
+    else:
+        from apps.agents import provider_routing
+
+        routing_candidates, excluded_routes = provider_routing.resolve_route_candidates(
+            engagement=run.engagement,
+            agent_role=agent_role,
+            capability_tier=capability_tier,
+            requested_provider=requested_provider,
+            requested_model=requested_model,
+        )
+        if not routing_candidates:
+            routing_candidates = [
+                {
+                    "source": "default_factory",
+                    "provider": "",
+                    "model": "",
+                    "priority": 9999,
+                    "required_capabilities": [],
+                    "secret_ref": "",
+                    "rule_name": "",
+                }
+            ]
+        # Prefer healthy routes; providers in cooldown remain last-resort.
+        from apps.agents import provider_routing as routing_health
+
+        healthy = []
+        cooling = []
+        for candidate in routing_candidates:
+            provider_name = candidate.get("provider", "")
+            if provider_name and routing_health.provider_in_cooldown(
+                provider_name, candidate.get("model", "")
+            ):
+                cooling.append(candidate)
+            else:
+                healthy.append(candidate)
+        routing_candidates = healthy + cooling
+
+    route_metadata = {
+        "requested": {
+            "provider": requested_provider or None,
+            "model": requested_model or None,
+        },
+        "selected": None,
+        "selected_provider": "",
+        "selected_model": "",
+        "candidates": [
+            {
+                "source": item.get("source", ""),
+                "provider": item.get("provider", ""),
+                "model": item.get("model", ""),
+                "priority": item.get("priority", 100),
+                "rule_name": item.get("rule_name", ""),
+                "required_capabilities": list(
+                    item.get("required_capabilities") or []
+                ),
+            }
+            for item in routing_candidates
+        ],
+        "excluded": [
+            {
+                "source": item.get("source", ""),
+                "provider": item.get("provider", ""),
+                "model": item.get("model", ""),
+                "reason": str(item.get("reason", ""))[:300],
+            }
+            for item in excluded_routes
+        ],
+        "fallback_used": False,
+        "fallback_reason": None,
+        "attempts": [],
+    }
+    route_index = 0
+    if injected_provider:
+        selected_candidate = routing_candidates[0]
+    else:
+        for index, candidate in enumerate(routing_candidates):
+            resolver = _secret_resolver_for(
+                run.engagement,
+                candidate.get("secret_ref", ""),
+                str(run.correlation_id),
+            )
+            try:
+                provider = _create_provider(
+                    provider_factory,
+                    candidate.get("provider", ""),
+                    candidate.get("model", ""),
+                    secret_resolver=resolver,
+                )
+            except Exception as exc:  # noqa: BLE001 - persisted without secrets
+                safe_message = sanitize_text(str(exc), max_length=240)
+                route_metadata["attempts"].append(
+                    {
+                        "source": candidate.get("source", ""),
+                        "provider": candidate.get("provider", ""),
+                        "model": candidate.get("model", ""),
+                        "outcome": "configuration_error",
+                        "error_type": type(exc).__name__,
+                        "reason": safe_message,
+                    }
+                )
+                if not injected_provider:
+                    from apps.agents import provider_routing
+
+                    if candidate.get("provider"):
+                        provider_routing.record_provider_failure(
+                            candidate.get("provider", ""),
+                            candidate.get("model", ""),
+                            error_type=type(exc).__name__,
+                            reason=safe_message,
+                        )
+                continue
+            missing_capabilities = _missing_provider_capabilities(
+                provider, candidate.get("required_capabilities")
+            )
+            if missing_capabilities:
+                provider = None
+                safe_message = (
+                    "Provider missing required capabilities: "
+                    + ", ".join(missing_capabilities)
+                )
+                route_metadata["attempts"].append(
+                    {
+                        "source": candidate.get("source", ""),
+                        "provider": candidate.get("provider", ""),
+                        "model": candidate.get("model", ""),
+                        "outcome": "capability_mismatch",
+                        "error_type": "ProviderCapabilityError",
+                        "reason": safe_message,
+                    }
+                )
+                if not injected_provider and candidate.get("provider"):
+                    from apps.agents import provider_routing
+
+                    provider_routing.record_provider_failure(
+                        candidate.get("provider", ""),
+                        candidate.get("model", ""),
+                        error_type="ProviderCapabilityError",
+                        reason=safe_message,
+                    )
+                continue
+            selected_candidate = candidate
+            route_index = index
+            break
+        if provider is None or (not injected_provider and selected_candidate is None):
+            last_error = route_metadata["attempts"][-1] if route_metadata["attempts"] else {}
+            return agent_services.fail_run(
+                run_id=run.id,
+                error_message=(
+                    "Provider configuration error: "
+                    f"{last_error.get('error_type', 'ProviderConfigurationError')}: "
+                    f"{last_error.get('reason', 'No provider route was available.')}"
+                ),
+            )
+        if route_index > 0:
+            first_attempt = route_metadata["attempts"][0] if route_metadata["attempts"] else {}
+            route_metadata["fallback_used"] = True
+            route_metadata["fallback_reason"] = sanitize_text(
+                "Primary route unavailable "
+                f"({first_attempt.get('error_type', 'configuration error')}); "
+                f"selected fallback route {route_index}.",
+                max_length=300,
+            )
+
     cfg = getattr(provider, "config", None)
+    provider_id = ""
     if cfg is not None:
         provider_id = (
             cfg.get("provider_id", "")
@@ -612,9 +877,25 @@ def execute_agent_run(
     )
     model = (
         requested_model
-        or str(getattr(provider, "model", "") or "")
-        or settings.METIS_DEFAULT_MODEL
+        if injected_provider and requested_model and not getattr(provider, "model", None)
+        else (
+            str(getattr(provider, "model", "") or "")
+            or requested_model
+            or settings.METIS_DEFAULT_MODEL
+        )
     )
+    route_metadata["selected"] = {
+        "source": (selected_candidate or {}).get("source", ""),
+        "provider": provider_id,
+        "model": model,
+        "priority": (selected_candidate or {}).get("priority", 0),
+        "rule_name": (selected_candidate or {}).get("rule_name", ""),
+        "required_capabilities": list(
+            (selected_candidate or {}).get("required_capabilities") or []
+        ),
+    }
+    route_metadata["selected_provider"] = provider_id
+    route_metadata["selected_model"] = model
 
     skill_provenance = {
         skill_id: {
@@ -702,6 +983,7 @@ def execute_agent_run(
             "model": model,
             "config": _provider_config_metadata(provider),
             "capabilities": _provider_capabilities_metadata(provider),
+            "route": route_metadata,
         },
         "model_preferences": model_preferences,
         "task": {
@@ -1229,6 +1511,202 @@ def execute_agent_run(
             )
         return None
 
+    def _record_route_failure(provider_name, model_name, exc, *, rate_limited=False):
+        if injected_provider or not provider_name:
+            return
+        try:
+            from apps.agents import provider_routing
+
+            provider_routing.record_provider_failure(
+                provider_name,
+                model_name,
+                error_type=type(exc).__name__,
+                reason=str(exc),
+                rate_limited=rate_limited,
+            )
+        except Exception:  # noqa: BLE001 - health tracking is best-effort
+            logger.warning("Failed to record provider failure health.")
+
+    def _record_route_success(provider_name, model_name):
+        if not provider_name:
+            return
+        try:
+            from apps.agents import provider_routing
+
+            provider_routing.record_provider_success(provider_name, model_name)
+        except Exception:  # noqa: BLE001 - health tracking is best-effort
+            logger.warning("Failed to record provider success health.")
+
+    def persist_route_state() -> None:
+        """Persist the selected route and fallback decisions into run metadata."""
+        try:
+            run.refresh_from_db(fields=["metadata"])
+            persisted = dict(run.metadata or {})
+            provider_meta = dict(persisted.get("provider") or {})
+            provider_meta.update(
+                {
+                    "id": provider_id,
+                    "model": model,
+                    "config": _provider_config_metadata(provider),
+                    "capabilities": _provider_capabilities_metadata(provider),
+                    "route": route_metadata,
+                }
+            )
+            persisted["provider"] = provider_meta
+            run.metadata = persisted
+            run.provider = provider_id
+            run.model = model
+            run.save(
+                update_fields=["metadata", "provider", "model", "updated_at"]
+            )
+        except Exception:  # noqa: BLE001 - routing metadata must not fail the run
+            logger.exception("Failed to persist provider route metadata.")
+
+    def switch_provider(reason: str, *, error_type: str = "ProviderError") -> bool:
+        """Try the next route candidate after a runtime error or rate limit."""
+        nonlocal provider, cfg, provider_id, model, provider_role
+        nonlocal structured_supported, tool_definitions, tool_executor
+        nonlocal name_map, route_index, selected_candidate, route_metadata
+        if injected_provider:
+            return False
+        if route_index + 1 >= len(routing_candidates):
+            return False
+        route_metadata["attempts"].append(
+            {
+                "source": (selected_candidate or {}).get("source", ""),
+                "provider": provider_id,
+                "model": model,
+                "outcome": "runtime_error",
+                "error_type": error_type,
+                "reason": sanitize_text(reason or error_type, max_length=240),
+            }
+        )
+        while route_index + 1 < len(routing_candidates):
+            route_index += 1
+            candidate = routing_candidates[route_index]
+            resolver = _secret_resolver_for(
+                run.engagement,
+                candidate.get("secret_ref", ""),
+                str(run.correlation_id),
+            )
+            try:
+                next_provider = _create_provider(
+                    provider_factory,
+                    candidate.get("provider", ""),
+                    candidate.get("model", ""),
+                    secret_resolver=resolver,
+                )
+            except Exception as exc:  # noqa: BLE001
+                safe_message = sanitize_text(str(exc), max_length=240)
+                route_metadata["attempts"].append(
+                    {
+                        "source": candidate.get("source", ""),
+                        "provider": candidate.get("provider", ""),
+                        "model": candidate.get("model", ""),
+                        "outcome": "configuration_error",
+                        "error_type": type(exc).__name__,
+                        "reason": safe_message,
+                    }
+                )
+                from apps.agents import provider_routing
+
+                if candidate.get("provider"):
+                    provider_routing.record_provider_failure(
+                        candidate.get("provider", ""),
+                        candidate.get("model", ""),
+                        error_type=type(exc).__name__,
+                        reason=safe_message,
+                    )
+                continue
+            missing_capabilities = _missing_provider_capabilities(
+                next_provider, candidate.get("required_capabilities")
+            )
+            if missing_capabilities:
+                safe_message = (
+                    "Provider missing required capabilities: "
+                    + ", ".join(missing_capabilities)
+                )
+                route_metadata["attempts"].append(
+                    {
+                        "source": candidate.get("source", ""),
+                        "provider": candidate.get("provider", ""),
+                        "model": candidate.get("model", ""),
+                        "outcome": "capability_mismatch",
+                        "error_type": "ProviderCapabilityError",
+                        "reason": safe_message,
+                    }
+                )
+                from apps.agents import provider_routing
+
+                if candidate.get("provider"):
+                    provider_routing.record_provider_failure(
+                        candidate.get("provider", ""),
+                        candidate.get("model", ""),
+                        error_type="ProviderCapabilityError",
+                        reason=safe_message,
+                    )
+                continue
+            provider = next_provider
+            selected_candidate = candidate
+            cfg = getattr(provider, "config", None)
+            next_provider_id = ""
+            if cfg is not None:
+                next_provider_id = (
+                    cfg.get("provider_id", "")
+                    if isinstance(cfg, dict)
+                    else getattr(cfg, "provider_id", "")
+                )
+                if hasattr(next_provider_id, "value"):
+                    next_provider_id = next_provider_id.value
+            provider_id = str(
+                next_provider_id
+                or candidate.get("provider", "")
+                or requested_provider
+                or settings.METIS_DEFAULT_PROVIDER
+            )
+            model = (
+                str(getattr(provider, "model", "") or "")
+                or candidate.get("model", "")
+                or requested_model
+                or settings.METIS_DEFAULT_MODEL
+            )
+            provider_role = (
+                getattr(cfg, "provider_id", ProviderRole.OPENAI_COMPATIBLE)
+                if cfg is not None
+                else ProviderRole.OPENAI_COMPATIBLE
+            )
+            structured_supported = _structured_output_supported(provider)
+            tool_definitions = []
+            name_map = {}
+            if _tool_calling_supported(provider):
+                tool_definitions, name_map = build_tool_definitions(
+                    artifact.data.get("allowed_tools", []), tools
+                )
+            tool_executor = (
+                ToolExecutor(run.engagement, catalog=catalog, audit=True)
+                if tool_definitions
+                else None
+            )
+            route_metadata["selected"] = {
+                "source": candidate.get("source", ""),
+                "provider": provider_id,
+                "model": model,
+                "priority": candidate.get("priority", 0),
+                "rule_name": candidate.get("rule_name", ""),
+                "required_capabilities": list(
+                    candidate.get("required_capabilities") or []
+                ),
+            }
+            route_metadata["selected_provider"] = provider_id
+            route_metadata["selected_model"] = model
+            route_metadata["fallback_used"] = True
+            route_metadata["fallback_reason"] = sanitize_text(
+                reason or error_type, max_length=300
+            )
+            persist_route_state()
+            return True
+        return False
+
     start_round = 0
     if resuming:
         pending_call = ToolCall(
@@ -1267,64 +1745,78 @@ def execute_agent_run(
 
     for round_index in range(start_round, max_tool_rounds + 1):
         final_round = round_index >= max_tool_rounds
-        request = build_request(allow_tools=not final_round)
-        if final_round:
-            request = replace(
-                request,
-                messages=[
-                    *request.messages,
-                    UserMessage(
-                        content=(
-                            "The tool call budget is exhausted. Do not request "
-                            "more tool calls; summarize only the observations "
-                            "from the tool results above as JSON with a "
-                            "'summary' field and any limitations."
+        while True:
+            request = build_request(allow_tools=not final_round)
+            if final_round:
+                request = replace(
+                    request,
+                    messages=[
+                        *request.messages,
+                        UserMessage(
+                            content=(
+                                "The tool call budget is exhausted. Do not request "
+                                "more tool calls; summarize only the observations "
+                                "from the tool results above as JSON with a "
+                                "'summary' field and any limitations."
+                            )
+                        ),
+                    ],
+                )
+            try:
+                observability.assert_budget_available(run.engagement)
+            except observability.BudgetExceededError as exc:
+                return agent_services.fail_run(
+                    run_id=run.id,
+                    error_message=str(exc),
+                    usage=usage_totals,
+                    metrics=metrics_snapshot(),
+                    latency_ms=total_latency_ms(),
+                )
+            call_started = time.monotonic()
+            stream_state["round_started"] = False
+            stream_state["buffer"] = ""
+            stream_state["received"] = 0
+            use_stream = bool(
+                getattr(settings, "METIS_RUNTIME_LIVE_STREAMING", True)
+            ) and callable(getattr(provider, "complete_stream", None))
+            try:
+                if use_stream:
+                    try:
+                        response = _call_provider_stream_with_controls(
+                            provider,
+                            replace(request, stream=True),
+                            timeout_seconds=task.timeout_seconds,
+                            poll_interval=poll_interval
+                            or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
+                            should_cancel=should_cancel,
+                            shutdown_event=shutdown_event,
+                            on_delta=lambda delta: handle_stream_delta(
+                                delta, round_index
+                            ),
                         )
-                    ),
-                ],
-            )
-        try:
-            observability.assert_budget_available(run.engagement)
-        except observability.BudgetExceededError as exc:
-            return agent_services.fail_run(
-                run_id=run.id,
-                error_message=str(exc),
-                usage=usage_totals,
-                metrics=metrics_snapshot(),
-                latency_ms=total_latency_ms(),
-            )
-        call_started = time.monotonic()
-        stream_state["round_started"] = False
-        stream_state["buffer"] = ""
-        use_stream = bool(
-            getattr(settings, "METIS_RUNTIME_LIVE_STREAMING", True)
-        ) and callable(getattr(provider, "complete_stream", None))
-        try:
-            if use_stream:
-                try:
-                    response = _call_provider_stream_with_controls(
-                        provider,
-                        replace(request, stream=True),
-                        timeout_seconds=task.timeout_seconds,
-                        poll_interval=poll_interval
-                        or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
-                        should_cancel=should_cancel,
-                        shutdown_event=shutdown_event,
-                        on_delta=lambda delta: handle_stream_delta(delta, round_index),
-                    )
-                    flush_stream(round_index)
-                except (AgentRunCancelled, AgentRunInterrupted, ProviderTimeoutError):
-                    raise
-                except ProviderRateLimitError:
-                    raise
-                except ProviderError:
-                    if stream_state["received"]:
+                        flush_stream(round_index)
+                    except (AgentRunCancelled, AgentRunInterrupted, ProviderTimeoutError):
                         raise
-                    logger.warning(
-                        "Streaming provider call failed before any output; "
-                        "falling back to non-streaming completion."
-                    )
-                    stream_state["round_started"] = False
+                    except ProviderRateLimitError:
+                        raise
+                    except ProviderError:
+                        if stream_state["received"]:
+                            raise
+                        logger.warning(
+                            "Streaming provider call failed before any output; "
+                            "falling back to non-streaming completion."
+                        )
+                        stream_state["round_started"] = False
+                        response = _call_provider_with_controls(
+                            provider,
+                            request,
+                            timeout_seconds=task.timeout_seconds,
+                            poll_interval=poll_interval
+                            or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
+                            should_cancel=should_cancel,
+                            shutdown_event=shutdown_event,
+                        )
+                else:
                     response = _call_provider_with_controls(
                         provider,
                         request,
@@ -1334,95 +1826,117 @@ def execute_agent_run(
                         should_cancel=should_cancel,
                         shutdown_event=shutdown_event,
                     )
-            else:
-                response = _call_provider_with_controls(
-                    provider,
-                    request,
-                    timeout_seconds=task.timeout_seconds,
-                    poll_interval=poll_interval
-                    or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
-                    should_cancel=should_cancel,
-                    shutdown_event=shutdown_event,
+            except AgentRunCancelled:
+                metric_totals["provider_calls"] += 1
+                metric_totals["provider_failed"] += 1
+                metric_totals["errors"] += 1
+                return agent_services.cancel_run(
+                    run_id=run.id,
+                    usage=usage_totals,
+                    metrics=metrics_snapshot(),
+                    latency_ms=total_latency_ms(),
                 )
-        except AgentRunCancelled:
-            metric_totals["provider_calls"] += 1
-            metric_totals["provider_failed"] += 1
-            metric_totals["errors"] += 1
-            return agent_services.cancel_run(
-                run_id=run.id,
-                usage=usage_totals,
-                metrics=metrics_snapshot(),
-                latency_ms=total_latency_ms(),
-            )
-        except AgentRunInterrupted as exc:
-            metric_totals["provider_calls"] += 1
-            metric_totals["provider_failed"] += 1
-            metric_totals["errors"] += 1
-            return agent_services.interrupt_run(
-                run_id=run.id,
-                reason=str(exc),
-                usage=usage_totals,
-                metrics=metrics_snapshot(),
-                latency_ms=total_latency_ms(),
-            )
-        except ProviderTimeoutError as exc:
-            metric_totals["provider_calls"] += 1
-            metric_totals["provider_failed"] += 1
-            metric_totals["errors"] += 1
-            return agent_services.timeout_run(
-                run_id=run.id,
-                error_message=sanitize_text(str(exc), max_length=2000),
-                usage=usage_totals,
-                metrics=metrics_snapshot(),
-                latency_ms=total_latency_ms(),
-            )
-        except ProviderRateLimitError as exc:
-            metric_totals["provider_calls"] += 1
-            metric_totals["provider_failed"] += 1
-            metric_totals["errors"] += 1
-            metric_totals["rate_limits"] += 1
-            return agent_services.fail_run(
-                run_id=run.id,
-                error_message=sanitize_text(
-                    f"Provider rate limit: {exc}", max_length=2000
-                ),
-                usage=usage_totals,
-                metrics=metrics_snapshot(),
-                latency_ms=total_latency_ms(),
-            )
-        except ProviderCapabilityError as exc:
-            metric_totals["provider_calls"] += 1
-            metric_totals["provider_failed"] += 1
-            metric_totals["errors"] += 1
-            return agent_services.fail_run(
-                run_id=run.id,
-                error_message=f"Provider capability error: {exc}",
-                usage=usage_totals,
-                metrics=metrics_snapshot(),
-                latency_ms=total_latency_ms(),
-            )
-        except ProviderError as exc:
-            metric_totals["provider_calls"] += 1
-            metric_totals["provider_failed"] += 1
-            metric_totals["errors"] += 1
-            return agent_services.fail_run(
-                run_id=run.id,
-                error_message=f"Provider error: {type(exc).__name__}: {exc}",
-                usage=usage_totals,
-                metrics=metrics_snapshot(),
-                latency_ms=total_latency_ms(),
-            )
-        except Exception as exc:  # noqa: BLE001 - bounded failure with persisted reason
-            metric_totals["provider_calls"] += 1
-            metric_totals["provider_failed"] += 1
-            metric_totals["errors"] += 1
-            return agent_services.fail_run(
-                run_id=run.id,
-                error_message=f"{type(exc).__name__}: {exc}",
-                usage=usage_totals,
-                metrics=metrics_snapshot(),
-                latency_ms=total_latency_ms(),
-            )
+            except AgentRunInterrupted as exc:
+                metric_totals["provider_calls"] += 1
+                metric_totals["provider_failed"] += 1
+                metric_totals["errors"] += 1
+                return agent_services.interrupt_run(
+                    run_id=run.id,
+                    reason=str(exc),
+                    usage=usage_totals,
+                    metrics=metrics_snapshot(),
+                    latency_ms=total_latency_ms(),
+                )
+            except ProviderTimeoutError as exc:
+                metric_totals["provider_calls"] += 1
+                metric_totals["provider_failed"] += 1
+                metric_totals["errors"] += 1
+                _record_route_failure(provider_id, model, exc, rate_limited=False)
+                if switch_provider(
+                    f"Provider timeout: {sanitize_text(str(exc), max_length=200)}",
+                    error_type=type(exc).__name__,
+                ):
+                    continue
+                return agent_services.timeout_run(
+                    run_id=run.id,
+                    error_message=sanitize_text(str(exc), max_length=2000),
+                    usage=usage_totals,
+                    metrics=metrics_snapshot(),
+                    latency_ms=total_latency_ms(),
+                )
+            except ProviderRateLimitError as exc:
+                metric_totals["provider_calls"] += 1
+                metric_totals["provider_failed"] += 1
+                metric_totals["errors"] += 1
+                metric_totals["rate_limits"] += 1
+                _record_route_failure(provider_id, model, exc, rate_limited=True)
+                if switch_provider(
+                    f"Provider rate limit: {sanitize_text(str(exc), max_length=200)}",
+                    error_type=type(exc).__name__,
+                ):
+                    continue
+                return agent_services.fail_run(
+                    run_id=run.id,
+                    error_message=sanitize_text(
+                        f"Provider rate limit: {exc}", max_length=2000
+                    ),
+                    usage=usage_totals,
+                    metrics=metrics_snapshot(),
+                    latency_ms=total_latency_ms(),
+                )
+            except ProviderCapabilityError as exc:
+                metric_totals["provider_calls"] += 1
+                metric_totals["provider_failed"] += 1
+                metric_totals["errors"] += 1
+                _record_route_failure(provider_id, model, exc, rate_limited=False)
+                if switch_provider(
+                    f"Provider capability error: {sanitize_text(str(exc), max_length=200)}",
+                    error_type=type(exc).__name__,
+                ):
+                    continue
+                return agent_services.fail_run(
+                    run_id=run.id,
+                    error_message=f"Provider capability error: {exc}",
+                    usage=usage_totals,
+                    metrics=metrics_snapshot(),
+                    latency_ms=total_latency_ms(),
+                )
+            except ProviderError as exc:
+                metric_totals["provider_calls"] += 1
+                metric_totals["provider_failed"] += 1
+                metric_totals["errors"] += 1
+                _record_route_failure(provider_id, model, exc, rate_limited=False)
+                if switch_provider(
+                    f"Provider error: {type(exc).__name__}: {sanitize_text(str(exc), max_length=200)}",
+                    error_type=type(exc).__name__,
+                ):
+                    continue
+                return agent_services.fail_run(
+                    run_id=run.id,
+                    error_message=f"Provider error: {type(exc).__name__}: {exc}",
+                    usage=usage_totals,
+                    metrics=metrics_snapshot(),
+                    latency_ms=total_latency_ms(),
+                )
+            except Exception as exc:  # noqa: BLE001 - bounded failure with persisted reason
+                metric_totals["provider_calls"] += 1
+                metric_totals["provider_failed"] += 1
+                metric_totals["errors"] += 1
+                _record_route_failure(provider_id, model, exc, rate_limited=False)
+                if switch_provider(
+                    f"Provider call failed: {type(exc).__name__}",
+                    error_type=type(exc).__name__,
+                ):
+                    continue
+                return agent_services.fail_run(
+                    run_id=run.id,
+                    error_message=f"{type(exc).__name__}: {exc}",
+                    usage=usage_totals,
+                    metrics=metrics_snapshot(),
+                    latency_ms=total_latency_ms(),
+                )
+            _record_route_success(provider_id, model)
+            break
 
         provider_elapsed_ms = int((time.monotonic() - call_started) * 1000)
         metric_totals["provider_calls"] += 1

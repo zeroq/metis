@@ -38,6 +38,20 @@ import type {
   ReportListItem,
   AgentMessage,
   AgentMessageCreateInput,
+  AgentMessageInboxResponse,
+  AgentMessageReadState,
+  AgentMessageReplyInput,
+  AgentMessageThread,
+  EngagementModelPolicyResponse,
+  ModelPolicy,
+  ProviderHealth,
+  ProviderRoute,
+  ProviderRouteInput,
+  SecretAccessAudit,
+  SecretCredential,
+  SecretCredentialInput,
+  SecretCredentialRotateInput,
+  SecretCredentialUpdateInput,
   AgentRun,
   BudgetSnapshot,
   BudgetUpdateInput,
@@ -502,5 +516,151 @@ export const metisApi = {
   ) =>
     apiRequest<PaginatedResponse<OrchestrationDecision>>(
       `${engagementPath(slug)}/orchestration-decisions/${buildQuery(options)}`,
+    ),
+
+  // Human-in-the-loop inbox (#27)
+  listMessageInbox: (
+    slug: string,
+    options: { status?: string; message_type?: string; page?: number } = {},
+  ) =>
+    apiRequest<AgentMessageInboxResponse>(
+      `${engagementPath(slug)}/messages/inbox/${buildQuery(options)}`,
+    ),
+
+  replyToMessage: (
+    slug: string,
+    messageId: string,
+    input: AgentMessageReplyInput,
+  ) =>
+    apiRequest<AgentMessage>(
+      `${engagementPath(slug)}/messages/${encodeURIComponent(messageId)}/reply/`,
+      { method: "POST", body: input },
+    ),
+
+  markMessageRead: (slug: string, messageId: string) =>
+    apiRequest<AgentMessageReadState>(
+      `${engagementPath(slug)}/messages/${encodeURIComponent(messageId)}/read/`,
+      { method: "POST" },
+    ),
+
+  markMessageUnread: (slug: string, messageId: string) =>
+    apiRequest<AgentMessageReadState>(
+      `${engagementPath(slug)}/messages/${encodeURIComponent(messageId)}/unread/`,
+      { method: "POST" },
+    ),
+
+  getMessageThread: (slug: string, messageId: string) =>
+    apiRequest<AgentMessageThread>(
+      `${engagementPath(slug)}/messages/${encodeURIComponent(messageId)}/thread/`,
+    ),
+
+  // Provider routing and per-engagement model policy (#28)
+  getModelPolicy: (slug: string) =>
+    apiRequest<EngagementModelPolicyResponse>(
+      `${engagementPath(slug)}/model-policy/`,
+    ),
+
+  updateModelPolicy: (
+    slug: string,
+    modelPolicy: ModelPolicy,
+    rationale = "",
+  ) =>
+    apiRequest<EngagementModelPolicyResponse>(
+      `${engagementPath(slug)}/model-policy/`,
+      { method: "PUT", body: { model_policy: modelPolicy, rationale } },
+    ),
+
+  listProviderRoutes: () =>
+    apiRequest<PaginatedResponse<ProviderRoute>>("/api/provider-routes/"),
+
+  createProviderRoute: (input: ProviderRouteInput) =>
+    apiRequest<ProviderRoute>("/api/provider-routes/", {
+      method: "POST",
+      body: input,
+    }),
+
+  updateProviderRoute: (
+    routeId: string,
+    input: Partial<ProviderRouteInput>,
+  ) =>
+    apiRequest<ProviderRoute>(
+      `/api/provider-routes/${encodeURIComponent(routeId)}/`,
+      { method: "PATCH", body: input },
+    ),
+
+  deleteProviderRoute: (routeId: string) =>
+    apiRequest<void>(`/api/provider-routes/${encodeURIComponent(routeId)}/`, {
+      method: "DELETE",
+    }),
+
+  listProviderHealth: (
+    options: { provider?: string; status?: string } = {},
+  ) =>
+    apiRequest<PaginatedResponse<ProviderHealth>>(
+      `/api/provider-health/${buildQuery(options)}`,
+    ),
+
+  // Secret manager credentials and sanitized audit (#31)
+  listSecretCredentials: (
+    slug: string,
+    options: { provider?: string; backend?: string; status?: string } = {},
+  ) =>
+    apiRequest<PaginatedResponse<SecretCredential>>(
+      `${engagementPath(slug)}/secret-credentials/${buildQuery(options)}`,
+    ),
+
+  createSecretCredential: (slug: string, input: SecretCredentialInput) =>
+    apiRequest<SecretCredential>(
+      `${engagementPath(slug)}/secret-credentials/`,
+      { method: "POST", body: input },
+    ),
+
+  updateSecretCredential: (
+    slug: string,
+    credentialId: string,
+    input: SecretCredentialUpdateInput,
+  ) =>
+    apiRequest<SecretCredential>(
+      `${engagementPath(slug)}/secret-credentials/${encodeURIComponent(credentialId)}/`,
+      { method: "PATCH", body: input },
+    ),
+
+  validateSecretCredential: (slug: string, credentialId: string) =>
+    apiRequest<SecretCredential>(
+      `${engagementPath(slug)}/secret-credentials/${encodeURIComponent(credentialId)}/validate/`,
+      { method: "POST", body: {} },
+    ),
+
+  rotateSecretCredential: (
+    slug: string,
+    credentialId: string,
+    input: SecretCredentialRotateInput,
+  ) =>
+    apiRequest<SecretCredential>(
+      `${engagementPath(slug)}/secret-credentials/${encodeURIComponent(credentialId)}/rotate/`,
+      { method: "POST", body: input },
+    ),
+
+  revokeSecretCredential: (
+    slug: string,
+    credentialId: string,
+    rationale = "",
+  ) =>
+    apiRequest<SecretCredential>(
+      `${engagementPath(slug)}/secret-credentials/${encodeURIComponent(credentialId)}/revoke/`,
+      { method: "POST", body: { rationale } },
+    ),
+
+  listSecretAccessAudits: (
+    slug: string,
+    options: {
+      provider?: string;
+      action?: string;
+      success?: string;
+      page?: number;
+    } = {},
+  ) =>
+    apiRequest<PaginatedResponse<SecretAccessAudit>>(
+      `${engagementPath(slug)}/secret-access-audits/${buildQuery(options)}`,
     ),
 };

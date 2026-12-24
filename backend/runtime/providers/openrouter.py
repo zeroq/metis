@@ -313,6 +313,7 @@ class OpenRouterProvider:
         *,
         model: str | None = None,
         adapter: OpenRouterAdapter | None = None,
+        secret_resolver=None,
     ) -> None:
         self._cfg = config or OpenRouterProviderConfig(
             base_url=(settings.OPENROUTER_BASE_URL or "").rstrip("/"),
@@ -322,8 +323,22 @@ class OpenRouterProvider:
         if adapter is not None:
             self._adapter = adapter
         else:
+            from .secrets import resolve_provider_secret
+
+            resolved_key = None
+            if secret_resolver is not None:
+                resolved_key = secret_resolver(
+                    ProviderRole.OPENROUTER.value, self._cfg.api_key_env
+                )
+            else:
+                resolved_key = resolve_provider_secret(
+                    ProviderRole.OPENROUTER.value, self._cfg.api_key_env
+                )
+            if not resolved_key:
+                resolved_key = getattr(settings, "OPENROUTER_API_KEY", "") or None
             try:
                 self._adapter = OpenRouterAdapter(
+                    api_key=resolved_key,
                     base_url=self._cfg.base_url or None,
                     timeout_seconds=self._cfg.timeout_seconds,
                     max_retries=self._cfg.max_retries,

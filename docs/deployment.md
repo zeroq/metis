@@ -68,6 +68,12 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `METIS_OPENROUTER_MODEL` | Default model when a task selects `openrouter` without one | Defaults to `openrouter/auto` |
 | `METIS_PROVIDER_MAX_RETRIES` | Provider request retry count | Bounded; keep low |
 | `METIS_PROVIDER_TIMEOUT_SECONDS` | Provider request timeout | Per-request cap |
+| `METIS_PROVIDER_FAILURE_THRESHOLD` | Consecutive failures before route cooldown | Default `2` |
+| `METIS_PROVIDER_COOLDOWN_SECONDS` | Cooldown duration for unhealthy routes | Default `60` |
+| `VAULT_ADDR`, `VAULT_TOKEN` | HashiCorp Vault KV v2 backend | Server-side only; never commit |
+| `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | AWS Secrets Manager backend | Prefer instance/task role credentials |
+| `GCP_PROJECT_ID`, `GOOGLE_OAUTH_ACCESS_TOKEN` | GCP Secret Manager backend | Server-side only |
+| `AZURE_KEY_VAULT_URL`, `AZURE_ACCESS_TOKEN` | Azure Key Vault backend | Server-side only |
 | `METIS_TOOL_REQUIRE_ISOLATION` | Refuse non-Docker tools when `True` | Recommended `True` when Docker is available |
 | `METIS_TOOL_DOCKER_BIN` | Docker executable | Usually `docker` |
 | `METIS_CHANNEL_LAYER_BACKEND` | Channels layer class | Default in-memory is single-process only; use `channels_redis.core.RedisChannelLayer` for cross-process fan-out |

@@ -1224,3 +1224,226 @@ def record_run_progress(
         recipient_type=AgentMessage.RecipientType.BROADCAST,
         correlation_id=str(run.correlation_id),
     )
+
+
+# --------------------------------------------------------------- message inbox (#27)
+
+ACTIONABLE_MESSAGE_TYPES = (
+    AgentMessage.MessageType.QUESTION,
+    AgentMessage.MessageType.EVIDENCE_REQUEST,
+    AgentMessage.MessageType.CHALLENGE,
+    AgentMessage.MessageType.APPROVAL_REQUEST,
+)
+
+REPLY_MESSAGE_TYPE_BY_PARENT = {
+    AgentMessage.MessageType.QUESTION: AgentMessage.MessageType.DECISION,
+    AgentMessage.MessageType.EVIDENCE_REQUEST: AgentMessage.MessageType.DECISION,
+    AgentMessage.MessageType.CHALLENGE: AgentMessage.MessageType.DECISION,
+    AgentMessage.MessageType.APPROVAL_REQUEST: AgentMessage.MessageType.APPROVAL_RESULT,
+}
+
+
+def mark_message_read(*, message: AgentMessage, user, read: bool = True):
+    """Set per-user read/unread state for a message; idempotent."""
+    from .models import MessageInboxState
+
+    if not getattr(user, "is_authenticated", False):
+        raise ValidationError({"user": "An authenticated user is required."})
+    if message.engagement_id != getattr(user, "engagement_id", message.engagement_id):
+        pass
+    with transaction.atomic():
+        state, _ = MessageInboxState.objects.get_or_create(
+            message=message,
+            user=user,
+            defaults={"engagement": message.engagement},
+        )
+        state.engagement = message.engagement
+        state.read_at = timezone.now() if read else None
+        state.save(update_fields=["engagement", "read_at", "updated_at"])
+    return state
+
+
+def unread_count_for_user(*, engagement, user) -> int:
+    from django.db.models import Q
+
+    from .models import MessageInboxState
+
+    return (
+        AgentMessage.objects.filter(
+            engagement=engagement,
+            message_type__in=ACTIONABLE_MESSAGE_TYPES,
+        )
+        .exclude(sender_type=AgentMessage.SenderType.HUMAN)
+        .exclude(
+            inbox_states__user=user,
+            inbox_states__read_at__isnull=False,
+        )
+        .count()
+    )
+
+
+def record_human_reply(
+    *,
+    parent: AgentMessage,
+    actor,
+    payload: dict,
+    message_type: str | None = None,
+    idempotency_key: str | None = None,
+    rationale: str = "",
+) -> AgentMessage:
+    """Validate and persist a structured human reply to an actionable message.
+
+    Replies are persisted as structured messages in the same thread, with
+    parent/task/finding links preserved. Approval requests are delegated to
+    the action-bound approvals service so no approval state is bypassed.
+    """
+    if parent.message_type not in ACTIONABLE_MESSAGE_TYPES:
+        raise ValidationError(
+            {
+                "message_type": (
+                    f"Messages of type {parent.message_type} are not replyable from the inbox."
+                )
+            }
+        )
+    if not isinstance(payload, dict):
+        raise ValidationError({"payload": "Reply payload must be a JSON object."})
+    if idempotency_key:
+        existing = AgentMessage.objects.filter(
+            engagement=parent.engagement,
+            message_type=message_type
+            or REPLY_MESSAGE_TYPE_BY_PARENT.get(parent.message_type, ""),
+            correlation_id=str(idempotency_key)[:64],
+        ).order_by("created_at").first()
+        if existing is not None:
+            return existing
+
+    if parent.message_type == AgentMessage.MessageType.APPROVAL_REQUEST:
+        approval_id = payload.get("approval_id")
+        if approval_id is None:
+            parent_payload = parent.payload if isinstance(parent.payload, dict) else {}
+            approval_id = parent_payload.get("approval_id")
+        if not approval_id:
+            raise ValidationError(
+                {"payload": "An approval_id is required to reply to an approval request."}
+            )
+        decision = str(payload.get("decision") or "").upper()
+        if decision not in ("APPROVED", "DENIED"):
+            raise ValidationError(
+                {"payload": "decision must be APPROVED or DENIED."}
+            )
+        reply_payload = {
+            "approval_id": str(approval_id),
+            "decision": decision,
+            "rationale": str(payload.get("rationale") or rationale or "").strip(),
+        }
+        validate_agent_message(
+            message_type=AgentMessage.MessageType.APPROVAL_RESULT,
+            schema_version=1,
+            payload=reply_payload,
+        )
+        from apps.approvals import services as approval_services
+        from apps.approvals.models import ApprovalRequest
+
+        approval = ApprovalRequest.objects.filter(
+            pk=approval_id, engagement=parent.engagement
+        ).first()
+        if approval is None:
+            raise ValidationError(
+                {"payload": "Approval request was not found in this engagement."}
+            )
+        if approval.status != ApprovalRequest.Status.PENDING:
+            raise ValidationError(
+                {"payload": f"Approval request is already {approval.status}."}
+            )
+        approval_services.decide_approval_request(
+            approval_request=approval,
+            actor=actor,
+            decision=decision,
+            rationale=reply_payload["rationale"],
+        )
+        result = (
+            AgentMessage.objects.filter(
+                engagement=parent.engagement,
+                message_type=AgentMessage.MessageType.APPROVAL_RESULT,
+                payload__approval_id=str(approval.id),
+            )
+            .order_by("-created_at", "-id")
+            .first()
+        )
+        if result is None:
+            raise ValidationError(
+                {"detail": "Approval decision recorded but result message was unavailable."}
+            )
+        thread_id = parent.thread_id or str(parent.id)
+        update_fields = []
+        if result.parent_message_id != parent.id:
+            result.parent_message = parent
+            update_fields.append("parent_message")
+        if not result.thread_id:
+            result.thread_id = thread_id
+            update_fields.append("thread_id")
+        if update_fields:
+            result.save(update_fields=update_fields)
+        mark_message_read(message=parent, user=actor, read=True)
+        return result
+
+    expected_type = REPLY_MESSAGE_TYPE_BY_PARENT.get(parent.message_type)
+    reply_type = message_type or expected_type
+    if reply_type != expected_type:
+        raise ValidationError(
+            {
+                "message_type": (
+                    f"Replies to {parent.message_type} must use message_type {expected_type}."
+                )
+            }
+        )
+    if reply_type == AgentMessage.MessageType.DECISION:
+        clean_payload = dict(payload)
+        if rationale and not clean_payload.get("rationale"):
+            clean_payload["rationale"] = rationale
+        if not str(clean_payload.get("decision") or "").strip():
+            raise ValidationError(
+                {"payload": "A structured decision is required for this reply."}
+            )
+        if not str(clean_payload.get("rationale") or "").strip():
+            raise ValidationError(
+                {"payload": "A rationale is required for this reply."}
+            )
+        validate_agent_message(
+            message_type=reply_type, schema_version=1, payload=clean_payload
+        )
+    else:
+        clean_payload = dict(payload)
+        validate_agent_message(
+            message_type=reply_type, schema_version=1, payload=clean_payload
+        )
+
+    if parent.sender_type == AgentMessage.SenderType.AGENT:
+        recipient_type = AgentMessage.RecipientType.AGENT
+        recipient = parent.sender_name or (
+            parent.agent_run.agent_id if parent.agent_run_id else ""
+        )
+    else:
+        recipient_type = AgentMessage.RecipientType.BROADCAST
+        recipient = ""
+    thread_id = parent.thread_id or str(parent.id)
+    sender_name = actor.get_username() if hasattr(actor, "get_username") else str(actor)
+    reply = record_agent_message(
+        engagement=parent.engagement,
+        message_type=reply_type,
+        payload=clean_payload,
+        schema_version=1,
+        task=parent.task,
+        finding_id=parent.finding_id,
+        sender_type=AgentMessage.SenderType.HUMAN,
+        sender_actor=actor,
+        sender_name=sender_name,
+        recipient_type=recipient_type,
+        recipient=recipient,
+        thread_id=thread_id,
+        parent_message=parent,
+        correlation_id=str(idempotency_key)[:64] if idempotency_key else None,
+        dedupe=bool(idempotency_key),
+    )
+    mark_message_read(message=parent, user=actor, read=True)
+    return reply

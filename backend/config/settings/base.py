@@ -147,6 +147,14 @@ METIS_PROVIDER_MAX_RETRIES = int(os.environ.get("METIS_PROVIDER_MAX_RETRIES", "2
 METIS_PROVIDER_TIMEOUT_SECONDS = float(
     os.environ.get("METIS_PROVIDER_TIMEOUT_SECONDS", "60")
 )
+# Health-aware routing thresholds (#28): consecutive failures before cooldown
+# and cooldown duration for a provider/model route.
+METIS_PROVIDER_FAILURE_THRESHOLD = int(
+    os.environ.get("METIS_PROVIDER_FAILURE_THRESHOLD", "2")
+)
+METIS_PROVIDER_COOLDOWN_SECONDS = int(
+    os.environ.get("METIS_PROVIDER_COOLDOWN_SECONDS", "60")
+)
 
 # Action-bound approval requests expire even if a human never responds.
 METIS_APPROVAL_TTL_SECONDS = float(

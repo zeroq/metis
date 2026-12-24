@@ -12,7 +12,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import conflicts as conflict_services
-from . import observability, planner
+from . import observability, planner, provider_routing
+from . import secret_services
 from .models import (
     AgentMessage,
     AgentRun,
@@ -20,9 +21,14 @@ from .models import (
     EngagementPlan,
     MessageRoute,
     OrchestrationDecision,
+    ProviderHealth,
+    ProviderRoute,
+    SecretAccessAudit,
+    SecretCredential,
 )
 from .serializers import (
     AgentMessageCreateSerializer,
+    AgentMessageReplySerializer,
     AgentMessageSerializer,
     AgentRunCancelSerializer,
     AgentRunSerializer,
@@ -32,10 +38,27 @@ from .serializers import (
     EngagementPlanCreateSerializer,
     EngagementPlanSerializer,
     MessageRouteSerializer,
+    ModelPolicySerializer,
     OrchestrationDecisionSerializer,
+    ProviderHealthSerializer,
+    ProviderRouteSerializer,
+    SecretAccessAuditSerializer,
+    SecretCredentialCreateSerializer,
+    SecretCredentialRotateSerializer,
+    SecretCredentialSerializer,
+    SecretCredentialUpdateSerializer,
+    SecretCredentialValidateSerializer,
 )
-from .services import message_to_dict, record_agent_message
-from django.db.models import Prefetch
+from . import services as agent_services
+from .services import (
+    ACTIONABLE_MESSAGE_TYPES,
+    mark_message_read,
+    message_to_dict,
+    record_agent_message,
+    record_human_reply,
+    unread_count_for_user,
+)
+from django.db.models import Prefetch, Q
 
 
 class AgentMessageViewSet(
@@ -66,7 +89,9 @@ class AgentMessageViewSet(
                     queryset=MessageRoute.objects.select_related("task").order_by(
                         "created_at", "id"
                     ),
-                )
+                ),
+                "replies",
+                "inbox_states",
             )
             .order_by("-created_at", "-id")
         )
@@ -75,6 +100,8 @@ class AgentMessageViewSet(
             queryset = queryset.filter(message_type=params["message_type"])
         if params.get("task"):
             queryset = queryset.filter(task_id=params["task"])
+        if params.get("finding"):
+            queryset = queryset.filter(finding_id=params["finding"])
         if params.get("recipient_type"):
             queryset = queryset.filter(recipient_type=params["recipient_type"])
         if params.get("recipient_role"):
@@ -83,7 +110,51 @@ class AgentMessageViewSet(
             queryset = queryset.filter(thread_id=params["thread_id"])
         if params.get("agent_run"):
             queryset = queryset.filter(agent_run_id=params["agent_run"])
+        if params.get("parent_message"):
+            queryset = queryset.filter(parent_message_id=params["parent_message"])
+        in_inbox = self.action == "inbox" or str(
+            params.get("inbox", "")
+        ).lower() in ("1", "true", "yes")
+        if in_inbox:
+            queryset = queryset.filter(
+                message_type__in=ACTIONABLE_MESSAGE_TYPES
+            ).exclude(sender_type=AgentMessage.SenderType.HUMAN)
+            read_filter = (params.get("status") or params.get("read") or "").lower()
+            user = self.request.user
+            if read_filter in ("unread", "false", "0"):
+                queryset = queryset.exclude(
+                    Q(inbox_states__user=user, inbox_states__read_at__isnull=False)
+                )
+            elif read_filter in ("read", "true", "1"):
+                queryset = queryset.filter(
+                    inbox_states__user=user,
+                    inbox_states__read_at__isnull=False,
+                )
+        elif params.get("read"):
+            read_filter = str(params["read"]).lower()
+            user = self.request.user
+            if read_filter in ("true", "1", "read"):
+                queryset = queryset.filter(
+                    inbox_states__user=user,
+                    inbox_states__read_at__isnull=False,
+                )
+            elif read_filter in ("false", "0", "unread"):
+                queryset = queryset.exclude(
+                    Q(inbox_states__user=user, inbox_states__read_at__isnull=False)
+                )
         return queryset
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        if isinstance(response.data, dict) and self.engagement is not None:
+            response.data["unread_count"] = unread_count_for_user(
+                engagement=self.engagement, user=request.user
+            )
+        return response
+
+    def inbox(self, request, *args, **kwargs):
+        self.action = "inbox"
+        return self.list(request, *args, **kwargs)
 
     def create(self, request, *args, **kwargs):
         input_serializer = AgentMessageCreateSerializer(data=request.data)
@@ -94,6 +165,16 @@ class AgentMessageViewSet(
             task = self.engagement.tasks.filter(pk=data["task_id"]).first()
             if task is None:
                 raise ValidationError({"task_id": "Task was not found in this engagement."})
+        finding_id = data.get("finding_id")
+        if finding_id:
+            from apps.findings.models import Finding
+
+            if not Finding.objects.filter(
+                pk=finding_id, engagement=self.engagement
+            ).exists():
+                raise ValidationError(
+                    {"finding_id": "Finding was not found in this engagement."}
+                )
         parent = None
         if data.get("parent_message_id"):
             parent = self.engagement.agent_messages.filter(
@@ -110,7 +191,7 @@ class AgentMessageViewSet(
                 payload=data["payload"],
                 schema_version=data["schema_version"],
                 task=task,
-                finding_id=data.get("finding_id"),
+                finding_id=finding_id,
                 sender_type=AgentMessage.SenderType.HUMAN,
                 sender_actor=request.user,
                 sender_name=request.user.get_username(),
@@ -130,6 +211,66 @@ class AgentMessageViewSet(
             AgentMessageSerializer(message).data, status=status.HTTP_201_CREATED
         )
 
+    def reply(self, request, *args, **kwargs):
+        message = self.get_object()
+        serializer = AgentMessageReplySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        reply = record_human_reply(
+            parent=message,
+            actor=request.user,
+            payload=data["payload"],
+            message_type=data.get("message_type") or None,
+            idempotency_key=data.get("idempotency_key") or None,
+            rationale=data.get("rationale") or "",
+        )
+        reply = self.get_queryset().get(pk=reply.pk)
+        return Response(
+            AgentMessageSerializer(reply, context=self.get_serializer_context()).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    def mark_read(self, request, *args, **kwargs):
+        message = self.get_object()
+        state = mark_message_read(message=message, user=request.user, read=True)
+        return Response(
+            {
+                "message_id": str(message.id),
+                "is_read": True,
+                "read_at": state.read_at.isoformat() if state.read_at else None,
+            }
+        )
+
+    def mark_unread(self, request, *args, **kwargs):
+        message = self.get_object()
+        state = mark_message_read(message=message, user=request.user, read=False)
+        return Response(
+            {
+                "message_id": str(message.id),
+                "is_read": False,
+                "read_at": None if state.read_at is None else state.read_at.isoformat(),
+            }
+        )
+
+    def thread(self, request, *args, **kwargs):
+        message = self.get_object()
+        queryset = self.get_queryset()
+        thread_key = message.thread_id or str(message.id)
+        thread_messages = queryset.filter(
+            Q(pk=message.pk)
+            | Q(thread_id=thread_key)
+            | Q(parent_message_id=message.pk)
+            | Q(parent_message__parent_message_id=message.pk)
+        ).order_by("created_at", "id")
+        return Response(
+            {
+                "root_message_id": str(message.id),
+                "thread_id": message.thread_id or str(message.id),
+                "messages": AgentMessageSerializer(
+                    thread_messages, many=True, context=self.get_serializer_context()
+                ).data,
+            }
+        )
 
 class MessageRouteViewSet(EngagementChildMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only routing log for structured collaboration messages (#30)."""
@@ -429,3 +570,258 @@ class ConflictViewSet(EngagementChildMixin, viewsets.ReadOnlyModelViewSet):
         )
         conflict = self.get_queryset().get(pk=conflict.pk)
         return Response(ConflictSerializer(conflict).data)
+
+
+class ProviderRouteViewSet(viewsets.ModelViewSet):
+    """Global provider/model routing rules matched by agent role or tier (#28)."""
+
+    queryset = ProviderRoute.objects.all().order_by("priority", "created_at", "id")
+    serializer_class = ProviderRouteSerializer
+    permission_classes = [IsAuthenticated]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            user = request.user
+            if not (getattr(user, "is_staff", False) or getattr(user, "is_superuser", False)):
+                raise PermissionDenied(
+                    "Only platform administrators may modify provider routing rules."
+                )
+
+
+class ProviderHealthViewSet(viewsets.ReadOnlyModelViewSet):
+    """Observed provider/model health for routing visibility (#28)."""
+
+    serializer_class = ProviderHealthSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        queryset = ProviderHealth.objects.all().order_by("provider", "model")
+        params = self.request.query_params
+        for key in ("provider", "status"):
+            if params.get(key):
+                queryset = queryset.filter(**{key: params[key]})
+        return queryset
+
+
+class EngagementModelPolicyView(APIView):
+    """Read or update explicit per-engagement model/routing policy (#28)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def _engagement(self, request, engagement_slug):
+        from apps.accounts.permissions import accessible_engagements
+
+        return get_object_or_404(
+            accessible_engagements(request.user), slug=engagement_slug
+        )
+
+    def get(self, request, engagement_slug):
+        engagement = self._engagement(request, engagement_slug)
+        if not has_engagement_access(request.user, engagement):
+            raise PermissionDenied("You do not have access to this engagement.")
+        return Response(
+            {
+                "engagement_id": str(engagement.id),
+                "model_policy": engagement.model_policy or {},
+            }
+        )
+
+    def put(self, request, engagement_slug):
+        return self._update(request, engagement_slug)
+
+    def post(self, request, engagement_slug):
+        return self._update(request, engagement_slug)
+
+    def _update(self, request, engagement_slug):
+        engagement = self._engagement(request, engagement_slug)
+        if not can_manage_engagement(request.user, engagement):
+            raise PermissionDenied(
+                "Only engagement leads may configure the model routing policy."
+            )
+        serializer = ModelPolicySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        provider_routing.update_model_policy(
+            engagement=engagement,
+            actor=request.user,
+            policy=data["model_policy"],
+            rationale=data.get("rationale", ""),
+        )
+        engagement.refresh_from_db(fields=["model_policy"])
+        return Response(
+            {
+                "engagement_id": str(engagement.id),
+                "model_policy": engagement.model_policy or {},
+            }
+        )
+
+
+class SecretCredentialViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    EngagementChildMixin,
+    viewsets.GenericViewSet,
+):
+    """Engagement-scoped non-secret credential references (#31)."""
+
+    serializer_class = SecretCredentialSerializer
+    permission_classes = [IsAuthenticated]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not (
+            can_manage_tasks(request.user, self.engagement)
+            or can_manage_engagement(request.user, self.engagement)
+        ):
+            raise PermissionDenied(
+                "Only engagement leads and operators may manage secret credentials."
+            )
+
+    def get_queryset(self):
+        queryset = (
+            SecretCredential.objects.filter(engagement=self.engagement)
+            .select_related("created_by", "engagement")
+            .order_by("-created_at", "-id")
+        )
+        params = self.request.query_params
+        for key in ("provider", "backend", "status"):
+            if params.get(key):
+                queryset = queryset.filter(**{key: params[key]})
+        return queryset
+
+    def create(self, request, *args, **kwargs):
+        serializer = SecretCredentialCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        try:
+            credential = secret_services.register_credential(
+                engagement=self.engagement,
+                actor=request.user,
+                correlation_id=str(request.headers.get("X-Correlation-ID", ""))[:64],
+                **data,
+            )
+        except Exception as exc:
+            from django.db import IntegrityError
+
+            if isinstance(exc, IntegrityError):
+                raise ValidationError(
+                    {"name": "A credential with this provider and name already exists."}
+                ) from exc
+            raise
+        credential = self.get_queryset().get(pk=credential.pk)
+        return Response(
+            SecretCredentialSerializer(
+                credential, context=self.get_serializer_context()
+            ).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    def update(self, request, *args, **kwargs):
+        credential = self.get_object()
+        serializer = SecretCredentialUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        rationale = data.pop("rationale", "")
+        credential = secret_services.update_credential(
+            credential=credential,
+            actor=request.user,
+            updates=data,
+            rationale=rationale,
+        )
+        credential = self.get_queryset().get(pk=credential.pk)
+        return Response(
+            SecretCredentialSerializer(
+                credential, context=self.get_serializer_context()
+            ).data
+        )
+
+    def partial_update(self, request, *args, **kwargs):
+        return self.update(request, *args, **kwargs)
+
+    def validate_credential(self, request, *args, **kwargs):
+        credential = self.get_object()
+        serializer = SecretCredentialValidateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        credential = secret_services.validate_credential(
+            credential=credential,
+            actor=request.user,
+            correlation_id=str(request.headers.get("X-Correlation-ID", ""))[:64],
+        )
+        credential = self.get_queryset().get(pk=credential.pk)
+        return Response(
+            SecretCredentialSerializer(
+                credential, context=self.get_serializer_context()
+            ).data
+        )
+
+    def rotate(self, request, *args, **kwargs):
+        credential = self.get_object()
+        serializer = SecretCredentialRotateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        rationale = data.pop("rationale", "")
+        credential = secret_services.rotate_credential(
+            credential=credential,
+            actor=request.user,
+            new_secret_ref=data.get("new_secret_ref", ""),
+            options=data.get("options") or None,
+            rationale=rationale,
+            correlation_id=str(request.headers.get("X-Correlation-ID", ""))[:64],
+        )
+        credential = self.get_queryset().get(pk=credential.pk)
+        return Response(
+            SecretCredentialSerializer(
+                credential, context=self.get_serializer_context()
+            ).data
+        )
+
+    def revoke(self, request, *args, **kwargs):
+        credential = self.get_object()
+        serializer = SecretCredentialValidateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        credential = secret_services.revoke_credential(
+            credential=credential,
+            actor=request.user,
+            rationale=serializer.validated_data.get("rationale", ""),
+            correlation_id=str(request.headers.get("X-Correlation-ID", ""))[:64],
+        )
+        credential = self.get_queryset().get(pk=credential.pk)
+        return Response(
+            SecretCredentialSerializer(
+                credential, context=self.get_serializer_context()
+            ).data
+        )
+
+
+class SecretAccessAuditViewSet(
+    EngagementChildMixin, viewsets.ReadOnlyModelViewSet
+):
+    """Sanitized secret access/rotation audit history (#31)."""
+
+    serializer_class = SecretAccessAuditSerializer
+    permission_classes = [IsAuthenticated]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        from apps.accounts.permissions import can_read_audit
+
+        if not can_read_audit(request.user, self.engagement):
+            raise PermissionDenied("You do not have access to engagement audit history.")
+
+    def get_queryset(self):
+        queryset = self.engagement.secret_access_audits.select_related(
+            "credential", "actor", "engagement"
+        ).order_by("-created_at", "-id")
+        params = self.request.query_params
+        for key in ("provider", "backend", "action", "credential"):
+            if params.get(key):
+                queryset = queryset.filter(**{key: params[key]})
+        success = params.get("success")
+        if success is not None and success != "":
+            queryset = queryset.filter(
+                success=str(success).lower() in ("1", "true", "yes")
+            )
+        return queryset

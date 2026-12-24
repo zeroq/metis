@@ -172,6 +172,22 @@ export function EngagementDetailPage() {
             <Link
               to={`/engagements/${encodeURIComponent(
                 engagementQuery.data.slug,
+              )}/inbox`}
+              className={buttonClassName("secondary")}
+            >
+              Human inbox
+            </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
+              )}/agent-config`}
+              className={buttonClassName("secondary")}
+            >
+              Provider &amp; secrets
+            </Link>
+            <Link
+              to={`/engagements/${encodeURIComponent(
+                engagementQuery.data.slug,
               )}/reports`}
               className={buttonClassName("secondary")}
             >
