@@ -1,8 +1,8 @@
 id: httpx
-version: 1.3.0
+version: 1.4.0
 name: HTTPX Web Prober
 kind: cli
-description: Probes in-scope HTTP/HTTPS endpoints for status codes, titles, and tech headers.
+description: Probes in-scope HTTP/HTTPS endpoints for status codes, titles, headers, technologies, TLS, and bounded redirects in a pinned isolated adapter.
 requires_scope_check: true
 requires_approval: false
 execution:
@@ -12,6 +12,13 @@ execution:
     - -json
     - -status-code
     - -title
+    - -web-server
+    - -tech-detect
+    - -tls-grab
+    - -follow-redirects
+    - -max-redirects
+    - "3"
+    - -location
   target_flag: -u
   allowed_args:
     - flag: -rate-limit
@@ -19,7 +26,19 @@ execution:
         type: integer
         minimum: 1
         maximum: 150
-  isolation: local
+    - flag: -threads
+      value:
+        type: integer
+        minimum: 1
+        maximum: 10
+    - flag: -timeout
+      value:
+        type: integer
+        minimum: 1
+        maximum: 30
+  isolation: docker
+  container_image: metis/recon-httpx:1.4.0
+  container_network: bridge
   env_allowlist: []
   timeout_seconds: 120
   max_output_bytes: 1048576

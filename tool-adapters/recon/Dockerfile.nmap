@@ -1,0 +1,6 @@
+# Pinned nmap base; clear the upstream entrypoint so the manifest command
+# `nmap ...` is invoked exactly and stays manifest-allowlisted.
+FROM instrumentisto/nmap:7.95@sha256:3cca6ece8de5a571c956022ec6c2cf343da8c4416fa36e1891e8c33623cfc845
+ENV HOME=/tmp
+ENTRYPOINT []
+USER 65534:65534

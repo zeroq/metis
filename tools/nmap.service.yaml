@@ -1,0 +1,35 @@
+id: nmap.service
+version: 1.0.0
+name: Nmap Service Version Probe
+kind: cli
+description: Broader active port and service/version fingerprint scan. Explicit human approval is required per action.
+requires_scope_check: true
+requires_approval: true
+execution:
+  command:
+    - nmap
+    - -sT
+    - -sV
+    - -T3
+    - -Pn
+    - -n
+    - --version-light
+    - -oX
+    - "-"
+  allowed_args:
+    - flag: --top-ports
+      value:
+        type: integer
+        minimum: 1
+        maximum: 1000
+    - flag: --version-intensity
+      value:
+        type: integer
+        minimum: 0
+        maximum: 2
+  isolation: docker
+  container_image: metis/recon-nmap:1.3.0
+  container_network: bridge
+  env_allowlist: []
+  timeout_seconds: 180
+  max_output_bytes: 1048576

@@ -1,0 +1,918 @@
+"""Deterministic normalizers for versioned recon tool output (#57).
+
+Tool output is untrusted data. Parsers never evaluate code, shell out, or load
+external entities. They tolerate invalid/partial lines, truncated output, and
+non-zero exits so a run records limitations instead of crashing. Every record
+is normalized and, when a ScopeValidator is supplied, filtered against the
+engagement's approved scope before it can become an observation.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import xml.etree.ElementTree as ET
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+try:
+    from .network_policy import safety_block_reason
+except ImportError:  # pragma: no cover - direct module loading in tests
+    safety_block_reason = None
+
+PARSER_VERSION = "1.0.0"
+MAX_RECORDS = 500
+MAX_REDIRECT_HOPS = 5
+MAX_TEXT = 500
+
+SUPPORTED_TOOL_IDS = frozenset(
+    {
+        "dns.lookup",
+        "subdomain.discover",
+        "nmap",
+        "nmap.service",
+        "tls.inspect",
+        "httpx",
+        "http.surface",
+    }
+)
+
+_HOST_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]{1,253}$")
+_DNS_LINE_RE = re.compile(
+    r"^(?P<name>\S+?)\.?\s+(?:\d+\s+)?(?:IN\s+)?"
+    r"(?P<type>A|AAAA|CNAME|MX|NS|TXT|SOA|SRV)\s+(?P<value>.+)$",
+    re.IGNORECASE,
+)
+_TEXT_PORT_RE = re.compile(
+    r"^(?P<host>\S+?)(?::|(?:\s+))(?P<port>\d{1,5})/(?P<proto>tcp|udp)\s+"
+    r"(?P<state>open\|filtered|open|filtered|closed)(?:\s+(?P<service>\S+))?",
+    re.IGNORECASE,
+)
+_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+
+
+def _text(value: Any, limit: int = MAX_TEXT) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        try:
+            value = json.dumps(value, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            value = str(value)
+    cleaned = "".join(
+        ch for ch in str(value) if ch == "\t" or ord(ch) >= 32 and ord(ch) != 127
+    ).strip()
+    if limit and len(cleaned) > limit:
+        return cleaned[: max(0, limit - 1)] + "…"
+    return cleaned
+
+
+def _int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _local_name(tag: Any) -> str:
+    return str(tag).rsplit("}", 1)[-1].lower()
+
+
+def _scope_allows(scope_validator, value: str) -> bool:
+    if safety_block_reason is not None and safety_block_reason(value):
+        return False
+    if scope_validator is None:
+        return True
+    try:
+        return bool(scope_validator.evaluate_target(value).allowed)
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def _reject(rejected: list[dict], value: str, reason: str) -> None:
+    if len(rejected) >= 100:
+        return
+    rejected.append({"target": _text(value, 300), "reason": _text(reason, 300)})
+
+
+def _json_documents(
+    text: str,
+) -> tuple[list[Any], list[str]]:
+    """Parse a full JSON document or newline-delimited JSON values."""
+    stripped = text.strip()
+    if not stripped:
+        return [], []
+    try:
+        parsed = json.loads(stripped)
+    except (json.JSONDecodeError, ValueError):
+        parsed = None
+    else:
+        if isinstance(parsed, list):
+            return parsed, []
+        return [parsed], []
+
+    documents: list[Any] = []
+    errors: list[str] = []
+    for line_number, line in enumerate(stripped.splitlines(), start=1):
+        clean = line.strip()
+        if not clean:
+            continue
+        try:
+            documents.append(json.loads(clean))
+        except (json.JSONDecodeError, ValueError):
+            if len(errors) < 20:
+                errors.append(f"invalid JSON on line {line_number}")
+    if not documents:
+        # Pure text output is handled by each parser's text fallback rather
+        # than reported as malformed JSON.
+        return [], []
+    return documents, errors
+
+
+def _string_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [
+            _text(item, 200)
+            for item in value
+            if item is not None and _text(item, 200)
+        ]
+    return []
+
+
+# ------------------------------------------------------------------ parsers
+
+
+def _parse_dns(stdout: str, targets: list[str], scope_validator):
+    records: list[dict] = []
+    warnings: list[str] = []
+    rejected: list[dict] = []
+    documents, errors = _json_documents(stdout)
+    warnings.extend(errors)
+
+    def emit(name: str, record_type: str, value: str) -> None:
+        host = _text(name, 253).lower().rstrip(".")
+        value = _text(value, 300)
+        rtype = _text(record_type or "A", 16).upper()
+        if not host or not value:
+            warnings.append("skipped incomplete DNS record")
+            return
+        if not _scope_allows(scope_validator, host):
+            _reject(rejected, host, "DNS record target is outside approved scope.")
+            return
+        record = {
+            "record_type": "dns",
+            "host": host,
+            "name": host,
+            "query_type": rtype,
+            "value": value,
+            "target": host,
+            "summary": f"DNS {rtype} record for {host}: {value}",
+        }
+        if len(record["summary"]) > 400:
+            record["summary"] = record["summary"][:399] + "…"
+        records.append(record)
+
+    flattened: list[Any] = []
+    for document in documents:
+        if isinstance(document, dict) and isinstance(document.get("records"), list):
+            flattened.extend(document["records"])
+        elif isinstance(document, dict) and isinstance(document.get("answers"), list):
+            flattened.extend(document["answers"])
+        else:
+            flattened.append(document)
+
+    if flattened:
+        for item in flattened:
+            if isinstance(item, str):
+                host = targets[0] if targets else ""
+                emit(host, "A", item)
+                continue
+            if not isinstance(item, dict):
+                warnings.append("skipped non-object DNS record")
+                continue
+            name = (
+                item.get("name")
+                or item.get("host")
+                or item.get("query")
+                or (targets[0] if targets else "")
+            )
+            rtype = item.get("type") or item.get("record_type") or "A"
+            values = (
+                item.get("values")
+                or item.get("addresses")
+                or (item.get("value") if isinstance(item.get("value"), list) else None)
+            )
+            if isinstance(values, list):
+                for value in values:
+                    emit(str(name), str(rtype), str(value))
+                continue
+            value = (
+                item.get("value")
+                or item.get("data")
+                or item.get("address")
+                or item.get("target")
+            )
+            if value is None:
+                warnings.append("skipped DNS record without value")
+                continue
+            emit(str(name), str(rtype), str(value))
+        return records, warnings, rejected
+
+    # Text fallback: dig-style lines and +short output.
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(";"):
+            continue
+        match = _DNS_LINE_RE.match(line)
+        if match:
+            emit(match.group("name"), match.group("type"), match.group("value"))
+            continue
+        host = targets[0] if targets else ""
+        if not host:
+            warnings.append("skipped DNS text line without target context")
+            continue
+        token = line.split()[0]
+        if _IPV4_RE.match(token) or ":" in token:
+            emit(host, "AAAA" if ":" in token else "A", token)
+        else:
+            emit(host, "CNAME", line)
+    return records, warnings, rejected
+
+
+def _parse_subdomains(stdout: str, targets: list[str], scope_validator):
+    records: list[dict] = []
+    warnings: list[str] = []
+    rejected: list[dict] = []
+    documents, errors = _json_documents(stdout)
+    warnings.extend(errors)
+
+    items: list[Any] = []
+    for document in documents:
+        if isinstance(document, dict):
+            found = False
+            for key in ("subdomains", "hosts", "results", "candidates"):
+                if isinstance(document.get(key), list):
+                    items.extend(document[key])
+                    found = True
+            if not found:
+                items.append(document)
+        elif isinstance(document, list):
+            items.extend(document)
+        else:
+            items.append(document)
+
+    if not documents:
+        for raw_line in stdout.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            token = line.split()[0].split(",", 1)[0]
+            if _HOST_RE.match(token):
+                items.append({"host": token})
+            else:
+                warnings.append("skipped invalid subdomain line")
+
+    for item in items:
+        if isinstance(item, str):
+            host = item
+            source = "wordlist"
+        elif isinstance(item, dict):
+            host = item.get("host") or item.get("name") or item.get("subdomain")
+            source = item.get("source") or item.get("wordlist") or "wordlist"
+            if not host:
+                warnings.append("skipped subdomain item without host")
+                continue
+        else:
+            warnings.append("skipped non-object subdomain item")
+            continue
+        host = _text(host, 253).lower().rstrip(".")
+        if not host or not _HOST_RE.match(host):
+            warnings.append("skipped invalid subdomain host")
+            continue
+        if not _scope_allows(scope_validator, host):
+            _reject(rejected, host, "Discovered hostname is outside approved scope.")
+            continue
+        records.append(
+            {
+                "record_type": "subdomain",
+                "host": host,
+                "subdomain": host,
+                "name": host,
+                "target": host,
+                "source": _text(source, 80),
+                "summary": f"Discovered subdomain {host} (source: {_text(source, 80)}).",
+            }
+        )
+    return records, warnings, rejected
+
+
+def _parse_nmap_host(host_el, scope_validator, rejected, warnings):
+    records: list[dict] = []
+    addresses: list[str] = []
+    for address in host_el:
+        if _local_name(address.tag) != "address":
+            continue
+        value = _text(address.attrib.get("addr"), 120)
+        if value:
+            addresses.append(value)
+    hostname = ""
+    for node in host_el.iter():
+        if _local_name(node.tag) == "hostname" and node.attrib.get("name"):
+            hostname = _text(node.attrib.get("name"), 253).lower().rstrip(".")
+            break
+    primary = hostname or (addresses[0] if addresses else "")
+    if not primary:
+        warnings.append("skipped nmap host without address or hostname")
+        return records
+    if not _scope_allows(scope_validator, primary):
+        if addresses and _scope_allows(scope_validator, addresses[0]):
+            primary = addresses[0]
+        else:
+            _reject(rejected, primary, "Nmap host is outside approved scope.")
+            return records
+
+    ports_seen = 0
+    for port in host_el.iter():
+        if _local_name(port.tag) != "port":
+            continue
+        port_id = _int(port.attrib.get("portid"))
+        protocol = _text(port.attrib.get("protocol") or "tcp", 8).lower()
+        if port_id is None or not 1 <= port_id <= 65535:
+            warnings.append("skipped nmap port with invalid portid")
+            continue
+        state = "open"
+        service_info: dict[str, str] = {}
+        for child in port:
+            if _local_name(child.tag) == "state":
+                state = _text(child.attrib.get("state") or "open", 24).lower()
+            elif _local_name(child.tag) == "service":
+                for key in ("name", "product", "version", "extrainfo", "tunnel", "method"):
+                    value = _text(child.attrib.get(key), 160)
+                    if value:
+                        service_info[key] = value
+        if state == "closed":
+            continue
+        ports_seen += 1
+        service_label = service_info.get("name", "")
+        summary = f"Port {port_id}/{protocol} {state} on {primary}"
+        if service_label:
+            summary += f" ({service_label}"
+            for key in ("product", "version"):
+                if service_info.get(key):
+                    summary += f" {service_info[key]}"
+            summary += ")"
+        records.append(
+            {
+                "record_type": "port",
+                "host": primary,
+                "target": primary,
+                "addresses": addresses[:8],
+                "port": port_id,
+                "protocol": protocol,
+                "state": state,
+                "service": service_info,
+                "summary": _text(summary + ".", 400),
+            }
+        )
+        if ports_seen >= MAX_RECORDS:
+            break
+    return records
+
+
+def _parse_nmap(stdout: str, targets: list[str], scope_validator):
+    records: list[dict] = []
+    warnings: list[str] = []
+    rejected: list[dict] = []
+    text = stdout.strip()
+    if not text:
+        return records, warnings, rejected
+
+    if "<" in text:
+        if re.search(r"<!ENTITY", text, flags=re.IGNORECASE) or re.search(
+            r"<!DOCTYPE[^>]*\[", text, flags=re.IGNORECASE | re.DOTALL
+        ):
+            warnings.append("rejected XML with DTD/entity declarations")
+            return records, warnings, rejected
+        try:
+            root = ET.fromstring(text)
+            hosts = [node for node in root.iter() if _local_name(node.tag) == "host"]
+        except ET.ParseError:
+            hosts = []
+            for chunk in re.findall(r"<host\b.*?</host>", text, flags=re.DOTALL | re.IGNORECASE):
+                try:
+                    hosts.append(ET.fromstring(chunk))
+                except ET.ParseError:
+                    continue
+            if hosts:
+                warnings.append("recovered partial nmap XML host elements")
+            else:
+                warnings.append("could not parse nmap XML output")
+                return records, warnings, rejected
+        for host_el in hosts:
+            records.extend(
+                _parse_nmap_host(host_el, scope_validator, rejected, warnings)
+            )
+        return records, warnings, rejected
+
+    # Plain-text fallback ("host:port/proto open service" or host port/proto).
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = _TEXT_PORT_RE.match(line)
+        if not match:
+            warnings.append("skipped unrecognized nmap text line")
+            continue
+        host = match.group("host").lower().rstrip(".")
+        port = int(match.group("port"))
+        if not _scope_allows(scope_validator, host):
+            _reject(rejected, host, "Nmap host is outside approved scope.")
+            continue
+        state = match.group("state")
+        service = match.group("service") or ""
+        records.append(
+            {
+                "record_type": "port",
+                "host": host,
+                "target": host,
+                "port": port,
+                "protocol": match.group("proto").lower(),
+                "state": state,
+                "service": {"name": service} if service else {},
+                "summary": _text(
+                    f"Port {port}/{match.group('proto').lower()} {state} on {host}"
+                    + (f" ({service})" if service else "")
+                    + ".",
+                    400,
+                ),
+            }
+        )
+    return records, warnings, rejected
+
+
+def _parse_tls(stdout: str, targets: list[str], scope_validator):
+    records: list[dict] = []
+    warnings: list[str] = []
+    rejected: list[dict] = []
+    documents, errors = _json_documents(stdout)
+    warnings.extend(errors)
+    if not documents:
+        # key: value / key=value text fallback (openssl-like).
+        text_doc: dict[str, Any] = {}
+        text_cert: dict[str, Any] = {}
+        sans: list[str] = []
+        for raw_line in stdout.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if "=" in line:
+                key, _, value = line.partition("=")
+            elif ":" in line:
+                key, _, value = line.partition(":")
+            else:
+                warnings.append("skipped unrecognized TLS text line")
+                continue
+            key_norm = re.sub(r"[^a-z0-9]+", "_", key.strip().lower()).strip("_")
+            value = value.strip()
+            if not key_norm or not value:
+                warnings.append("skipped unrecognized TLS text line")
+                continue
+            if key_norm in {
+                "subject",
+                "issuer",
+                "serial",
+                "serial_number",
+                "not_before",
+                "not_after",
+                "valid_from",
+                "valid_to",
+                "fingerprint_sha256",
+                "sha256",
+            }:
+                text_cert[key_norm] = value
+            elif key_norm in {
+                "san",
+                "sans",
+                "dns_names",
+                "subject_alt_name",
+                "subject_alt_names",
+            }:
+                sans.extend(
+                    part.strip()
+                    for part in re.split(r"[, ]+", value)
+                    if part.strip()
+                )
+            elif key_norm == "ssl_version":
+                text_doc["protocol"] = value
+            elif key_norm in {"protocol", "tls_version", "cipher", "cipher_suite"}:
+                text_doc["cipher" if key_norm == "cipher_suite" else key_norm] = value
+            elif key_norm in {"host", "hostname"}:
+                text_doc["host"] = value
+            elif key_norm == "port":
+                text_doc["port"] = value
+            else:
+                warnings.append("skipped unrecognized TLS text line")
+        if sans:
+            text_cert["sans"] = sans
+        if text_cert:
+            text_doc["certificate"] = text_cert
+        if text_doc:
+            documents.append(text_doc)
+    for document in documents:
+        if not isinstance(document, dict):
+            warnings.append("skipped non-object TLS output")
+            continue
+        cert = document.get("certificate")
+        if not isinstance(cert, dict):
+            cert = document
+        host = (
+            document.get("host")
+            or document.get("name")
+            or document.get("target")
+            or (targets[0] if targets else "")
+        )
+        host = _text(host, 253).lower().rstrip(".")
+        if host and "://" in host:
+            host = urlparse(host).hostname or ""
+        port = _int(document.get("port")) or 443
+        if not host:
+            warnings.append("skipped TLS record without host")
+            continue
+        if not _scope_allows(scope_validator, host):
+            _reject(rejected, host, "TLS target is outside approved scope.")
+            continue
+        normalized_cert: dict[str, Any] = {}
+        for key in (
+            "subject",
+            "issuer",
+            "serial",
+            "serial_number",
+            "not_before",
+            "not_after",
+            "valid_from",
+            "valid_to",
+            "fingerprint_sha256",
+            "sha256",
+            "sans",
+            "san",
+            "dns_names",
+        ):
+            value = cert.get(key)
+            if value is None:
+                continue
+            if key in ("sans", "san", "dns_names"):
+                normalized_cert["sans"] = _string_list(value)[:100]
+            else:
+                normalized_cert[key] = _text(value, 300)
+        normalized: dict[str, Any] = {
+            "record_type": "tls",
+            "host": host,
+            "target": host,
+            "port": port,
+            "certificate": normalized_cert,
+        }
+        for key in ("tls_version", "cipher", "protocol"):
+            value = document.get(key)
+            if value is not None:
+                normalized[key] = _text(value, 120)
+        if not normalized_cert and not any(
+            key in normalized for key in ("tls_version", "cipher", "protocol")
+        ):
+            warnings.append("skipped TLS record without certificate metadata")
+            continue
+        subject = normalized_cert.get("subject", "")
+        issuer = normalized_cert.get("issuer", "")
+        expires = normalized_cert.get("not_after") or normalized_cert.get(
+            "valid_to", ""
+        )
+        summary = f"TLS certificate for {host}:{port}"
+        if subject:
+            summary += f" subject={_text(subject, 120)}"
+        if issuer:
+            summary += f" issuer={_text(issuer, 120)}"
+        if expires:
+            summary += f" expires={_text(expires, 60)}"
+        normalized["summary"] = _text(summary + ".", 400)
+        records.append(normalized)
+    return records, warnings, rejected
+
+
+def _normalize_headers(value: Any) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if isinstance(value, dict):
+        for index, (key, item) in enumerate(value.items()):
+            if index >= 50:
+                break
+            key_text = _text(key, 80).lower()
+            if key_text:
+                headers[key_text] = _text(item, 400)
+    elif isinstance(value, list):
+        for item in value[:50]:
+            if isinstance(item, str) and ":" in item:
+                key, _, val = item.partition(":")
+                key_text = _text(key, 80).lower()
+                if key_text:
+                    headers[key_text] = _text(val, 400)
+            elif isinstance(item, dict):
+                key_text = _text(item.get("name") or item.get("key"), 80).lower()
+                if key_text:
+                    headers[key_text] = _text(
+                        item.get("value", item.get("values")), 400
+                    )
+    return headers
+
+
+def _normalize_tls_value(value: Any) -> Any:
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, dict):
+        return {
+            _text(key, 80): (
+                _string_list(item)[:30]
+                if isinstance(item, list)
+                else _text(item, 300)
+                if isinstance(item, (str, int, float))
+                else _normalize_tls_value(item)
+            )
+            for key, item in list(value.items())[:50]
+        }
+    if isinstance(value, list):
+        return _string_list(value)[:30]
+    return _text(value, 300)
+
+
+def _parse_http(stdout: str, targets: list[str], scope_validator):
+    records: list[dict] = []
+    warnings: list[str] = []
+    rejected: list[dict] = []
+    documents, errors = _json_documents(stdout)
+    warnings.extend(errors)
+    items: list[Any] = []
+    for document in documents:
+        if isinstance(document, list):
+            items.extend(document)
+        elif isinstance(document, dict) and isinstance(document.get("results"), list):
+            items.extend(document["results"])
+        else:
+            items.append(document)
+
+    for item in items:
+        if not isinstance(item, dict):
+            warnings.append("skipped non-object HTTP result")
+            continue
+        url = _text(item.get("url") or item.get("endpoint"), 1000)
+        if not url.startswith(("http://", "https://")):
+            warnings.append("skipped HTTP result without http(s) URL")
+            continue
+        parsed = urlparse(url)
+        if not parsed.hostname:
+            warnings.append("skipped HTTP result with invalid URL")
+            continue
+        if not _scope_allows(scope_validator, url):
+            _reject(rejected, url, "HTTP result URL is outside approved scope.")
+            continue
+        headers = _normalize_headers(item.get("headers") or item.get("header"))
+        server = _text(
+            item.get("server") or item.get("web_server") or headers.get("server"),
+            200,
+        )
+        if server and "server" not in headers:
+            headers["server"] = server
+        technologies = _string_list(
+            item.get("technologies")
+            or item.get("tech")
+            or item.get("technology")
+            or item.get("technology_hints")
+        )[:50]
+        status_code = _int(
+            item.get(
+                "status_code",
+                item.get("status-code", item.get("status")),
+            )
+        )
+        title = _text(item.get("title"), 300)
+        tls = _normalize_tls_value(item.get("tls") or item.get("tls_data"))
+        if tls is None and parsed.scheme == "https":
+            tls = {"enabled": True}
+
+        redirect_chain: list[str] = []
+        raw_redirects = (
+            item.get("redirect_chain")
+            or item.get("redirects")
+            or item.get("chain")
+            or []
+        )
+        if isinstance(raw_redirects, str):
+            raw_redirects = [raw_redirects]
+        if not isinstance(raw_redirects, list):
+            raw_redirects = []
+        if item.get("location"):
+            raw_redirects = [*raw_redirects, item.get("location")]
+        elif headers.get("location"):
+            raw_redirects = [*raw_redirects, headers["location"]]
+        for raw_redirect in raw_redirects[:MAX_REDIRECT_HOPS]:
+            if isinstance(raw_redirect, dict):
+                raw_redirect = (
+                    raw_redirect.get("url")
+                    or raw_redirect.get("location")
+                    or raw_redirect.get("target")
+                )
+            redirect_url = _text(raw_redirect, 1000)
+            if not redirect_url:
+                continue
+            if not redirect_url.startswith(("http://", "https://")):
+                redirect_url = urljoin(url, redirect_url)
+            if not _scope_allows(scope_validator, redirect_url):
+                _reject(
+                    rejected,
+                    redirect_url,
+                    "Redirect target is outside approved scope and was not followed.",
+                )
+                break
+            if redirect_url not in redirect_chain:
+                redirect_chain.append(redirect_url)
+        if len(raw_redirects) > MAX_REDIRECT_HOPS and len(redirect_chain) >= MAX_REDIRECT_HOPS:
+            warnings.append("redirect chain truncated to bounded hop limit")
+
+        summary = f"HTTP {status_code if status_code is not None else 'response'} {url}"
+        if title:
+            summary += f' title="{title}"'
+        if technologies:
+            summary += f" tech={', '.join(technologies[:6])}"
+        record: dict[str, Any] = {
+            "record_type": "http",
+            "url": url,
+            "target": parsed.hostname.lower().rstrip("."),
+            "host": parsed.hostname.lower().rstrip("."),
+            "scheme": parsed.scheme.lower(),
+            "port": parsed.port,
+            "path": parsed.path or "/",
+            "status_code": status_code,
+            "title": title,
+            "headers": headers,
+            "server": server,
+            "technologies": technologies,
+            "technology_hints": technologies,
+            "tls": tls,
+            "redirect_chain": redirect_chain,
+            "summary": _text(summary + ".", 500),
+        }
+        records.append(record)
+
+        raw_paths = (
+            item.get("safe_paths")
+            or item.get("paths")
+            or item.get("discovered_paths")
+            or []
+        )
+        if not isinstance(raw_paths, list):
+            raw_paths = []
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        for index, raw_path in enumerate(raw_paths[:50]):
+            if isinstance(raw_path, dict):
+                path_value = (
+                    raw_path.get("path")
+                    or raw_path.get("url")
+                    or raw_path.get("name")
+                )
+                path_status = _int(
+                    raw_path.get("status_code", raw_path.get("status"))
+                )
+                path_title = _text(raw_path.get("title"), 200)
+            else:
+                path_value = raw_path
+                path_status = None
+                path_title = ""
+            if not path_value:
+                continue
+            path_text = _text(path_value, 500)
+            if not path_text.startswith(("http://", "https://")):
+                path_text = urljoin(origin + "/", path_text.lstrip("/"))
+            path_parsed = urlparse(path_text)
+            if not path_parsed.hostname:
+                warnings.append("skipped invalid HTTP safe path")
+                continue
+            if not _scope_allows(scope_validator, path_text):
+                _reject(
+                    rejected,
+                    path_text,
+                    "Discovered path is outside approved scope.",
+                )
+                continue
+            path_summary = (
+                f"HTTP path {path_parsed.path or '/'} on {path_parsed.hostname}"
+                + (f": {path_status}" if path_status is not None else "")
+                + (f' title="{path_title}"' if path_title else "")
+                + "."
+            )
+            records.append(
+                {
+                    "record_type": "http_path",
+                    "url": path_text,
+                    "target": path_parsed.hostname.lower().rstrip("."),
+                    "host": path_parsed.hostname.lower().rstrip("."),
+                    "scheme": path_parsed.scheme.lower(),
+                    "port": path_parsed.port,
+                    "path": path_parsed.path or "/",
+                    "status_code": path_status,
+                    "title": path_title,
+                    "parent_url": url,
+                    "summary": _text(path_summary, 400),
+                }
+            )
+    return records, warnings, rejected
+
+
+_PARSERS = {
+    "dns.lookup": _parse_dns,
+    "subdomain.discover": _parse_subdomains,
+    "nmap": _parse_nmap,
+    "nmap.service": _parse_nmap,
+    "tls.inspect": _parse_tls,
+    "httpx": _parse_http,
+    "http.surface": _parse_http,
+}
+
+
+def _redact(value: Any) -> Any:
+    try:
+        from apps.events.sanitize import sanitize_data
+
+        return sanitize_data(value)
+    except ImportError:
+        return value
+
+
+def normalize_tool_output(
+    *,
+    tool_id: str,
+    stdout: str = "",
+    stderr: str = "",
+    exit_code: int | None = 0,
+    truncated: bool = False,
+    targets: list[str] | None = None,
+    invocation_id: str | None = None,
+    tool_version: str = "",
+    catalog_commit_hash: str = "",
+    scope_validator=None,
+) -> dict[str, Any]:
+    """Return a deterministic, JSON-safe normalized representation of output."""
+    targets = [str(target) for target in (targets or [])]
+    base: dict[str, Any] = {
+        "parser_version": PARSER_VERSION,
+        "tool_id": tool_id,
+        "tool_version": tool_version,
+        "catalog_commit_hash": catalog_commit_hash,
+        "invocation_id": invocation_id,
+        "profile": "recon",
+        "parse_status": "unsupported",
+        "truncated": bool(truncated),
+        "exit_code": exit_code,
+        "records": [],
+        "observation_records": [],
+        "warnings": [],
+        "rejected": [],
+        "stderr_summary": _text(stderr, 500),
+    }
+    parser = _PARSERS.get(tool_id)
+    if parser is None:
+        return _redact(base)
+
+    records, warnings, rejected = parser(
+        stdout or "", targets, scope_validator
+    )
+    if not warnings:
+        warnings = []
+    warnings = [_text(warning, 200) for warning in warnings[:50]]
+    if exit_code not in (0, None) and len(warnings) < 50:
+        warnings.append(f"tool exited with code {exit_code}")
+    if truncated and len(warnings) < 50:
+        warnings.append("tool output was truncated by output limit")
+
+    records = records[:MAX_RECORDS]
+    observation_records = list(records)
+    if exit_code not in (0, None) and not records:
+        parse_status = "error"
+    elif not records:
+        parse_status = "error" if (warnings and stdout.strip()) else "empty"
+        if truncated:
+            parse_status = "error"
+    elif truncated or warnings or rejected:
+        parse_status = "partial"
+    else:
+        parse_status = "ok"
+
+    base.update(
+        {
+            "parse_status": parse_status,
+            "records": _redact(records),
+            "observation_records": _redact(observation_records),
+            "warnings": warnings,
+            "rejected": _redact(rejected[:100]),
+        }
+    )
+    return _redact(base)

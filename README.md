@@ -45,7 +45,7 @@ See [RUNME.md](RUNME.md) for step-by-step local setup, running each process,
 using the application, and troubleshooting.
 
 Prerequisites: Python 3.12+, Node.js 20+ (22 tested), npm, Git, and optionally
-the `sqlite3` CLI and Docker.
+the `sqlite3` CLI and Docker (for the isolated recon tool pack).
 
 ```bash
 # 1. Backend environment (from repository root)

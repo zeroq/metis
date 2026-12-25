@@ -6,8 +6,9 @@
 - Node.js 20+ and npm (22 tested)
 - Git (the repository itself stores versioned engagement documents)
 - Optional: `sqlite3` CLI for backups/inspection
-- Optional: Docker for manifests that declare Docker isolation (for example
-  high-risk custom tools); the bundled `httpx` and `nmap` manifests run locally.
+- Docker for the bundled recon tool pack (`tool-adapters/recon/`): recon
+  manifests declare Docker isolation and run pinned adapter images. Build them
+  locally before running recon (see below).
 
 ## Backend setup
 
@@ -390,6 +391,27 @@ Git repository. Manifest changes are covered by `backend/tests/test_catalog.py`
 and runtime policy tests. Docker-isolated tools require Docker on the worker
 host; tests stub sandboxes and must not run intrusive tools against external
 systems.
+
+### Recon tool pack adapters (#57)
+
+The recon manifests (`dns.lookup`, `subdomain.discover`, `nmap`,
+`nmap.service`, `tls.inspect`, `httpx`, `http.surface`) run in versioned Docker
+images. Adapter source lives in `tool-adapters/recon/`; Dockerfiles pin base
+images by digest (`python:3.12.11-alpine3.22`, `instrumentisto/nmap:7.95`,
+`projectdiscovery/httpx:v1.9.0`) and build minimal standard-library adapters.
+Build the images on the worker host before executing recon tools:
+
+```bash
+sh infrastructure/scripts/build-recon-tool-adapters.sh
+```
+
+The image tags (`metis/recon-dns:1.0.0`, `metis/recon-subdomains:1.0.0`,
+`metis/recon-nmap:1.3.0`, `metis/recon-tls:1.0.0`, `metis/recon-http:1.0.0`,
+`metis/recon-httpx:1.4.0`) correspond to the manifests in `tools/`. If you
+mirror images to a registry, preserve the version tag or pin the pushed image
+digest in the manifest when rotating versions. Active subdomain discovery and
+broader service/version scans are approval-gated; model-supplied arguments stay
+inside manifest allowlists and per-target throttle policy.
 
 ### Backup and restore management commands
 

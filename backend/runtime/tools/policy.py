@@ -23,6 +23,8 @@ _ALLOWED_POLICY_KEYS = {
     "max_memory_mb",
     "max_cpus",
     "require_isolation",
+    "max_requests_per_minute_per_target",
+    "min_target_interval_ms",
 }
 
 _DEFAULT_LIMITS = {
@@ -34,6 +36,9 @@ _DEFAULT_LIMITS = {
     "max_memory_mb": 1024,
     "max_cpus": 2.0,
     "require_isolation": False,
+    # 0 disables the optional per-target throttle until configured (#53/#57).
+    "max_requests_per_minute_per_target": 0,
+    "min_target_interval_ms": 0,
 }
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -51,6 +56,8 @@ class ExecutionLimits:
     max_memory_mb: int
     max_cpus: float
     require_isolation: bool
+    max_requests_per_minute_per_target: int = 0
+    min_target_interval_ms: int = 0
 
 
 def _require_float(policy: dict, key: str, minimum: float, maximum: float) -> float:
@@ -134,6 +141,12 @@ def resolve_execution_limits(
         max_memory_mb=_require_int(policy, "max_memory_mb", 64, 65_536),
         max_cpus=_require_float(policy, "max_cpus", 0.1, 64.0),
         require_isolation=require_isolation or global_require_isolation,
+        max_requests_per_minute_per_target=_require_int(
+            policy, "max_requests_per_minute_per_target", 0, 6000
+        ),
+        min_target_interval_ms=_require_int(
+            policy, "min_target_interval_ms", 0, 600000
+        ),
     )
 
 

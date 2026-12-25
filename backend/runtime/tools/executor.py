@@ -1,6 +1,7 @@
 import logging
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from apps.approvals import services as approval_services
@@ -21,12 +22,14 @@ from .exceptions import (
     ToolTimeoutError,
 )
 from .mcp import call_mcp_tool
+from .network_policy import extract_target_host, safety_block_reason
 from .policy import (
     extract_scope_values,
     resolve_execution_limits,
     validate_cli_args,
     validate_mcp_arguments,
 )
+from .recon_normalize import PARSER_VERSION, SUPPORTED_TOOL_IDS
 from .sandbox import DockerSandbox, LocalSandbox, SandboxSpec
 
 logger = logging.getLogger("metis.runtime.tools")
@@ -232,6 +235,78 @@ class ToolExecutor:
                 raise ToolPolicyViolation(
                     f"Scope check failed for target '{target}': {decision.reason}"
                 )
+            blocked = safety_block_reason(target)
+            if blocked:
+                raise ToolPolicyViolation(
+                    f"Scope check failed for target '{target}': "
+                    f"Target address blocked ({blocked})."
+                )
+
+    def _enforce_target_throttle(
+        self,
+        request: ToolInvocationRequest,
+        limits,
+        invocation: ToolInvocation | None = None,
+    ) -> None:
+        """Deterministic per-target throttling backed by durable audit rows.
+
+        A safe rejection prevents autonomous retry storms from overloading a
+        target when policy limits are configured (#53/#57). Zero disables the
+        corresponding check. Model-supplied rate flags cannot override this.
+        """
+        max_per_minute = limits.max_requests_per_minute_per_target
+        min_interval_ms = limits.min_target_interval_ms
+        if max_per_minute <= 0 and min_interval_ms <= 0:
+            return
+        hosts = {
+            extract_target_host(target)
+            for target in (request.targets or [])
+            if extract_target_host(target)
+        }
+        if not hosts:
+            return
+        now = timezone.now()
+        window_start = now - timedelta(seconds=60) if max_per_minute > 0 else None
+        lookback_seconds = max(
+            1.0,
+            60.0 if max_per_minute > 0 else 0.0,
+            min_interval_ms / 1000.0 if min_interval_ms > 0 else 0.0,
+        )
+        recent = ToolInvocation.objects.filter(
+            engagement=self.engagement,
+            started_at__gte=now - timedelta(seconds=lookback_seconds),
+        ).exclude(status=ToolInvocation.Status.BLOCKED)
+        if invocation is not None:
+            recent = recent.exclude(pk=invocation.pk)
+        for host in sorted(hosts):
+            matching = []
+            for item in recent.order_by("-started_at")[:500]:
+                item_hosts = {
+                    extract_target_host(target)
+                    for target in (item.targets or [])
+                    if isinstance(target, str)
+                }
+                if host in item_hosts:
+                    matching.append(item)
+            if max_per_minute > 0:
+                in_window = [
+                    item
+                    for item in matching
+                    if item.started_at >= window_start
+                ]
+                if len(in_window) >= max_per_minute:
+                    raise ToolPolicyViolation(
+                        f"Per-target rate limit exceeded for '{host}': "
+                        f"{len(in_window)} call(s) in the last minute "
+                        f"(policy max {max_per_minute})."
+                    )
+            if min_interval_ms > 0 and matching:
+                elapsed = (now - matching[0].started_at).total_seconds() * 1000
+                if elapsed < min_interval_ms:
+                    raise ToolPolicyViolation(
+                        f"Per-target minimum interval not met for '{host}': "
+                        f"wait {int(min_interval_ms - max(0, elapsed))}ms."
+                    )
 
     def validate_request(self, request: ToolInvocationRequest) -> LoadedArtifact:
         """Validate a request without executing it (used by planning code/tests)."""
@@ -301,6 +376,11 @@ class ToolExecutor:
                     endpoint_id=invocation.endpoint_id,
                     target_id=invocation.target_id,
                     agent_run_id=invocation.agent_run_id,
+                    parser_version=(
+                        PARSER_VERSION
+                        if invocation.tool_id in SUPPORTED_TOOL_IDS
+                        else ""
+                    ),
                     storage=storage,
                 )
                 setattr(invocation, f"{stream}_ref", artifact.storage_ref)
@@ -366,6 +446,7 @@ class ToolExecutor:
             tool = self._load_tool(request)
             self._record_tool_metadata(invocation, tool, request)
             limits, approval_request = self._validate_request(request, tool)
+            self._enforce_target_throttle(request, limits, invocation)
             if invocation is not None and approval_request is not None:
                 invocation.approval_request = approval_request
                 invocation.approved = True

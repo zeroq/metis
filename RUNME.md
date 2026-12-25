@@ -16,9 +16,14 @@ dispatcher, optional agent worker, and frontend, and how to use the application.
 | Git | This repository is also the versioned artifact store |
 | SQLite | Bundled with Python; no separate database server needed |
 | Optional: `sqlite3` CLI | Inspection/backups |
-| Optional: Docker | Needed only for tools with Docker isolation or engagements requiring isolation |
-| Optional: `httpx`, `nmap` | Bundled `httpx`/`nmap` manifests run locally when these binaries are on the worker's `PATH` |
+| Docker | Required for the bundled recon tool pack (`dns.lookup`, `subdomain.discover`, `nmap`, `nmap.service`, `tls.inspect`, `httpx`, `http.surface`) |
 | Optional: Redis + `channels-redis` | Only for cross-process WebSocket fan-out |
+
+Build the pinned recon adapter images on the worker host before running recon:
+
+```bash
+sh infrastructure/scripts/build-recon-tool-adapters.sh
+```
 
 Run the commands below from the repository root unless noted otherwise.
 
@@ -246,8 +251,9 @@ npm run build
   Run `.venv/bin/python backend/manage.py showmigrations tasks` and
   `.venv/bin/python backend/manage.py migrate` from the repository root after
   pulling schema changes.
-- **Docker tool blocked**: install/start Docker and verify
-  `METIS_TOOL_DOCKER_BIN` points to the Docker executable when a tool manifest
-  declares Docker isolation or engagement policy requires it.
+- **Docker tool blocked**: install/start Docker, verify
+  `METIS_TOOL_DOCKER_BIN` points to the Docker executable, and build the
+  versioned recon images with
+  `sh infrastructure/scripts/build-recon-tool-adapters.sh`.
 
 Never commit `.env`, secrets, real customer data, or unredacted evidence.

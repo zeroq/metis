@@ -1,5 +1,6 @@
 """Agent runs, structured collaboration messages, and runtime lifecycle services."""
 
+import hashlib
 import json
 import logging
 import time
@@ -388,7 +389,7 @@ def publish_run_observations(*, run: AgentRun, output: dict) -> list[AgentMessag
             additional_events=[
                 {
                     "event_type": "observation.created",
-                    "payload_with_message": lambda message, payload=payload: {
+                    "payload_with_message": lambda message, payload=payload, index=index: {
                         "kind": "observation",
                         "message_id": str(message.id),
                         "summary": payload["summary"],
@@ -396,6 +397,105 @@ def publish_run_observations(*, run: AgentRun, output: dict) -> list[AgentMessag
                         "observation": payload,
                         "evidence_refs": captured_refs,
                         "tool_invocation_ids": invocation_ids,
+                        "task_id": str(run.task_id) if run.task_id else None,
+                        "agent_run_id": str(run.id),
+                        "agent_id": run.agent_id,
+                        "observation_index": index,
+                    },
+                }
+            ],
+        )
+        published.append(message)
+    return published
+
+
+MAX_NORMALIZED_TOOL_OBSERVATIONS = 40
+
+
+def publish_tool_observations(
+    *, run: AgentRun, normalized: dict, evidence_refs: list[str] | None = None
+) -> list[AgentMessage]:
+    """Publish deterministic normalized tool records as evidence-backed observations.
+
+    Raw output remains the original evidence artifact; each normalized record
+    carries parser/tool/catalog provenance and is idempotent per invocation and
+    record index so approval resumes or retries cannot duplicate whiteboard
+    entries (#57).
+    """
+    if not isinstance(normalized, dict):
+        return []
+    raw_records = normalized.get("observation_records")
+    if not isinstance(raw_records, list):
+        return []
+    captured_refs = sorted(
+        {str(ref) for ref in (evidence_refs or []) if isinstance(ref, str) and ref}
+    )[:20]
+    invocation_id = str(normalized.get("invocation_id") or "")
+    if not invocation_id:
+        return []
+    provenance = sanitize_data(
+        {
+            "task_id": str(run.task_id) if run.task_id else None,
+            "agent_run_id": str(run.id),
+            "agent_id": run.agent_id,
+            "agent_version": run.agent_version,
+            "tool_id": str(normalized.get("tool_id") or ""),
+            "tool_version": str(normalized.get("tool_version") or ""),
+            "catalog_commit_hash": str(
+                normalized.get("catalog_commit_hash") or ""
+            ),
+            "invocation_id": invocation_id,
+            "parser_version": str(normalized.get("parser_version") or ""),
+            "parse_status": str(normalized.get("parse_status") or ""),
+            "truncated": bool(normalized.get("truncated")),
+        }
+    )
+    task = run.task if run.task_id else None
+    published: list[AgentMessage] = []
+    for index, raw in enumerate(
+        raw_records[:MAX_NORMALIZED_TOOL_OBSERVATIONS]
+    ):
+        if not isinstance(raw, dict):
+            continue
+        clean = sanitize_data(raw)
+        if not isinstance(clean, dict):
+            continue
+        summary = clean.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            summary = _derive_observation_summary(clean)
+        if not summary:
+            continue
+        payload = dict(clean)
+        payload["summary"] = sanitize_text(summary.strip(), max_length=2000)
+        payload["evidence_refs"] = captured_refs
+        payload["provenance"] = provenance
+        correlation_id = hashlib.sha256(
+            f"{run.correlation_id}:tool:{invocation_id}:{index}".encode()
+        ).hexdigest()[:64]
+        message = record_agent_message(
+            engagement=run.engagement,
+            message_type=AgentMessage.MessageType.OBSERVATION,
+            payload=payload,
+            task=task,
+            agent_run=run,
+            sender_type=AgentMessage.SenderType.AGENT,
+            sender_name=run.agent_id or "agent",
+            recipient_type=AgentMessage.RecipientType.BROADCAST,
+            correlation_id=correlation_id,
+            dedupe=True,
+            additional_events=[
+                {
+                    "event_type": "observation.created",
+                    "payload_with_message": lambda message, payload=payload, index=index: {
+                        "kind": "observation",
+                        "message_id": str(message.id),
+                        "summary": payload["summary"],
+                        "title": payload["summary"][:200],
+                        "observation": payload,
+                        "evidence_refs": captured_refs,
+                        "tool_invocation_ids": [invocation_id],
+                        "parser_version": provenance["parser_version"],
+                        "provenance": provenance,
                         "task_id": str(run.task_id) if run.task_id else None,
                         "agent_run_id": str(run.id),
                         "agent_id": run.agent_id,

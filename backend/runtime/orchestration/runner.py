@@ -20,6 +20,7 @@ from apps.agents import services as agent_services
 from apps.agents.models import AgentRun
 from apps.approvals import services as approval_services
 from apps.engagements.autonomy import approval_required_tool
+from apps.engagements.scope import ScopeValidator
 from apps.events.sanitize import sanitize_data, sanitize_text
 from apps.events.services import record_event
 from apps.evidence.services import create_agent_output_artifact
@@ -55,6 +56,7 @@ from runtime.tools.exceptions import (
 )
 from runtime.tools.exceptions import ToolTimeoutError as ToolExecutionTimeoutError
 from runtime.tools.executor import ToolExecutor
+from runtime.tools.recon_normalize import normalize_tool_output
 
 logger = logging.getLogger("metis.runtime.orchestration")
 
@@ -1395,8 +1397,16 @@ def execute_agent_run(
             invocation = None
             tool_started = time.monotonic()
             metric_totals["tool_calls"] += 1
+            full_stdout = ""
+            full_stderr = ""
+            tool_version = ""
+            catalog_commit_hash = ""
             try:
                 result = tool_executor.execute(inv_request)
+                tool_version = result.tool_version
+                catalog_commit_hash = result.catalog_commit_hash
+                full_stdout = result.stdout
+                full_stderr = result.stderr
                 if result.invocation_id:
                     invocation = ToolInvocation.objects.filter(
                         pk=result.invocation_id
@@ -1431,11 +1441,20 @@ def execute_agent_run(
                 else:
                     status = "failed"
                 error_text = sanitize_text(str(exc), max_length=2000)
+                if invocation is not None:
+                    tool_version = invocation.tool_version
+                    catalog_commit_hash = invocation.catalog_commit_hash
                 payload = {
                     "status": status,
                     "tool_id": inv_request.tool_id,
+                    "tool_version": tool_version,
                     "error": error_text,
                     "invocation_id": str(invocation.id) if invocation else None,
+                    "stdout_ref": invocation.stdout_ref if invocation else None,
+                    "stderr_ref": invocation.stderr_ref if invocation else None,
+                    "truncated": bool(invocation.output_truncated)
+                    if invocation
+                    else False,
                 }
             except Exception as exc:
                 logger.exception("Unexpected error executing tool call.")
@@ -1444,11 +1463,20 @@ def execute_agent_run(
                 error_text = sanitize_text(
                     f"{type(exc).__name__}: {exc}", max_length=2000
                 )
+                if invocation is not None:
+                    tool_version = invocation.tool_version
+                    catalog_commit_hash = invocation.catalog_commit_hash
                 payload = {
                     "status": status,
                     "tool_id": inv_request.tool_id,
+                    "tool_version": tool_version,
                     "error": error_text,
                     "invocation_id": str(invocation.id) if invocation else None,
+                    "stdout_ref": invocation.stdout_ref if invocation else None,
+                    "stderr_ref": invocation.stderr_ref if invocation else None,
+                    "truncated": bool(invocation.output_truncated)
+                    if invocation
+                    else False,
                 }
 
             tool_failed = status != "succeeded"
@@ -1474,10 +1502,57 @@ def execute_agent_run(
             )
             if invocation_id and invocation_id not in invocation_ids:
                 invocation_ids.append(invocation_id)
+            invocation_refs: list[str] = []
             if invocation is not None:
                 for ref in (invocation.stdout_ref, invocation.stderr_ref):
-                    if ref and ref not in evidence_refs:
-                        evidence_refs.append(ref)
+                    if ref:
+                        invocation_refs.append(ref)
+                        if ref not in evidence_refs:
+                            evidence_refs.append(ref)
+            elif status == "succeeded":
+                for ref in (payload.get("stdout_ref"), payload.get("stderr_ref")):
+                    if ref:
+                        invocation_refs.append(ref)
+                        if ref not in evidence_refs:
+                            evidence_refs.append(ref)
+
+            normalized = None
+            try:
+                normalized = normalize_tool_output(
+                    tool_id=inv_request.tool_id,
+                    stdout=full_stdout,
+                    stderr=full_stderr,
+                    exit_code=payload.get("exit_code"),
+                    truncated=bool(payload.get("truncated")),
+                    targets=list(inv_request.targets or []),
+                    invocation_id=invocation_id,
+                    tool_version=tool_version,
+                    catalog_commit_hash=catalog_commit_hash,
+                    scope_validator=ScopeValidator(run.engagement),
+                )
+                payload["normalized"] = normalized
+                payload["parser_version"] = normalized["parser_version"]
+                payload["parse_status"] = normalized["parse_status"]
+                payload["normalized_record_count"] = len(
+                    normalized.get("records") or []
+                )
+            except Exception:
+                logger.exception("Failed to normalize tool output.")
+            if (
+                normalized is not None
+                and invocation is not None
+                and normalized.get("observation_records")
+            ):
+                try:
+                    agent_services.publish_tool_observations(
+                        run=run,
+                        normalized=normalized,
+                        evidence_refs=invocation_refs,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to publish normalized tool observations."
+                    )
 
             result_record = {
                 **call_meta,

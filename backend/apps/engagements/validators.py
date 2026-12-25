@@ -20,6 +20,8 @@ _POLICY_INT_RANGES = {
     "max_arguments": (0, 100),
     "max_targets": (1, 500),
     "max_memory_mb": (64, 65_536),
+    "max_requests_per_minute_per_target": (0, 6000),
+    "min_target_interval_ms": (0, 600000),
 }
 _ALLOWED_KINDS = {"cli", "mcp_stdio", "mcp_http"}
 _POLICY_KEYS = {
@@ -31,6 +33,8 @@ _POLICY_KEYS = {
     "max_memory_mb",
     "max_cpus",
     "require_isolation",
+    "max_requests_per_minute_per_target",
+    "min_target_interval_ms",
 }
 
 _AUTONOMY_KEYS = {

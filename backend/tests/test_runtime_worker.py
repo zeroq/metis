@@ -156,7 +156,7 @@ def test_worker_executes_task_with_provenance_usage_and_messages(engagement):
     assert task.claimed_by == ""
     assert run.status == AgentRun.Status.COMPLETED
     assert run.agent_id == "recon-agent"
-    assert run.agent_version == "1.0.0"
+    assert run.agent_version == "1.1.0"
     assert run.agent_commit_hash
     assert run.agent_role == "recon"
     assert run.provider == "openai_compatible"

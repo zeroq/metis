@@ -1,0 +1,27 @@
+id: dns.lookup
+version: 1.0.0
+name: DNS Recon Lookup
+kind: cli
+description: Resolves in-scope hostnames and records (A/AAAA/CNAME/MX/NS/TXT/SOA/SRV) using a pinned adapter.
+requires_scope_check: true
+requires_approval: false
+execution:
+  command:
+    - recon-dns
+    - --json
+  allowed_args:
+    - flag: --record-types
+      value:
+        type: string
+        pattern: "^(A|AAAA|CNAME|MX|NS|TXT|SOA|SRV)(,(A|AAAA|CNAME|MX|NS|TXT|SOA|SRV))*$"
+    - flag: --max-records
+      value:
+        type: integer
+        minimum: 1
+        maximum: 100
+  isolation: docker
+  container_image: metis/recon-dns:1.0.0
+  container_network: bridge
+  env_allowlist: []
+  timeout_seconds: 60
+  max_output_bytes: 524288

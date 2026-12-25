@@ -122,7 +122,7 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
         )
 
     monkeypatch.setattr(
-        "runtime.tools.sandbox.LocalSandbox.run", fake_local_run
+        "runtime.tools.sandbox.DockerSandbox.run", fake_local_run
     )
     task = _task(engagement)
 
@@ -170,7 +170,16 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
     first_request = provider.requests[0]
     assert first_request.tool_choice == "auto"
     assert first_request.response_format is None
-    assert [tool["name"] for tool in first_request.tools] == ["httpx", "mcp__fetch"]
+    assert [tool["name"] for tool in first_request.tools] == [
+        "dns__lookup",
+        "subdomain__discover",
+        "nmap",
+        "nmap__service",
+        "tls__inspect",
+        "httpx",
+        "http__surface",
+        "mcp__fetch",
+    ]
     httpx_def = next(tool for tool in first_request.tools if tool["name"] == "httpx")
     assert "targets" in httpx_def["parameters"]["required"]
     second_request = provider.requests[1]
@@ -188,6 +197,13 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
         "-json",
         "-status-code",
         "-title",
+        "-web-server",
+        "-tech-detect",
+        "-tls-grab",
+        "-follow-redirects",
+        "-max-redirects",
+        "3",
+        "-location",
         "-rate-limit",
         "10",
         "-u",
@@ -227,8 +243,29 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
         payload__tool_id="httpx",
     ).exists()
 
-    # Recon observations are published to the durable whiteboard with evidence.
-    observation = AgentMessage.objects.get(agent_run=run, message_type="OBSERVATION")
+    # Recon observations are published to the durable whiteboard with evidence:
+    # one deterministic normalized tool observation and one model observation.
+    observations = list(
+        AgentMessage.objects.filter(agent_run=run, message_type="OBSERVATION")
+    )
+    assert len(observations) == 2
+    observation = next(
+        item
+        for item in observations
+        if "tool_id" not in item.payload["provenance"]
+    )
+    normalized_observation = next(
+        item
+        for item in observations
+        if item.payload["provenance"].get("parser_version")
+    )
+    assert normalized_observation.payload["record_type"] == "http"
+    assert normalized_observation.payload["provenance"]["tool_id"] == "httpx"
+    assert normalized_observation.payload["provenance"]["invocation_id"] == str(
+        invocation.id
+    )
+    assert normalized_observation.payload["summary"].startswith("HTTP 200")
+    assert normalized_observation.payload["evidence_refs"] == [invocation.stdout_ref]
     assert observation.sender_type == AgentMessage.SenderType.AGENT
     assert observation.sender_name == "recon-agent"
     assert observation.task_id == task.id
@@ -237,8 +274,14 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
     assert "HTTP 200" in observation.payload["summary"]
     assert observation.payload["evidence_refs"] == run.output["evidence_refs"]
     assert observation.payload["provenance"]["agent_run_id"] == str(run.id)
-    observation_event = Event.objects.get(
-        event_type="observation.created", agent_run_id=run.id
+    observation_events = list(
+        Event.objects.filter(event_type="observation.created", agent_run_id=run.id)
+    )
+    assert len(observation_events) == 2
+    observation_event = next(
+        event
+        for event in observation_events
+        if event.payload["message_id"] == str(observation.id)
     )
     assert observation_event.payload["kind"] == "observation"
     assert observation_event.payload["message_id"] == str(observation.id)
@@ -251,12 +294,15 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
 
     agent_services.publish_run_observations(run=run, output=run.output)
     agent_services.publish_run_observations(run=run, output=run.output)
+    agent_services.publish_tool_observations(
+        run=run, normalized=run.output["tool_results"][0]["normalized"]
+    )
     assert AgentMessage.objects.filter(
         agent_run=run, message_type="OBSERVATION"
-    ).count() == 1
+    ).count() == 2
     assert Event.objects.filter(
         event_type="observation.created", agent_run_id=run.id
-    ).count() == 1
+    ).count() == 2
 
     # The worker's post-run workflow materializes the attack surface and
     # enqueues a deduplicated follow-up discovery task automatically.
@@ -282,7 +328,7 @@ def test_out_of_scope_tool_call_is_blocked_audited_and_not_executed(
     settings.METIS_EVIDENCE_DIR = tmp_path / "evidence"
     sandbox_calls = []
     monkeypatch.setattr(
-        "runtime.tools.sandbox.LocalSandbox.run",
+        "runtime.tools.sandbox.DockerSandbox.run",
         lambda self, spec: sandbox_calls.append(spec)
         or SandboxResult(0, b"should-not-run", b"", False),
     )
@@ -389,7 +435,7 @@ def test_tool_call_round_limit_is_bounded(engagement, settings, tmp_path, monkey
     settings.METIS_RUNTIME_MAX_TOOL_ROUNDS = 1
     sandbox_calls = []
     monkeypatch.setattr(
-        "runtime.tools.sandbox.LocalSandbox.run",
+        "runtime.tools.sandbox.DockerSandbox.run",
         lambda self, spec: sandbox_calls.append(spec)
         or SandboxResult(0, b"ok", b"", False),
     )
@@ -649,7 +695,7 @@ def test_poc_task_tool_invocation_and_evidence_link_finding_and_target(
 
     settings.METIS_EVIDENCE_DIR = tmp_path / "evidence"
     monkeypatch.setattr(
-        "runtime.tools.sandbox.LocalSandbox.run",
+        "runtime.tools.sandbox.DockerSandbox.run",
         lambda self, spec: SandboxResult(
             0, b'{"status_code":200}', b"", False
         ),
@@ -726,7 +772,7 @@ def test_policy_designated_tool_gate_pauses_only_affected_branch_and_resumes(
     }
     engagement.save(update_fields=["autonomy_policy"])
     monkeypatch.setattr(
-        "runtime.tools.sandbox.LocalSandbox.run",
+        "runtime.tools.sandbox.DockerSandbox.run",
         lambda self, spec: SandboxResult(
             0, b'{"url":"https://inscope.example.local","status_code":200}', b"", False
         ),

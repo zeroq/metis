@@ -827,11 +827,44 @@ def _enqueue_follow_up_tasks(
         for role, role_endpoints in sorted(groups.items()):
             agent_id = "api-testing-agent" if role == "api" else "web-testing-agent"
             idempotency_key = (
-                f"followup:{engagement.id}:{event.id}:{target.id}:{agent_id}"
+                f"followup:{engagement.id}:{target.id}:{agent_id}"
             )[:200]
-            if OrchestrationDecision.objects.filter(
-                idempotency_key=idempotency_key
-            ).exists():
+            existing_follow_up = Task.objects.filter(
+                engagement=engagement, idempotency_key=idempotency_key
+            ).first()
+            if existing_follow_up is not None:
+                # Additional observations for the same target/role merge into
+                # the existing discovery branch instead of enqueueing duplicate
+                # work (#57 idempotency across normalized/model observations).
+                merge_key = _decision_key(
+                    "followup-merge",
+                    engagement.id,
+                    f"{event.id}:{target.id}:{agent_id}",
+                )
+                if not OrchestrationDecision.objects.filter(
+                    idempotency_key=merge_key
+                ).exists():
+                    _record_decision(
+                        engagement=engagement,
+                        idempotency_key=merge_key,
+                        action=OrchestrationDecision.Action.FOLLOW_UP_TASK_MERGED,
+                        rationale=(
+                            f"Merged follow-up observation from event {event.id} "
+                            f"into existing {agent_id} task for target "
+                            f"{target.identifier}."
+                        ),
+                        details={
+                            "task_id": str(existing_follow_up.id),
+                            "target_id": str(target.id),
+                            "endpoint_ids": [
+                                str(endpoint.id) for endpoint in role_endpoints
+                            ],
+                            "agent_id": agent_id,
+                            "source_event_id": str(event.id),
+                        },
+                        source_event_id=event.id,
+                        task=existing_follow_up,
+                    )
                 continue
             role_label = "API" if role == "api" else "web"
             urls = [endpoint.url for endpoint in role_endpoints][:50]

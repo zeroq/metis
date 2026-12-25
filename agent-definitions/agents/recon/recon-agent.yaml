@@ -1,5 +1,5 @@
 id: recon-agent
-version: 1.0.0
+version: 1.1.0
 name: Reconnaissance Specialist
 role: recon
 description: Identifies in-scope hosts, live web services, technologies, and attack surface.
@@ -16,7 +16,13 @@ system_prompt: |
 skills:
   - http-surface-discovery
 allowed_tools:
+  - dns.lookup
+  - subdomain.discover
+  - nmap
+  - nmap.service
+  - tls.inspect
   - httpx
+  - http.surface
   - mcp.fetch
 model_preferences:
   capability_tier: balanced

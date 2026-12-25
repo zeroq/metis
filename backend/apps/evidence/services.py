@@ -252,6 +252,7 @@ def create_tool_output_artifact(
     endpoint_id=None,
     target_id=None,
     agent_run_id=None,
+    parser_version: str = "",
     storage: LocalEvidenceStorage | None = None,
 ) -> EvidenceArtifact:
     """Capture stdout/stderr from a tool invocation as original evidence."""
@@ -271,6 +272,7 @@ def create_tool_output_artifact(
             "tool_id": invocation.tool_id,
             "tool_version": invocation.tool_version,
             "catalog_commit_hash": invocation.catalog_commit_hash,
+            "parser_version": parser_version,
         },
         capture_source=EvidenceArtifact.CaptureSource.TOOL,
         tool_invocation=invocation,

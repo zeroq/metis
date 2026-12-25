@@ -1,0 +1,23 @@
+id: tls.inspect
+version: 1.0.0
+name: TLS Certificate Inspector
+kind: cli
+description: Inspects TLS certificates, protocol metadata, and SANs for in-scope hosts using a pinned adapter.
+requires_scope_check: true
+requires_approval: false
+execution:
+  command:
+    - recon-tls
+    - --json
+  allowed_args:
+    - flag: --port
+      value:
+        type: integer
+        minimum: 1
+        maximum: 65535
+  isolation: docker
+  container_image: metis/recon-tls:1.0.0
+  container_network: bridge
+  env_allowlist: []
+  timeout_seconds: 60
+  max_output_bytes: 524288

@@ -113,6 +113,9 @@ export OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 export OPENROUTER_APP_NAME=METIS
 export OPENROUTER_SITE_URL=https://metis.example.internal
 # Inject OPENROUTER_API_KEY from the host secret manager; never commit it.
+
+# Build the pinned recon adapter images on the worker host (Docker required):
+sh infrastructure/scripts/build-recon-tool-adapters.sh
 # export METIS_OPENROUTER_MODEL=openrouter/auto
 # Optional cross-process real-time fan-out:
 # export METIS_CHANNEL_LAYER_BACKEND=channels_redis.core.RedisChannelLayer
