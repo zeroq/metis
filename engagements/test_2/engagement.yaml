@@ -33,6 +33,12 @@ memberships:
 model_policy: {}
 name: Test 3
 schema_version: 1
-scope_rules: []
+scope_rules:
+- added_by: admin
+  id: 626e7f3a-c9c5-455b-a53c-83682b5072b4
+  notes: ''
+  pattern: 192.168.178.0/28
+  rule_type: ALLOW
+  target_kind: CIDR
 slug: test_2
 status: DRAFT
