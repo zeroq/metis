@@ -41,4 +41,4 @@ scope_rules:
   rule_type: ALLOW
   target_kind: CIDR
 slug: test_2
-status: DRAFT
+status: ACTIVE
