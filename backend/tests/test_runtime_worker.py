@@ -245,6 +245,26 @@ def test_retries_exhausted_marks_task_failed(engagement):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_worker_captures_unhandled_execution_failure_on_run(engagement, monkeypatch):
+    task = _task(engagement, title="Recon crash", max_retries=0, timeout_seconds=30)
+
+    def explode(**kwargs):
+        raise RuntimeError("recon adapter crashed token=super-secret")
+
+    monkeypatch.setattr("runtime.worker.execute_agent_run", explode)
+    worker = _worker(ScriptedProvider())
+    assert worker.run_once() == 1
+    assert worker.wait_for_idle(timeout=10)
+
+    task.refresh_from_db()
+    run = AgentRun.objects.get(task=task)
+    assert task.status == Task.Status.FAILED
+    assert run.status == AgentRun.Status.FAILED
+    assert "Unhandled runtime error: RuntimeError: recon adapter crashed" in run.error_message
+    assert "super-secret" not in run.error_message
+
+
+@pytest.mark.django_db(transaction=True)
 def test_timeout_marks_run_timed_out(engagement, settings):
     settings.METIS_WORKER_CANCEL_POLL_INTERVAL = 0.02
     task = _task(engagement, title="Slow provider", timeout_seconds=1, max_retries=0)

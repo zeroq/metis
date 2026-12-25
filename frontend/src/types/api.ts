@@ -277,6 +277,7 @@ export interface Task {
   model: string;
   scope: string;
   metadata?: Record<string, unknown>;
+  failure_reason?: string | null;
   depends_on: string[];
   created_by: string | null;
   created_at: string;

@@ -10,9 +10,37 @@ class TaskSerializer(serializers.ModelSerializer):
     owner = serializers.SlugRelatedField(slug_field="username", read_only=True)
     created_by = serializers.SlugRelatedField(slug_field="username", read_only=True)
     depends_on = serializers.SerializerMethodField()
+    failure_reason = serializers.SerializerMethodField()
 
     def get_depends_on(self, obj) -> list[str]:
         return [str(dependency.id) for dependency in obj.depends_on.all()]
+
+    def get_failure_reason(self, obj) -> str | None:
+        """Expose the terminal failure reason from the task's latest failed run (#60)."""
+        if obj.status != Task.Status.FAILED:
+            return None
+        from apps.agents.models import AgentRun
+
+        failed_statuses = (
+            AgentRun.Status.FAILED,
+            AgentRun.Status.TIMED_OUT,
+            AgentRun.Status.INTERRUPTED,
+        )
+        runs = [
+            run
+            for run in obj.agent_runs.all()
+            if run.status in failed_statuses and run.error_message
+        ]
+        if not runs:
+            return None
+        runs.sort(
+            key=lambda run: (
+                run.finished_at or run.created_at,
+                run.created_at,
+            ),
+            reverse=True,
+        )
+        return runs[0].error_message
 
     class Meta:
         model = Task
@@ -28,6 +56,7 @@ class TaskSerializer(serializers.ModelSerializer):
             "model",
             "scope",
             "metadata",
+            "failure_reason",
             "depends_on",
             "timeout_seconds",
             "max_retries",

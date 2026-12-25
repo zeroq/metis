@@ -163,8 +163,24 @@ class Worker:
                 engagement = run.engagement
                 engagement.refresh_from_db(fields=["status", "slug"])
                 process_engagement_workflow(engagement=engagement)
-        except Exception:
+        except Exception as exc:
             logger.exception("Unhandled error while executing agent run %s", run_id)
+            try:
+                from apps.agents.models import AgentRun
+
+                run = AgentRun.objects.filter(pk=run_id).first()
+                if run is not None and run.status in agent_services.ACTIVE_RUN_STATUSES:
+                    agent_services.fail_run(
+                        run_id=run.id,
+                        error_message=(
+                            "Unhandled runtime error: "
+                            f"{type(exc).__name__}: {exc}"
+                        ),
+                    )
+            except Exception:
+                logger.exception(
+                    "Failed to capture failure reason for agent run %s", run_id
+                )
         finally:
             close_old_connections()
 

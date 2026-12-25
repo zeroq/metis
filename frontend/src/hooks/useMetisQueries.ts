@@ -42,6 +42,8 @@ export const queryKeys = {
   engagementList: (page: number) => ["engagements", "list", { page }] as const,
   engagement: (slug: string) => ["engagements", "detail", slug] as const,
   scopeRules: (slug: string) => ["engagements", slug, "scope-rules"] as const,
+  scopeRulePage: (slug: string, page: number) =>
+    ["engagements", slug, "scope-rules", { page }] as const,
   reconExpansion: (slug: string) =>
     ["engagements", slug, "recon-expansion"] as const,
   auditEvents: (slug: string) => ["engagements", slug, "audit-events"] as const,
@@ -183,10 +185,10 @@ export function useEngagement(slug: string) {
   });
 }
 
-export function useScopeRules(slug: string) {
+export function useScopeRules(slug: string, page = 1) {
   return useQuery({
-    queryKey: queryKeys.scopeRules(slug),
-    queryFn: () => metisApi.listScopeRules(slug),
+    queryKey: queryKeys.scopeRulePage(slug, page),
+    queryFn: () => metisApi.listScopeRules(slug, page),
     enabled: Boolean(slug),
   });
 }

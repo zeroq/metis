@@ -304,6 +304,40 @@ def test_message_schema_validation_and_redaction(people, engagement):
 
 
 @pytest.mark.django_db
+def test_task_api_exposes_failed_agent_run_reason(people, engagement):
+    failed_task = _task(engagement, title="Recon failure", max_retries=0)
+    failed_task.status = Task.Status.FAILED
+    failed_task.save(update_fields=["status"])
+    AgentRun.objects.create(
+        engagement=engagement,
+        task=failed_task,
+        agent_id="recon-agent",
+        agent_role="recon",
+        status=AgentRun.Status.FAILED,
+        error_message="Provider error: recon provider authentication failed",
+        finished_at=timezone.now(),
+    )
+    queued_task = _task(engagement, title="Queued work")
+
+    client = APIClient()
+    client.force_authenticate(user=people["lead"])
+    detail = client.get(f"/api/engagements/agents-eng/tasks/{failed_task.id}/")
+    assert detail.status_code == 200
+    assert (
+        detail.data["failure_reason"]
+        == "Provider error: recon provider authentication failed"
+    )
+    listed = client.get("/api/engagements/agents-eng/tasks/")
+    assert listed.status_code == 200
+    rows = {row["id"]: row for row in listed.data["results"]}
+    assert (
+        rows[str(failed_task.id)]["failure_reason"]
+        == "Provider error: recon provider authentication failed"
+    )
+    assert rows[str(queued_task.id)]["failure_reason"] is None
+
+
+@pytest.mark.django_db
 def test_message_api_is_engagement_scoped_and_filterable(people, engagement):
     task = _task(engagement, title="Message task")
     first = agent_services.record_agent_message(

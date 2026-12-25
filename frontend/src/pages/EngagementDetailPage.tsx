@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { ActivityStreamPanel } from "../components/ActivityStreamPanel";
+import { AgentStatusPanel } from "../components/AgentStatusPanel";
 import { CollaborationWhiteboard } from "../components/CollaborationWhiteboard";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ReconExpansionPanel } from "../components/ReconExpansionPanel";
@@ -118,196 +119,106 @@ export function EngagementDetailPage() {
             }
           />
 
-          <nav
-            aria-label="Engagement workspaces"
-            className="mb-6 flex flex-wrap gap-2"
-          >
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/targets`}
-              className={buttonClassName("secondary")}
-            >
-              Targets &amp; endpoints
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/evidence`}
-              className={buttonClassName("secondary")}
-            >
-              Evidence browser
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/findings`}
-              className={buttonClassName("secondary")}
-            >
-              Findings
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/approvals`}
-              className={buttonClassName("secondary")}
-            >
-              Approvals
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/agent-runs`}
-              className={buttonClassName("secondary")}
-            >
-              Agent runs
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/collaboration`}
-              className={buttonClassName("secondary")}
-            >
-              Collaboration routing
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/inbox`}
-              className={buttonClassName("secondary")}
-            >
-              Human inbox
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/agent-config`}
-              className={buttonClassName("secondary")}
-            >
-              Provider &amp; secrets
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/reports`}
-              className={buttonClassName("secondary")}
-            >
-              Reports
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/knowledge`}
-              className={buttonClassName("secondary")}
-            >
-              Knowledge
-            </Link>
-            <Link
-              to={`/engagements/${encodeURIComponent(
-                engagementQuery.data.slug,
-              )}/audit`}
-              className={buttonClassName("secondary")}
-            >
-              Audit
-            </Link>
-          </nav>
+          <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_18rem]">
+            <div className="min-w-0 space-y-6">
+              <div className="grid gap-6 lg:grid-cols-2">
+                <Card title="Engagement metadata">
+                  <dl className="grid gap-4 text-sm sm:grid-cols-2">
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide text-slate-500">
+                        Created by
+                      </dt>
+                      <dd className="mt-1 text-slate-800">
+                        {engagementQuery.data.created_by}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide text-slate-500">
+                        Git document commit
+                      </dt>
+                      <dd className="mt-1 break-all font-mono text-xs text-slate-800">
+                        {engagementQuery.data.git_commit_hash || "—"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide text-slate-500">
+                        Allowed tools
+                      </dt>
+                      <dd className="mt-1 break-all text-slate-800">
+                        {engagementQuery.data.allowed_tools.length > 0
+                          ? engagementQuery.data.allowed_tools.join(", ")
+                          : "None"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide text-slate-500">
+                        Isolation required
+                      </dt>
+                      <dd className="mt-1 text-slate-800">
+                        {engagementQuery.data.execution_policy.require_isolation
+                          ? "Yes"
+                          : "No"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide text-slate-500">
+                        Autonomy gates
+                      </dt>
+                      <dd className="mt-1 text-slate-800">
+                        {[
+                          engagementQuery.data.autonomy_policy
+                            ?.require_scope_expansion_approval !== false &&
+                            "scope expansion",
+                          engagementQuery.data.autonomy_policy
+                            ?.require_intrusive_action_approval !== false &&
+                            "intrusive actions",
+                          engagementQuery.data.autonomy_policy
+                            ?.require_report_release_approval &&
+                            "report release",
+                        ]
+                          .filter(Boolean)
+                          .join(", ") || "None (fully autonomous)"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide text-slate-500">
+                        Created
+                      </dt>
+                      <dd className="mt-1 text-slate-800">
+                        <time dateTime={engagementQuery.data.created_at}>
+                          {formatDateTime(engagementQuery.data.created_at)}
+                        </time>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide text-slate-500">
+                        Updated
+                      </dt>
+                      <dd className="mt-1 text-slate-800">
+                        <time dateTime={engagementQuery.data.updated_at}>
+                          {formatDateTime(engagementQuery.data.updated_at)}
+                        </time>
+                      </dd>
+                    </div>
+                  </dl>
+                </Card>
 
-          <div className="grid gap-6 lg:grid-cols-2">
-            <Card title="Engagement metadata">
-              <dl className="grid gap-4 text-sm sm:grid-cols-2">
-                <div>
-                  <dt className="text-xs uppercase tracking-wide text-slate-500">
-                    Created by
-                  </dt>
-                  <dd className="mt-1 text-slate-800">
-                    {engagementQuery.data.created_by}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide text-slate-500">
-                    Git document commit
-                  </dt>
-                  <dd className="mt-1 break-all font-mono text-xs text-slate-800">
-                    {engagementQuery.data.git_commit_hash || "—"}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide text-slate-500">
-                    Allowed tools
-                  </dt>
-                  <dd className="mt-1 break-all text-slate-800">
-                    {engagementQuery.data.allowed_tools.length > 0
-                      ? engagementQuery.data.allowed_tools.join(", ")
-                      : "None"}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide text-slate-500">
-                    Isolation required
-                  </dt>
-                  <dd className="mt-1 text-slate-800">
-                    {engagementQuery.data.execution_policy.require_isolation
-                      ? "Yes"
-                      : "No"}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide text-slate-500">
-                    Autonomy gates
-                  </dt>
-                  <dd className="mt-1 text-slate-800">
-                    {[
-                      engagementQuery.data.autonomy_policy
-                        ?.require_scope_expansion_approval !== false &&
-                        "scope expansion",
-                      engagementQuery.data.autonomy_policy
-                        ?.require_intrusive_action_approval !== false &&
-                        "intrusive actions",
-                      engagementQuery.data.autonomy_policy
-                        ?.require_report_release_approval &&
-                        "report release",
-                    ]
-                      .filter(Boolean)
-                      .join(", ") || "None (fully autonomous)"}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide text-slate-500">
-                    Created
-                  </dt>
-                  <dd className="mt-1 text-slate-800">
-                    <time dateTime={engagementQuery.data.created_at}>
-                      {formatDateTime(engagementQuery.data.created_at)}
-                    </time>
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide text-slate-500">
-                    Updated
-                  </dt>
-                  <dd className="mt-1 text-slate-800">
-                    <time dateTime={engagementQuery.data.updated_at}>
-                      {formatDateTime(engagementQuery.data.updated_at)}
-                    </time>
-                  </dd>
-                </div>
-              </dl>
-            </Card>
+                <ScopeRulesPanel slug={slug} />
+              </div>
 
-            <ScopeRulesPanel slug={slug} />
-
-            <div className="mt-6">
               <ReconExpansionPanel slug={slug} />
+
+              <TaskBoardPanel slug={slug} compact />
+
+              <div className="grid gap-6 lg:grid-cols-2">
+                <ActivityStreamPanel slug={slug} />
+                <CollaborationWhiteboard slug={slug} />
+              </div>
             </div>
-          </div>
 
-          <div className="mt-6">
-            <TaskBoardPanel slug={slug} />
-          </div>
-
-          <div className="mt-6 grid gap-6 lg:grid-cols-2">
-            <ActivityStreamPanel slug={slug} />
-            <CollaborationWhiteboard slug={slug} />
+            <aside className="min-w-0 xl:sticky xl:top-6 xl:self-start">
+              <AgentStatusPanel slug={slug} />
+            </aside>
           </div>
 
           <ConfirmDialog

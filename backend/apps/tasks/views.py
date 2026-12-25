@@ -37,7 +37,7 @@ class TaskViewSet(
     def get_queryset(self):
         queryset = self.engagement.tasks.select_related(
             "owner", "created_by"
-        ).prefetch_related("depends_on").order_by("-updated_at", "-created_at")
+        ).prefetch_related("depends_on", "agent_runs").order_by("-updated_at", "-created_at")
         status_filter = self.request.query_params.get("status")
         if status_filter:
             if status_filter not in Task.Status.values:

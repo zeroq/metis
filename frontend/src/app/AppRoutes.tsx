@@ -1,5 +1,6 @@
 import { Route, Routes } from "react-router-dom";
 
+import { EngagementLayout } from "../components/EngagementLayout";
 import { Layout } from "../components/Layout";
 import { RequireAuth } from "../components/RequireAuth";
 import { AgentConfigurationPage } from "../pages/AgentConfigurationPage";
@@ -19,6 +20,7 @@ import { KnowledgePage } from "../pages/KnowledgePage";
 import { LoginPage } from "../pages/LoginPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
 import { ReportsPage } from "../pages/ReportsPage";
+import { ScopeEntriesPage } from "../pages/ScopeEntriesPage";
 import { TargetsPage } from "../pages/TargetsPage";
 import { TaskDetailPage } from "../pages/TaskDetailPage";
 
@@ -35,55 +37,22 @@ export function AppRoutes() {
             path="engagements/:slug/edit"
             element={<EngagementEditPage />}
           />
-          <Route path="engagements/:slug" element={<EngagementDetailPage />} />
-          <Route
-            path="engagements/:slug/tasks/:taskId"
-            element={<TaskDetailPage />}
-          />
-          <Route
-            path="engagements/:slug/targets"
-            element={<TargetsPage />}
-          />
-          <Route
-            path="engagements/:slug/evidence"
-            element={<EvidencePage />}
-          />
-          <Route
-            path="engagements/:slug/findings"
-            element={<FindingsPage />}
-          />
-          <Route
-            path="engagements/:slug/reports"
-            element={<ReportsPage />}
-          />
-          <Route
-            path="engagements/:slug/knowledge"
-            element={<KnowledgePage />}
-          />
-          <Route
-            path="engagements/:slug/audit"
-            element={<AuditPage />}
-          />
-          <Route
-            path="engagements/:slug/approvals"
-            element={<ApprovalsPage />}
-          />
-          <Route
-            path="engagements/:slug/agent-runs"
-            element={<AgentRunsPage />}
-          />
-          <Route
-            path="engagements/:slug/collaboration"
-            element={<CollaborationPage />}
-          />
-          <Route
-            path="engagements/:slug/inbox"
-            element={<InboxPage />}
-          />
-          <Route
-            path="engagements/:slug/agent-config"
-            element={<AgentConfigurationPage />}
-          />
+          <Route path="engagements/:slug" element={<EngagementLayout />}>
+            <Route index element={<EngagementDetailPage />} />
+            <Route path="scope" element={<ScopeEntriesPage />} />
+            <Route path="tasks/:taskId" element={<TaskDetailPage />} />
+            <Route path="targets" element={<TargetsPage />} />
+            <Route path="evidence" element={<EvidencePage />} />
+            <Route path="findings" element={<FindingsPage />} />
+            <Route path="reports" element={<ReportsPage />} />
+            <Route path="knowledge" element={<KnowledgePage />} />
+            <Route path="audit" element={<AuditPage />} />
+            <Route path="approvals" element={<ApprovalsPage />} />
+            <Route path="agent-runs" element={<AgentRunsPage />} />
+            <Route path="collaboration" element={<CollaborationPage />} />
+            <Route path="inbox" element={<InboxPage />} />
+            <Route path="agent-config" element={<AgentConfigurationPage />} />
+          </Route>
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>

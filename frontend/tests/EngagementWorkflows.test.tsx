@@ -312,6 +312,12 @@ describe("engagement management workflows", () => {
     expect(
       await screen.findByRole("heading", { name: "Acme Web" }),
     ).toBeInTheDocument();
+
+    // Individual scope entries live on the dedicated paginated page.
+    fireEvent.click(screen.getByRole("link", { name: "Scope entries" }));
+    expect(
+      await screen.findByRole("heading", { name: "Scope entries" }),
+    ).toBeInTheDocument();
     expect(await screen.findByText("app.example.local")).toBeInTheDocument();
 
     // Add a scope rule.
@@ -375,6 +381,10 @@ describe("engagement management workflows", () => {
     });
 
     // Archive the engagement through the confirmation dialog.
+    fireEvent.click(screen.getByRole("link", { name: "Overview" }));
+    expect(
+      await screen.findByRole("heading", { name: "Acme Web" }),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
     const archiveDialog = screen.getByRole("dialog", {
       name: "Archive engagement",

@@ -17,6 +17,7 @@ import { StatusBadge } from "./ui/StatusBadge";
 
 interface TaskBoardPanelProps {
   slug: string;
+  compact?: boolean;
 }
 
 const statusColumns: Array<{ status: TaskStatus; label: string }> = [
@@ -32,7 +33,7 @@ const statusColumns: Array<{ status: TaskStatus; label: string }> = [
 
 const priorities: TaskPriority[] = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 
-export function TaskBoardPanel({ slug }: TaskBoardPanelProps) {
+export function TaskBoardPanel({ slug, compact = false }: TaskBoardPanelProps) {
   const query = useTasks(slug);
   const createTask = useCreateTask(slug);
 
@@ -280,40 +281,83 @@ export function TaskBoardPanel({ slug }: TaskBoardPanelProps) {
         />
       )}
       {query.data && tasks.length > 0 && (
-        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+        <div
+          className={
+            compact
+              ? "grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4"
+              : "grid gap-3 md:grid-cols-2 lg:grid-cols-4"
+          }
+        >
           {statusColumns.map(({ status, label }) => {
             const columnTasks = tasks.filter((task) => task.status === status);
             return (
               <section
                 key={status}
                 aria-label={label}
-                className="rounded-md border border-slate-200 bg-slate-50 p-3"
+                className={
+                  compact
+                    ? "rounded-md border border-slate-200 bg-slate-50 p-2"
+                    : "rounded-md border border-slate-200 bg-slate-50 p-3"
+                }
               >
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                <h3
+                  className={
+                    compact
+                      ? "mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-600"
+                      : "mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600"
+                  }
+                >
                   {label} ({columnTasks.length})
                 </h3>
                 {columnTasks.length === 0 ? (
-                  <p className="text-xs text-slate-400">No tasks</p>
+                  <p
+                    className={
+                      compact
+                        ? "text-[11px] text-slate-400"
+                        : "text-xs text-slate-400"
+                    }
+                  >
+                    No tasks
+                  </p>
                 ) : (
-                  <ul className="space-y-2">
+                  <ul className={compact ? "space-y-1.5" : "space-y-2"}>
                     {columnTasks.map((task) => (
                       <li
                         key={task.id}
-                        className="rounded-md border border-slate-200 bg-white p-2 text-sm"
+                        className={
+                          compact
+                            ? "rounded border border-slate-200 bg-white p-1.5 text-xs"
+                            : "rounded-md border border-slate-200 bg-white p-2 text-sm"
+                        }
                       >
                         <Link
                           to={`/engagements/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(task.id)}`}
-                          className="font-medium text-sky-800 hover:underline"
+                          className={
+                            compact
+                              ? "block truncate font-medium text-sky-800 hover:underline"
+                              : "font-medium text-sky-800 hover:underline"
+                          }
                         >
                           {task.title}
                         </Link>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                        <div
+                          className={
+                            compact
+                              ? "mt-1 flex flex-wrap items-center gap-1 text-[11px] text-slate-500"
+                              : "mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500"
+                          }
+                        >
                           <StatusBadge value={task.priority} />
                           <span>{task.assigned_agent || task.owner || "—"}</span>
                           {task.depends_on.length > 0 && (
                             <span>{task.depends_on.length} deps</span>
                           )}
                         </div>
+                        {task.failure_reason && (
+                          <p className="mt-1 line-clamp-3 break-words text-[11px] text-red-700">
+                            {task.failure_reason}
+                          </p>
+                        )}
                       </li>
                     ))}
                   </ul>

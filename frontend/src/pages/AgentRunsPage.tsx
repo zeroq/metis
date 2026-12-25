@@ -519,23 +519,30 @@ export function AgentRunsPage() {
             {runs.map((run) => (
               <li
                 key={run.id}
-                className={`flex flex-wrap items-center justify-between gap-3 py-3 ${
+                className={`flex flex-wrap items-start justify-between gap-3 py-3 ${
                   run.id === activeRunId ? "bg-sky-50/60" : ""
                 }`}
               >
-                <button
-                  type="button"
-                  className="text-left"
-                  onClick={() => setSelectedRunId(run.id)}
-                >
-                  <span className="block text-sm font-medium text-sky-800 hover:underline">
-                    {run.task_title ?? run.agent_id ?? run.id}
-                  </span>
-                  <span className="text-xs text-slate-500">
-                    {run.agent_id} · {run.provider}/{run.model} ·{" "}
-                    {formatDateTime(run.created_at)}
-                  </span>
-                </button>
+                <div className="min-w-0">
+                  <button
+                    type="button"
+                    className="text-left"
+                    onClick={() => setSelectedRunId(run.id)}
+                  >
+                    <span className="block text-sm font-medium text-sky-800 hover:underline">
+                      {run.task_title ?? run.agent_id ?? run.id}
+                    </span>
+                    <span className="text-xs text-slate-500">
+                      {run.agent_id} · {run.provider}/{run.model} ·{" "}
+                      {formatDateTime(run.created_at)}
+                    </span>
+                  </button>
+                  {run.error_message && (
+                    <p className="mt-1 max-w-xl break-words text-xs text-red-700">
+                      {run.error_message}
+                    </p>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
                   <StatusBadge value={run.status} />
                   <span>{run.total_tokens} tokens</span>

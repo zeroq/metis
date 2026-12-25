@@ -88,6 +88,14 @@ function TaskDetailForm({ slug, task }: { slug: string; task: Task }) {
         actions={<StatusBadge value={task.status} />}
       />
 
+      {task.failure_reason && (
+        <div className="mb-4">
+          <InlineAlert
+            message={`Agent failure reason: ${task.failure_reason}`}
+          />
+        </div>
+      )}
+
       <p className="mb-4 text-sm">
         <Link
           to={`/engagements/${encodeURIComponent(slug)}`}
