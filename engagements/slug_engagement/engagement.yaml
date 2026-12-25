@@ -1,5 +1,6 @@
 allowed_tools:
 - httpx
+- nmap
 autonomy_policy:
   approval_required_tools: []
   approval_ttl_seconds: 86400
