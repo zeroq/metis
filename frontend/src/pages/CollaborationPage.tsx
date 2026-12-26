@@ -22,7 +22,7 @@ import {
 } from "../hooks/useMetisQueries";
 import { getErrorMessage } from "../lib/errors";
 import { formatDateTime } from "../lib/format";
-import type { Conflict } from "../types/api";
+import type { AgentMessage, Conflict } from "../types/api";
 
 const MESSAGE_TYPES = [
   "OBSERVATION",
@@ -48,7 +48,92 @@ function splitList(value: string): string[] {
     .filter(Boolean);
 }
 
-function ConflictCard({ slug, conflict }: { slug: string; conflict: Conflict }) {
+interface ObservationGroup {
+  key: string;
+  toolId: string;
+  toolVersion: string;
+  messages: AgentMessage[];
+}
+
+type MessageEntry =
+  | { kind: "single"; message: AgentMessage }
+  | { kind: "observations"; group: ObservationGroup };
+
+function groupMessages(messages: AgentMessage[]): MessageEntry[] {
+  const entries: MessageEntry[] = [];
+  const groups = new Map<string, ObservationGroup>();
+  for (const message of messages) {
+    if (message.message_type === "OBSERVATION") {
+      const provenance = message.payload?.provenance;
+      if (
+        provenance &&
+        typeof provenance === "object" &&
+        !Array.isArray(provenance)
+      ) {
+        const details = provenance as Record<string, unknown>;
+        const invocationId =
+          typeof details.invocation_id === "string"
+            ? details.invocation_id
+            : "";
+        const toolId =
+          typeof details.tool_id === "string" ? details.tool_id : "";
+        if (invocationId && toolId) {
+          let group = groups.get(invocationId);
+          if (!group) {
+            group = {
+              key: invocationId,
+              toolId,
+              toolVersion:
+                typeof details.tool_version === "string"
+                  ? details.tool_version
+                  : "",
+              messages: [],
+            };
+            groups.set(invocationId, group);
+            entries.push({ kind: "observations", group });
+          }
+          group.messages.push(message);
+          continue;
+        }
+      }
+    }
+    entries.push({ kind: "single", message });
+  }
+  return entries;
+}
+
+function observationSummary(message: AgentMessage): string {
+  const summary = message.payload?.summary;
+  return typeof summary === "string" && summary.trim()
+    ? summary
+    : message.message_type;
+}
+
+function MessageRoutes({ message }: { message: AgentMessage }) {
+  if (message.routes.length === 0) {
+    return null;
+  }
+  return (
+    <ul className="mt-2 flex flex-wrap gap-2 text-xs">
+      {message.routes.map((route) => (
+        <li
+          key={route.id}
+          className="rounded bg-sky-50 px-2 py-0.5 text-sky-800"
+        >
+          {route.recipient_type}:{route.recipient} · {route.status}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ConflictCard({
+  slug,
+  conflict,
+}: {
+  slug: string;
+  conflict: Conflict;
+}) {
   const resolveConflict = useResolveConflict(slug);
   const [resolution, setResolution] = useState("");
   const [rationale, setRationale] = useState("");
@@ -195,7 +280,9 @@ export function CollaborationPage() {
       payload = parsed as Record<string, unknown>;
     } catch (parseError) {
       setMessageError(
-        parseError instanceof Error ? parseError.message : "Invalid JSON payload.",
+        parseError instanceof Error
+          ? parseError.message
+          : "Invalid JSON payload.",
       );
       return;
     }
@@ -204,11 +291,7 @@ export function CollaborationPage() {
         message_type: messageType,
         payload,
         recipient_type: recipientType as
-          | "BROADCAST"
-          | "AGENT"
-          | "ROLE"
-          | "HUMAN"
-          | "ENGAGEMENT",
+          "BROADCAST" | "AGENT" | "ROLE" | "HUMAN" | "ENGAGEMENT",
         recipient,
         recipient_role: recipientRole,
         thread_id: threadId,
@@ -458,7 +541,9 @@ export function CollaborationPage() {
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Card title="Messages">
-          {messagesQuery.isLoading && <LoadingState label="Loading messages…" />}
+          {messagesQuery.isLoading && (
+            <LoadingState label="Loading messages…" />
+          )}
           {messagesQuery.isError && (
             <ErrorState
               title="Could not load messages"
@@ -472,61 +557,114 @@ export function CollaborationPage() {
               description="Agent observations, questions, challenges, and decisions will appear here."
             />
           )}
-          <ul className="space-y-3">
-            {messages.map((message) => (
-              <li
-                key={message.id}
-                className="rounded-md border border-slate-200 p-3 text-sm"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-slate-900">
-                    {message.message_type}
-                  </span>
-                  <span className="text-xs text-slate-500">
-                    from {message.sender} ({message.sender_type})
-                  </span>
-                  {message.recipient_role && (
+          <ul aria-label="Collaboration messages" className="space-y-3">
+            {groupMessages(messages).map((entry) => {
+              if (entry.kind === "single") {
+                const message = entry.message;
+                return (
+                  <li
+                    key={message.id}
+                    className="rounded-md border border-slate-200 p-3 text-sm"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-slate-900">
+                        {message.message_type}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        from {message.sender} ({message.sender_type})
+                      </span>
+                      {message.recipient_role && (
+                        <span className="text-xs text-slate-500">
+                          → role {message.recipient_role}
+                        </span>
+                      )}
+                      {message.recipient && (
+                        <span className="text-xs text-slate-500">
+                          → {message.recipient}
+                        </span>
+                      )}
+                      {message.thread_id && (
+                        <span className="font-mono text-xs text-slate-500">
+                          thread {message.thread_id}
+                        </span>
+                      )}
+                      <span className="text-xs text-slate-500">
+                        {formatDateTime(message.created_at)}
+                      </span>
+                    </div>
+                    <pre className="mt-2 overflow-auto rounded bg-slate-50 p-2 text-xs text-slate-700">
+                      {JSON.stringify(message.payload, null, 2)}
+                    </pre>
+                    <MessageRoutes message={message} />
+                  </li>
+                );
+              }
+              const { group } = entry;
+              const first = group.messages[0];
+              return (
+                <li
+                  key={group.key}
+                  className="rounded-md border border-slate-200 p-3 text-sm"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-slate-900">
+                      OBSERVATION
+                    </span>
+                    <span
+                      className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-700"
+                      title={`Observation source: ${group.toolId}${
+                        group.toolVersion ? ` ${group.toolVersion}` : ""
+                      }`}
+                    >
+                      {group.toolId}
+                    </span>
                     <span className="text-xs text-slate-500">
-                      → role {message.recipient_role}
+                      from {first.sender} ({first.sender_type})
                     </span>
-                  )}
-                  {message.recipient && (
                     <span className="text-xs text-slate-500">
-                      → {message.recipient}
+                      {group.messages.length} observation
+                      {group.messages.length === 1 ? "" : "s"}
                     </span>
-                  )}
-                  {message.thread_id && (
-                    <span className="font-mono text-xs text-slate-500">
-                      thread {message.thread_id}
+                    {first.thread_id && (
+                      <span className="font-mono text-xs text-slate-500">
+                        thread {first.thread_id}
+                      </span>
+                    )}
+                    <span className="text-xs text-slate-500">
+                      {formatDateTime(first.created_at)}
                     </span>
-                  )}
-                  <span className="text-xs text-slate-500">
-                    {formatDateTime(message.created_at)}
-                  </span>
-                </div>
-                <pre className="mt-2 overflow-auto rounded bg-slate-50 p-2 text-xs text-slate-700">
-                  {JSON.stringify(message.payload, null, 2)}
-                </pre>
-                {message.routes.length > 0 && (
-                  <ul className="mt-2 flex flex-wrap gap-2 text-xs">
-                    {message.routes.map((route) => (
+                  </div>
+                  <ul className="mt-2 space-y-2">
+                    {group.messages.map((message) => (
                       <li
-                        key={route.id}
-                        className="rounded bg-sky-50 px-2 py-0.5 text-sky-800"
+                        key={message.id}
+                        className="rounded bg-slate-50 p-2 text-xs"
                       >
-                        {route.recipient_type}:{route.recipient} ·{" "}
-                        {route.status}
+                        <div className="text-slate-700">
+                          {observationSummary(message)}
+                        </div>
+                        <details className="mt-1">
+                          <summary className="cursor-pointer text-sky-700">
+                            Payload
+                          </summary>
+                          <pre className="mt-1 overflow-auto rounded bg-white p-2 text-xs text-slate-700">
+                            {JSON.stringify(message.payload, null, 2)}
+                          </pre>
+                        </details>
+                        <MessageRoutes message={message} />
                       </li>
                     ))}
                   </ul>
-                )}
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         </Card>
 
         <Card title="Conflicts">
-          {conflictsQuery.isLoading && <LoadingState label="Loading conflicts…" />}
+          {conflictsQuery.isLoading && (
+            <LoadingState label="Loading conflicts…" />
+          )}
           {conflictsQuery.isError && (
             <ErrorState
               title="Could not load conflicts"
@@ -566,7 +704,10 @@ export function CollaborationPage() {
           )}
           <ul className="space-y-3">
             {plans.map((plan) => (
-              <li key={plan.id} className="rounded-md border border-slate-200 p-3">
+              <li
+                key={plan.id}
+                className="rounded-md border border-slate-200 p-3"
+              >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium text-slate-900">
                     {plan.objective}
@@ -578,7 +719,10 @@ export function CollaborationPage() {
                 </div>
                 <ol className="mt-2 space-y-1 text-xs text-slate-700">
                   {plan.steps.map((step) => (
-                    <li key={step.id} className="flex flex-wrap items-center gap-2">
+                    <li
+                      key={step.id}
+                      className="flex flex-wrap items-center gap-2"
+                    >
                       <span className="font-mono">{step.key}</span>
                       <span>{step.title}</span>
                       <span className="text-slate-500">
@@ -625,7 +769,10 @@ export function CollaborationPage() {
           )}
           <ul className="space-y-2 text-xs text-slate-700">
             {routes.map((route) => (
-              <li key={route.id} className="rounded border border-slate-100 p-2">
+              <li
+                key={route.id}
+                className="rounded border border-slate-100 p-2"
+              >
                 <span className="font-medium">
                   {route.recipient_type}:{route.recipient}
                 </span>{" "}

@@ -469,6 +469,11 @@ def publish_tool_observations(
         payload["summary"] = sanitize_text(summary.strip(), max_length=2000)
         payload["evidence_refs"] = captured_refs
         payload["provenance"] = provenance
+        from .observation_extract import extract_observation_facts
+
+        extracted = extract_observation_facts(payload)
+        if extracted:
+            payload["extracted"] = extracted
         correlation_id = hashlib.sha256(
             f"{run.correlation_id}:tool:{invocation_id}:{index}".encode()
         ).hexdigest()[:64]

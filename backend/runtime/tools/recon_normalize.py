@@ -13,14 +13,14 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urljoin, urlparse
 
 try:
     from .network_policy import safety_block_reason
 except ImportError:  # pragma: no cover - direct module loading in tests
     safety_block_reason = None
 
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.1.0"
 MAX_RECORDS = 500
 MAX_REDIRECT_HOPS = 5
 MAX_TEXT = 500
@@ -133,7 +133,15 @@ def _json_documents(
 
 def _string_list(value: Any) -> list[str]:
     if isinstance(value, str):
-        return [value] if value.strip() else []
+        if value.strip()[:1] == "[":
+            try:
+                decoded = json.loads(value)
+            except (json.JSONDecodeError, ValueError):
+                decoded = None
+            if isinstance(decoded, list):
+                value = decoded
+        if isinstance(value, str):
+            return [value] if value.strip() else []
     if isinstance(value, (list, tuple)):
         return [
             _text(item, 200)
@@ -354,6 +362,13 @@ def _parse_nmap_host(host_el, scope_validator, rejected, warnings):
                     value = _text(child.attrib.get(key), 160)
                     if value:
                         service_info[key] = value
+                cpes = [
+                    _text(cpe.text, 200)
+                    for cpe in child
+                    if _local_name(cpe.tag) == "cpe" and _text(cpe.text, 200)
+                ][:5]
+                if cpes:
+                    service_info["cpe"] = cpes
         if state == "closed":
             continue
         ports_seen += 1
@@ -601,6 +616,25 @@ def _parse_tls(stdout: str, targets: list[str], scope_validator):
     return records, warnings, rejected
 
 
+def _header_value(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            text = _header_value(item)
+            if text:
+                return text
+        return ""
+    if isinstance(value, dict):
+        return _header_value(value.get("value", value.get("values")))
+    if isinstance(value, str) and value.strip()[:1] in ("[", "{"):
+        try:
+            decoded = json.loads(value)
+        except (json.JSONDecodeError, ValueError):
+            decoded = None
+        if isinstance(decoded, (list, dict)):
+            return _header_value(decoded)
+    return _text(value, 400)
+
+
 def _normalize_headers(value: Any) -> dict[str, str]:
     headers: dict[str, str] = {}
     if isinstance(value, dict):
@@ -609,7 +643,7 @@ def _normalize_headers(value: Any) -> dict[str, str]:
                 break
             key_text = _text(key, 80).lower()
             if key_text:
-                headers[key_text] = _text(item, 400)
+                headers[key_text] = _header_value(item)
     elif isinstance(value, list):
         for item in value[:50]:
             if isinstance(item, str) and ":" in item:
@@ -620,8 +654,8 @@ def _normalize_headers(value: Any) -> dict[str, str]:
             elif isinstance(item, dict):
                 key_text = _text(item.get("name") or item.get("key"), 80).lower()
                 if key_text:
-                    headers[key_text] = _text(
-                        item.get("value", item.get("values")), 400
+                    headers[key_text] = _header_value(
+                        item.get("value", item.get("values"))
                     )
     return headers
 
@@ -643,6 +677,236 @@ def _normalize_tls_value(value: Any) -> Any:
     if isinstance(value, list):
         return _string_list(value)[:30]
     return _text(value, 300)
+
+
+_SURFACE_ROUTE_RE = re.compile(
+    r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,200}$"
+)
+_MAX_SURFACE_FORMS = 20
+_MAX_SURFACE_INPUTS = 40
+_MAX_SURFACE_LINKS = 40
+_MAX_SURFACE_SCRIPTS = 30
+_MAX_SURFACE_ROUTES = 30
+_MAX_SURFACE_PARAMS = 30
+_MAX_SURFACE_HINTS = 10
+
+
+def _same_host(candidate_url: str, observed_host: str) -> bool:
+    hostname = urlparse(candidate_url).hostname
+    return bool(hostname and observed_host and hostname.lower().rstrip(".") == observed_host)
+
+
+def _surface_url(raw: Any, base_url: str) -> str:
+    text = _text(raw, 1000)
+    if not text or text.startswith(("javascript:", "data:", "mailto:", "tel:", "#")):
+        return ""
+    if text.startswith("//"):
+        text = f"{urlparse(base_url).scheme or 'http'}:{text}"
+    resolved = urljoin(base_url, text)
+    parsed = urlparse(resolved)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    return resolved[:1000]
+
+
+def _surface_path(raw: Any) -> str:
+    text = _text(raw, 240)
+    if not text or not text.startswith("/") or text.startswith("//"):
+        return ""
+    if not _SURFACE_ROUTE_RE.match(text):
+        return ""
+    return text[:200]
+
+
+def _normalize_surface(
+    item: dict,
+    *,
+    url: str,
+    parsed,
+    scope_validator,
+    rejected: list[dict],
+    warnings: list[str],
+) -> dict:
+    """Normalize bounded page-level recon surface fields (#66).
+
+    Only names/types/paths/URLs are retained; input values, bodies, cookies,
+    and credentials are never part of the surface output. Out-of-scope links
+    and form targets are rejected rather than followed or materialized.
+    """
+    raw_surface = item.get("surface") if isinstance(item.get("surface"), dict) else {}
+    observed_host = (parsed.hostname or "").lower().rstrip(".")
+    query_parameters: list[str] = []
+    for name, _value in parse_qsl(parsed.query, keep_blank_values=True):
+        clean = _text(name, 120)
+        if clean and clean not in query_parameters:
+            query_parameters.append(clean)
+    raw_query = raw_surface.get("query_parameters") or item.get("query_parameters") or []
+    if isinstance(raw_query, str):
+        raw_query = [raw_query]
+    if isinstance(raw_query, list):
+        for raw_name in raw_query[: _MAX_SURFACE_PARAMS * 2]:
+            clean = _text(raw_name, 120)
+            if clean and clean not in query_parameters:
+                query_parameters.append(clean)
+
+    forms: list[dict] = []
+    raw_forms = raw_surface.get("forms") or item.get("forms") or []
+    if isinstance(raw_forms, list):
+        for raw_form in raw_forms[:_MAX_SURFACE_FORMS * 2]:
+            if not isinstance(raw_form, dict):
+                continue
+            if len(forms) >= _MAX_SURFACE_FORMS:
+                break
+            method = _text(raw_form.get("method") or "GET", 16).upper() or "GET"
+            if method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+                method = "GET"
+            action = ""
+            raw_action = raw_form.get("action")
+            raw_action_text = raw_action.strip() if isinstance(raw_action, str) else ""
+            skip_form = False
+            if raw_action_text:
+                resolved_action = _surface_url(raw_action_text, url)
+                if resolved_action and not _same_host(resolved_action, observed_host):
+                    warnings.append("skipped cross-origin form action")
+                    skip_form = True
+                elif resolved_action:
+                    if not _scope_allows(scope_validator, resolved_action):
+                        _reject(
+                            rejected,
+                            resolved_action,
+                            "Form action is outside approved scope.",
+                        )
+                        skip_form = True
+                    else:
+                        action = resolved_action
+                else:
+                    skip_form = True
+            if skip_form:
+                continue
+            inputs: list[dict] = []
+            raw_inputs = raw_form.get("inputs") or raw_form.get("fields") or []
+            if isinstance(raw_inputs, list):
+                for raw_input in raw_inputs[:_MAX_SURFACE_INPUTS * 2]:
+                    if len(inputs) >= _MAX_SURFACE_INPUTS:
+                        break
+                    if isinstance(raw_input, dict):
+                        name = _text(
+                            raw_input.get("name")
+                            or raw_input.get("id")
+                            or raw_input.get("field"),
+                            80,
+                        )
+                        input_type = _text(
+                            raw_input.get("type") or raw_input.get("kind"),
+                            40,
+                        ).lower()
+                    else:
+                        name = _text(raw_input, 80)
+                        input_type = ""
+                    if not name:
+                        continue
+                    # Never retain input values/defaults, even when supplied.
+                    entry = {"name": name}
+                    if input_type:
+                        entry["type"] = input_type
+                    if entry not in inputs:
+                        inputs.append(entry)
+            if not action and not inputs:
+                continue
+            form: dict[str, Any] = {"method": method}
+            if action:
+                form["action"] = action
+            if inputs:
+                form["inputs"] = inputs
+            if form not in forms:
+                forms.append(form)
+
+    def normalize_urls(raw_values: Any, *, limit: int, label: str) -> list[str]:
+        values: list[str] = []
+        if isinstance(raw_values, str):
+            raw_values = [raw_values]
+        if not isinstance(raw_values, list):
+            return values
+        for raw_value in raw_values[: limit * 3]:
+            if len(values) >= limit:
+                break
+            if isinstance(raw_value, dict):
+                raw_value = (
+                    raw_value.get("url")
+                    or raw_value.get("href")
+                    or raw_value.get("src")
+                    or raw_value.get("location")
+                )
+            candidate = _surface_url(raw_value, url)
+            if not candidate:
+                continue
+            if not _same_host(candidate, observed_host):
+                warnings.append(f"skipped cross-origin page {label}")
+                continue
+            if not _scope_allows(scope_validator, candidate):
+                _reject(
+                    rejected,
+                    candidate,
+                    f"Discovered page {label} is outside approved scope.",
+                )
+                continue
+            if candidate not in values:
+                values.append(candidate)
+        return values
+
+    links = normalize_urls(
+        raw_surface.get("links") or item.get("links") or [],
+        limit=_MAX_SURFACE_LINKS,
+        label="link",
+    )
+    scripts = normalize_urls(
+        raw_surface.get("scripts") or item.get("scripts") or [],
+        limit=_MAX_SURFACE_SCRIPTS,
+        label="script",
+    )
+    js_routes: list[str] = []
+    raw_routes = raw_surface.get("js_routes") or item.get("js_routes") or []
+    if isinstance(raw_routes, str):
+        raw_routes = [raw_routes]
+    if isinstance(raw_routes, list):
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        for raw_route in raw_routes[: _MAX_SURFACE_ROUTES * 3]:
+            route = _surface_path(raw_route)
+            if not route or route in js_routes:
+                continue
+            route_url = urljoin(origin + "/", route.lstrip("/"))
+            if not _scope_allows(scope_validator, route_url):
+                continue
+            js_routes.append(route)
+            if len(js_routes) >= _MAX_SURFACE_ROUTES:
+                break
+
+    auth_hints: list[str] = []
+    raw_hints = raw_surface.get("auth_hints") or item.get("auth_hints") or []
+    if isinstance(raw_hints, str):
+        raw_hints = [raw_hints]
+    if isinstance(raw_hints, list):
+        for raw_hint in raw_hints[:_MAX_SURFACE_HINTS * 2]:
+            hint = _text(raw_hint, 60).lower().strip()
+            if re.fullmatch(r"[a-z][a-z0-9_]{1,39}", hint) and hint not in auth_hints:
+                auth_hints.append(hint)
+            if len(auth_hints) >= _MAX_SURFACE_HINTS:
+                break
+
+    surface: dict[str, Any] = {}
+    if query_parameters:
+        surface["query_parameters"] = query_parameters[:_MAX_SURFACE_PARAMS]
+    if forms:
+        surface["forms"] = forms
+    if links:
+        surface["links"] = links
+    if scripts:
+        surface["scripts"] = scripts
+    if js_routes:
+        surface["js_routes"] = js_routes
+    if auth_hints:
+        surface["auth_hints"] = auth_hints
+    return surface
 
 
 def _parse_http(stdout: str, targets: list[str], scope_validator):
@@ -676,12 +940,22 @@ def _parse_http(stdout: str, targets: list[str], scope_validator):
             _reject(rejected, url, "HTTP result URL is outside approved scope.")
             continue
         headers = _normalize_headers(item.get("headers") or item.get("header"))
-        server = _text(
-            item.get("server") or item.get("web_server") or headers.get("server"),
-            200,
-        )
+        server = _header_value(
+            item.get("server")
+            or item.get("web_server")
+            or item.get("webserver")
+        )[:200]
+        if not server:
+            server = headers.get("server", "")[:200]
         if server and "server" not in headers:
             headers["server"] = server
+        content_type = _header_value(
+            item.get("content_type") or headers.get("content-type")
+        )[:200]
+        if content_type and "content-type" not in headers:
+            headers["content-type"] = content_type
+        method = _text(item.get("method") or "GET", 16).upper() or "GET"
+        content_length = _int(item.get("content_length"))
         technologies = _string_list(
             item.get("technologies")
             or item.get("tech")
@@ -738,6 +1012,31 @@ def _parse_http(stdout: str, targets: list[str], scope_validator):
         if len(raw_redirects) > MAX_REDIRECT_HOPS and len(redirect_chain) >= MAX_REDIRECT_HOPS:
             warnings.append("redirect chain truncated to bounded hop limit")
 
+        surface = _normalize_surface(
+            item,
+            url=url,
+            parsed=parsed,
+            scope_validator=scope_validator,
+            rejected=rejected,
+            warnings=warnings,
+        )
+        derived_hints: list[str] = []
+        if status_code == 401:
+            derived_hints.append("authentication_required")
+        elif status_code == 403:
+            derived_hints.append("access_forbidden")
+        for redirect_url in redirect_chain:
+            redirect_path = (urlparse(redirect_url).path or "").lower()
+            if any(token in redirect_path for token in ("login", "signin", "sign-in", "auth")):
+                derived_hints.append("login_redirect")
+                break
+        existing_hints = list(surface.get("auth_hints") or [])
+        for hint in derived_hints:
+            if hint not in existing_hints:
+                existing_hints.append(hint)
+        if existing_hints:
+            surface["auth_hints"] = existing_hints[:_MAX_SURFACE_HINTS]
+
         summary = f"HTTP {status_code if status_code is not None else 'response'} {url}"
         if title:
             summary += f' title="{title}"'
@@ -751,16 +1050,22 @@ def _parse_http(stdout: str, targets: list[str], scope_validator):
             "scheme": parsed.scheme.lower(),
             "port": parsed.port,
             "path": parsed.path or "/",
+            "method": method,
             "status_code": status_code,
             "title": title,
             "headers": headers,
             "server": server,
+            "content_type": content_type,
             "technologies": technologies,
             "technology_hints": technologies,
             "tls": tls,
             "redirect_chain": redirect_chain,
             "summary": _text(summary + ".", 500),
         }
+        if content_length is not None:
+            record["content_length"] = content_length
+        if surface:
+            record["surface"] = surface
         records.append(record)
 
         raw_paths = (

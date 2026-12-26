@@ -9,11 +9,12 @@ import re
 import ssl
 import sys
 import time
-from urllib.parse import urljoin, urlparse
+from html.parser import HTMLParser
+from urllib.parse import parse_qsl, urljoin, urlparse
 
 from recon_common import emit_json, tls_peer_metadata
 
-USER_AGENT = "metis-recon/1.0"
+USER_AGENT = "metis-recon/1.1"
 SAFE_PATHS = ("/robots.txt", "/sitemap.xml", "/.well-known/security.txt")
 MAX_BODY = 65536
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
@@ -21,6 +22,16 @@ _GENERATOR_RE = re.compile(
     r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']([^"\']+)["\']',
     re.IGNORECASE,
 )
+_ROUTE_STRING_RE = re.compile(r"""["'`](/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{1,200})["'`]""")
+_SURFACE_ROUTE_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{1,200}$")
+_MAX_SURFACE_FORMS = 20
+_MAX_SURFACE_INPUTS = 40
+_MAX_SURFACE_LINKS = 40
+_MAX_SURFACE_SCRIPTS = 30
+_MAX_SURFACE_ROUTES = 30
+_MAX_SURFACE_PARAMS = 30
+_MAX_SURFACE_HINTS = 10
+_MAX_INLINE_SCRIPT_CHARS = 65536
 
 
 def _normalize_url(raw: str) -> str:
@@ -97,6 +108,230 @@ def _title_and_technologies(headers: dict[str, str], body: str) -> tuple[str, li
     return title, technologies[:20]
 
 
+class _SurfaceHTMLParser(HTMLParser):
+    """Collect only structural page hints; never capture text or input values."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.forms: list[dict] = []
+        self.links: list[str] = []
+        self.scripts: list[str] = []
+        self.has_password_input = False
+        self._current_form: dict | None = None
+        self._in_inline_script = False
+        self._inline_buffer: list[str] = []
+        self._inline_chars = 0
+        self.inline_scripts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        attributes = {name.lower(): value for name, value in attrs if name}
+        if tag == "form":
+            if len(self.forms) < _MAX_SURFACE_FORMS:
+                self._current_form = {
+                    "method": (attributes.get("method") or "GET").strip().upper() or "GET",
+                    "action": (attributes.get("action") or "").strip(),
+                    "inputs": [],
+                }
+            else:
+                self._current_form = None
+        elif tag in ("input", "select", "textarea", "button"):
+            input_name = (attributes.get("name") or attributes.get("id") or "").strip()[:80]
+            input_type = (attributes.get("type") or tag).strip().lower()[:40]
+            if input_type == "password":
+                self.has_password_input = True
+            if (
+                self._current_form is not None
+                and input_name
+                and len(self._current_form["inputs"]) < _MAX_SURFACE_INPUTS
+                and all(item["name"] != input_name for item in self._current_form["inputs"])
+            ):
+                entry = {"name": input_name}
+                if input_type:
+                    entry["type"] = input_type
+                self._current_form["inputs"].append(entry)
+        elif tag in ("a", "area", "link"):
+            href = (attributes.get("href") or "").strip()
+            if href and len(self.links) < _MAX_SURFACE_LINKS:
+                self.links.append(href[:1000])
+        elif tag == "script":
+            src = (attributes.get("src") or "").strip()
+            if src:
+                if len(self.scripts) < _MAX_SURFACE_SCRIPTS:
+                    self.scripts.append(src[:1000])
+            elif self._inline_chars < _MAX_INLINE_SCRIPT_CHARS:
+                self._in_inline_script = True
+                self._inline_buffer = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_inline_script and self._inline_chars < _MAX_INLINE_SCRIPT_CHARS:
+            remaining = _MAX_INLINE_SCRIPT_CHARS - self._inline_chars
+            chunk = data[:remaining]
+            self._inline_buffer.append(chunk)
+            self._inline_chars += len(chunk)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form" and self._current_form is not None:
+            form = self._current_form
+            self._current_form = None
+            cleaned: dict = {"method": form["method"]}
+            if form["action"]:
+                cleaned["action"] = form["action"]
+            if form["inputs"]:
+                cleaned["inputs"] = form["inputs"]
+            if cleaned not in self.forms:
+                self.forms.append(cleaned)
+        elif tag == "script" and self._in_inline_script:
+            self._in_inline_script = False
+            if self._inline_buffer and len(self.inline_scripts) < 10:
+                self.inline_scripts.append("".join(self._inline_buffer))
+            self._inline_buffer = []
+
+
+def _same_origin(candidate_url: str, origin: str) -> bool:
+    parsed = urlparse(candidate_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    return parsed.netloc.lower() == origin.lower()
+
+
+def _resolve_surface_url(raw: str, base_url: str, origin: str) -> str:
+    value = (raw or "").strip()
+    if not value or value.startswith(("#", "javascript:", "data:", "mailto:", "tel:")):
+        return ""
+    if value.startswith("//"):
+        value = f"{urlparse(base_url).scheme or 'http'}:{value}"
+    resolved = urljoin(base_url, value)
+    parsed = urlparse(resolved)
+    if not _same_origin(resolved, origin):
+        return ""
+    if parsed.scheme not in ("http", "https"):
+        return ""
+    return resolved[:1000]
+
+
+def _extract_surface(
+    *,
+    requested_url: str,
+    final_url: str,
+    response: dict,
+    redirect_chain: list[str],
+    body: str,
+) -> dict:
+    """Extract bounded page-level recon surface (#66).
+
+    Only parameter names, form structure, same-origin URLs, route strings, and
+    coarse auth hints are retained. Input values, cookies, tokens, and bodies
+    are never emitted.
+    """
+    origin = urlparse(final_url).netloc
+    parser = _SurfaceHTMLParser()
+    parser.feed(body)
+    parser.close()
+
+    query_parameters: list[str] = []
+    for url in (requested_url, final_url):
+        for name, _value in parse_qsl(urlparse(url).query, keep_blank_values=True):
+            clean = name.strip()[:120]
+            if clean and clean not in query_parameters:
+                query_parameters.append(clean)
+
+    forms: list[dict] = []
+    for raw_form in parser.forms[:_MAX_SURFACE_FORMS]:
+        method = raw_form.get("method") if raw_form.get("method") in (
+            "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"
+        ) else "GET"
+        raw_action = (raw_form.get("action") or "").strip()
+        action = _resolve_surface_url(raw_action, final_url, origin)
+        if raw_action and not action:
+            continue
+        inputs = raw_form.get("inputs") or []
+        if not action and not inputs:
+            continue
+        form: dict = {"method": method}
+        if action:
+            form["action"] = action
+        if inputs:
+            form["inputs"] = inputs[:_MAX_SURFACE_INPUTS]
+        forms.append(form)
+
+    links: list[str] = []
+    for raw_link in parser.links:
+        resolved = _resolve_surface_url(raw_link, final_url, origin)
+        if resolved and resolved not in links:
+            links.append(resolved)
+        if len(links) >= _MAX_SURFACE_LINKS:
+            break
+    scripts: list[str] = []
+    for raw_script in parser.scripts:
+        resolved = _resolve_surface_url(raw_script, final_url, origin)
+        if resolved and resolved not in scripts:
+            scripts.append(resolved)
+        if len(scripts) >= _MAX_SURFACE_SCRIPTS:
+            break
+
+    js_routes: list[str] = []
+    for inline in parser.inline_scripts:
+        for match in _ROUTE_STRING_RE.finditer(inline):
+            route = match.group(1).split("?", 1)[0].split("#", 1)[0]
+            if not _SURFACE_ROUTE_RE.match(route) or route in js_routes:
+                continue
+            js_routes.append(route[:200])
+            if len(js_routes) >= _MAX_SURFACE_ROUTES:
+                break
+        if len(js_routes) >= _MAX_SURFACE_ROUTES:
+            break
+
+    auth_hints: list[str] = []
+
+    def add_hint(hint: str) -> None:
+        if hint not in auth_hints and len(auth_hints) < _MAX_SURFACE_HINTS:
+            auth_hints.append(hint)
+
+    headers = response.get("headers") or {}
+    status_code = response.get("status_code")
+    if parser.has_password_input:
+        add_hint("login_form")
+    if any(
+        any(token in (form.get("action") or "").lower() for token in ("login", "signin", "sign-in", "auth"))
+        for form in forms
+        if form.get("inputs")
+    ):
+        add_hint("login_form")
+    if any(
+        any(token in urlparse(link).path.lower() for token in ("/login", "/signin", "/sign-in"))
+        for link in links
+    ):
+        add_hint("login_link")
+    if any(
+        any(token in (urlparse(url).path or "").lower() for token in ("login", "signin", "sign-in", "auth"))
+        for url in redirect_chain
+    ):
+        add_hint("login_redirect")
+    if status_code == 401:
+        add_hint("authentication_required")
+    elif status_code == 403:
+        add_hint("access_forbidden")
+    if headers.get("www-authenticate"):
+        add_hint("www_authenticate")
+    if headers.get("set-cookie"):
+        add_hint("session_cookie_observed")
+
+    surface: dict = {}
+    if query_parameters:
+        surface["query_parameters"] = query_parameters[:_MAX_SURFACE_PARAMS]
+    if forms:
+        surface["forms"] = forms
+    if links:
+        surface["links"] = links
+    if scripts:
+        surface["scripts"] = scripts
+    if js_routes:
+        surface["js_routes"] = js_routes
+    if auth_hints:
+        surface["auth_hints"] = auth_hints
+    return surface
+
+
 def _probe_url(url: str, timeout: float, max_redirects: int) -> tuple[dict, str, str]:
     current = url
     redirect_chain: list[str] = []
@@ -169,6 +404,15 @@ def main(argv: list[str] | None = None) -> int:
                 "technologies": technologies,
                 "redirect_chain": redirect_chain,
             }
+            surface = _extract_surface(
+                requested_url=url,
+                final_url=final_url,
+                response=response,
+                redirect_chain=redirect_chain,
+                body=response["body"],
+            )
+            if surface:
+                record["surface"] = surface
             if parsed.scheme == "https":
                 tls: dict = {"enabled": True}
                 try:

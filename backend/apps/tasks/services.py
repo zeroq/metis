@@ -186,6 +186,10 @@ def update_task(*, task: Task, actor, changes: dict, rationale: str = "") -> Tas
         raise ValidationError({"timeout_seconds": "Timeout must be between 1 and 3600 seconds."})
     if "max_retries" in updates and not 0 <= int(updates["max_retries"]) <= 10:
         raise ValidationError({"max_retries": "Max retries must be between 0 and 10."})
+    if "metadata" in updates:
+        if not isinstance(updates["metadata"], dict):
+            raise ValidationError({"metadata": "Must be a JSON object."})
+        updates["metadata"] = sanitize_data(updates["metadata"])
 
     new_status = updates.get("status", task.status)
     if new_status != task.status and new_status not in ALLOWED_TRANSITIONS.get(
@@ -210,6 +214,7 @@ def update_task(*, task: Task, actor, changes: dict, rationale: str = "") -> Tas
         "provider",
         "model",
         "scope",
+        "metadata",
         "timeout_seconds",
         "max_retries",
         "status",

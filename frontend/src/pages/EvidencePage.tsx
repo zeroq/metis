@@ -67,6 +67,16 @@ export function EvidencePage() {
 
   const artifacts = evidenceQuery.data?.results ?? [];
   const targets = targetsQuery.data?.results ?? [];
+  const targetsById = new Map(targets.map((target) => [target.id, target]));
+  const labelForTarget = (targetId: string | null) => {
+    if (!targetId) return null;
+    const target = targetsById.get(targetId);
+    if (!target) return `Target: ${targetId}`;
+    const identifier = `${target.kind}:${target.identifier}`;
+    return target.name.trim()
+      ? `Target: ${target.name.trim()} (${identifier})`
+      : `Target: ${identifier}`;
+  };
 
   async function handleCapture(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -319,7 +329,9 @@ export function EvidencePage() {
           )}
           {artifacts.length > 0 && (
             <ul className="space-y-3" aria-label="Evidence artifacts">
-              {artifacts.map((artifact) => (
+              {artifacts.map((artifact) => {
+                const targetLabel = labelForTarget(artifact.target_id);
+                return (
                 <li
                   key={artifact.id}
                   className="rounded-md border border-slate-200 p-4"
@@ -328,6 +340,26 @@ export function EvidencePage() {
                     <span className="font-mono text-sm text-slate-900">
                       {artifact.artifact_type}
                     </span>
+                    {artifact.tool_id && (
+                      <span
+                        className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-700"
+                        title={`Creating tool: ${artifact.tool_id}${
+                          artifact.tool_version
+                            ? ` ${artifact.tool_version}`
+                            : ""
+                        }`}
+                      >
+                        {artifact.tool_id}
+                      </span>
+                    )}
+                    {targetLabel && (
+                      <span
+                        className="rounded bg-sky-50 px-1.5 py-0.5 text-xs text-sky-800"
+                        title={artifact.target_id ?? undefined}
+                      >
+                        {targetLabel}
+                      </span>
+                    )}
                     <StatusBadge value={artifact.classification} />
                     <StatusBadge value={artifact.redaction_status} />
                     <StatusBadge value={artifact.capture_source} />
@@ -341,9 +373,6 @@ export function EvidencePage() {
                   <p className="mt-1 text-xs text-slate-500">
                     Captured by {artifact.captured_by ?? "system"} ·{" "}
                     {formatDateTime(artifact.created_at)}
-                    {artifact.target_id
-                      ? ` · target ${artifact.target_id}`
-                      : ""}
                     {artifact.task_id ? ` · task ${artifact.task_id}` : ""}
                     {artifact.finding_id
                       ? ` · finding ${artifact.finding_id}`
@@ -354,7 +383,6 @@ export function EvidencePage() {
                     {artifact.agent_run_id
                       ? ` · agent run ${artifact.agent_run_id}`
                       : ""}
-                    {artifact.tool_id ? ` · tool ${artifact.tool_id}` : ""}
                   </p>
                   {verification[artifact.id] && (
                     <p className="mt-1 text-xs text-emerald-800">
@@ -388,7 +416,8 @@ export function EvidencePage() {
                     </Button>
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </Card>

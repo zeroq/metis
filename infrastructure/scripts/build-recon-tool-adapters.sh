@@ -18,5 +18,5 @@ build Dockerfile.dns metis/recon-dns:1.0.0
 build Dockerfile.subdomains metis/recon-subdomains:1.0.0
 build Dockerfile.nmap metis/recon-nmap:1.3.0
 build Dockerfile.tls metis/recon-tls:1.0.0
-build Dockerfile.http metis/recon-http:1.0.0
+build Dockerfile.http metis/recon-http:1.1.0
 build Dockerfile.httpx metis/recon-httpx:1.4.0

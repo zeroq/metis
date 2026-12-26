@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { AppRoutes } from "../src/app/AppRoutes";
@@ -163,7 +163,10 @@ describe("Agent run observability UI (#29)", () => {
         if (url === "/api/engagements/acme/agent-budget/") {
           return jsonResponse(observability.budget);
         }
-        if (url.startsWith("/api/engagements/acme/agent-runs/") && method === "GET") {
+        if (
+          url.startsWith("/api/engagements/acme/agent-runs/") &&
+          method === "GET"
+        ) {
           if (url === `/api/engagements/acme/agent-runs/${runId}/`) {
             return jsonResponse(currentRun);
           }
@@ -173,7 +176,10 @@ describe("Agent run observability UI (#29)", () => {
           url === `/api/engagements/acme/agent-runs/${runId}/cancel/` &&
           method === "POST"
         ) {
-          cancelBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          cancelBody = JSON.parse(String(init?.body)) as Record<
+            string,
+            unknown
+          >;
           currentRun = {
             ...currentRun,
             status: "CANCELLED",
@@ -191,12 +197,12 @@ describe("Agent run observability UI (#29)", () => {
     });
 
     expect(
-      await screen.findByRole("heading", { name: "Agent runs & observability" }),
+      await screen.findByRole("heading", {
+        name: "Agent runs & observability",
+      }),
     ).toBeInTheDocument();
     expect(await screen.findByText("$0.000117")).toBeInTheDocument();
-    expect(
-      await screen.findByText(/rate limits 2/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/rate limits 2/)).toBeInTheDocument();
     expect(
       await screen.findByText("Streaming evidence from admin route..."),
     ).toBeInTheDocument();
@@ -257,7 +263,10 @@ describe("Agent run observability UI (#29)", () => {
         if (url === `/api/engagements/acme/agent-runs/${runId}/`) {
           return jsonResponse(baseRun);
         }
-        if (url.startsWith("/api/engagements/acme/agent-runs/") && method === "GET") {
+        if (
+          url.startsWith("/api/engagements/acme/agent-runs/") &&
+          method === "GET"
+        ) {
           return jsonResponse(page([baseRun]));
         }
         throw new Error(`Unexpected fetch: ${method} ${url}`);
@@ -403,11 +412,17 @@ describe("Collaboration routing, planning, and conflicts UI (#30)", () => {
         if (url === "/api/auth/session/") {
           return jsonResponse(authenticatedSession);
         }
-        if (url.startsWith("/api/engagements/acme/messages/") && method === "GET") {
+        if (
+          url.startsWith("/api/engagements/acme/messages/") &&
+          method === "GET"
+        ) {
           return jsonResponse(page([message]));
         }
         if (url === "/api/engagements/acme/messages/" && method === "POST") {
-          messageBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          messageBody = JSON.parse(String(init?.body)) as Record<
+            string,
+            unknown
+          >;
           return jsonResponse(
             {
               ...message,
@@ -435,7 +450,10 @@ describe("Collaboration routing, planning, and conflicts UI (#30)", () => {
           url === `/api/engagements/acme/conflicts/${conflictId}/resolve/` &&
           method === "POST"
         ) {
-          resolveBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          resolveBody = JSON.parse(String(init?.body)) as Record<
+            string,
+            unknown
+          >;
           currentConflict = {
             ...currentConflict,
             status: "RESOLVED",
@@ -473,7 +491,11 @@ describe("Collaboration routing, planning, and conflicts UI (#30)", () => {
         name: "Collaboration routing & planning",
       }),
     ).toBeInTheDocument();
-    expect(await screen.findByText("Agents disagree on finding f-1 validation result.")).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        "Agents disagree on finding f-1 validation result.",
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByText("Validate upload endpoint")).toBeInTheDocument();
     expect(screen.getByText("MESSAGE_ROUTED")).toBeInTheDocument();
     expect(screen.getAllByText(/ROLE:reviewer/).length).toBeGreaterThan(0);
@@ -510,7 +532,117 @@ describe("Collaboration routing, planning, and conflicts UI (#30)", () => {
         rationale: "Evidence reviewed.",
       });
     });
-    expect(await screen.findByText(/Resolution: Reproduced/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Resolution: Reproduced/),
+    ).toBeInTheDocument();
+    fetchMock.mockRestore();
+  });
+
+  it("groups normalized observations into one message entry per tool invocation", async () => {
+    const observation = (
+      id: string,
+      toolId: string,
+      invocationId: string,
+      summary: string,
+    ) => ({
+      ...message,
+      id,
+      message_type: "OBSERVATION",
+      sender: "recon-agent",
+      recipient_type: "BROADCAST",
+      recipient: "",
+      recipient_role: "",
+      thread_id: "",
+      routes: [],
+      payload: {
+        summary,
+        provenance: {
+          tool_id: toolId,
+          tool_version: "1.0.0",
+          invocation_id: invocationId,
+          parser_version: "1.0.0",
+        },
+      },
+    });
+    const messages = [
+      observation(
+        "11111111-1111-4111-8111-111111111111",
+        "nmap",
+        "invocation-nmap",
+        "Port 22/tcp open on 192.168.178.10",
+      ),
+      observation(
+        "22222222-2222-4222-8222-222222222222",
+        "nmap",
+        "invocation-nmap",
+        "Port 80/tcp open on 192.168.178.10",
+      ),
+      observation(
+        "33333333-3333-4333-8333-333333333333",
+        "httpx",
+        "invocation-httpx",
+        "HTTP 200 https://192.168.178.10",
+      ),
+    ];
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (url.startsWith("/api/engagements/acme/messages/")) {
+          return jsonResponse(page(messages));
+        }
+        if (
+          url.startsWith("/api/engagements/acme/message-routes/") ||
+          url.startsWith("/api/engagements/acme/plans/") ||
+          url.startsWith("/api/engagements/acme/conflicts/") ||
+          url.startsWith("/api/engagements/acme/orchestration-decisions/")
+        ) {
+          return jsonResponse(page([]));
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, {
+      route: "/engagements/acme/collaboration",
+    });
+
+    const portSummary = await screen.findByText(
+      "Port 22/tcp open on 192.168.178.10",
+    );
+    const messagesList = portSummary.closest(
+      'ul[aria-label="Collaboration messages"]',
+    ) as HTMLElement | null;
+    expect(messagesList).not.toBeNull();
+    expect(
+      within(messagesList as HTMLElement).getByText(
+        "Port 22/tcp open on 192.168.178.10",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(messagesList as HTMLElement).getByText(
+        "Port 80/tcp open on 192.168.178.10",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(messagesList as HTMLElement).getByText(
+        "HTTP 200 https://192.168.178.10",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(messagesList as HTMLElement).getAllByText("OBSERVATION"),
+    ).toHaveLength(2);
+    expect(
+      within(messagesList as HTMLElement).getByText("nmap"),
+    ).toBeInTheDocument();
+    expect(
+      within(messagesList as HTMLElement).getByText("httpx"),
+    ).toBeInTheDocument();
+    expect(
+      within(messagesList as HTMLElement).getByText("2 observations"),
+    ).toBeInTheDocument();
     fetchMock.mockRestore();
   });
 });

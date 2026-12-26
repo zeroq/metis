@@ -24,7 +24,7 @@ def test_repo_tools_and_skills_load_and_validate():
         "nmap": "metis/recon-nmap:1.3.0",
         "nmap.service": "metis/recon-nmap:1.3.0",
         "tls.inspect": "metis/recon-tls:1.0.0",
-        "http.surface": "metis/recon-http:1.0.0",
+        "http.surface": "metis/recon-http:1.1.0",
     }
     for tool_id, image in adapter_images.items():
         execution = tools[tool_id].data["execution"]
@@ -43,6 +43,11 @@ def test_repo_tools_and_skills_load_and_validate():
         "http.surface",
         "mcp.fetch",
     }
+    instructions = skills["http-surface-discovery"].data["instructions"]
+    assert instructions.index("nmap safe port discovery first") < instructions.index(
+        "Run httpx only against"
+    )
+    assert "confirmed open" in instructions
 
 def test_repo_agent_definitions_load_and_validate():
     registry = CatalogRegistry()
@@ -62,4 +67,7 @@ def test_repo_agent_definitions_load_and_validate():
         "http.surface",
         "mcp.fetch",
     }
+    prompt = recon.data["system_prompt"]
+    assert "nmap port discovery before httpx" in prompt
+    assert "only against ports/services nmap confirmed open" in prompt
 

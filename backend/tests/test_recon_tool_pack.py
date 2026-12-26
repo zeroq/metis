@@ -189,7 +189,7 @@ ADAPTER_IMAGES = {
     "nmap.service": "metis/recon-nmap:1.3.0",
     "tls.inspect": "metis/recon-tls:1.0.0",
     "httpx": "metis/recon-httpx:1.4.0",
-    "http.surface": "metis/recon-http:1.0.0",
+    "http.surface": "metis/recon-http:1.1.0",
 }
 
 
@@ -237,8 +237,17 @@ def test_recon_adapter_scripts_run_against_local_fixture(tmp_path):
             if self.path == "/":
                 body = (
                     b"<html><head><title>Fixture Recon App</title>"
-                    b'<meta name="generator" content="FixtureCMS"></head>'
-                    b"<body>fixture</body></html>"
+                    b'<meta name="generator" content="FixtureCMS">'
+                    b'<script src="/static/app.js"></script>'
+                    b'<script>fetch("/api/v1/items?limit=5")</script>'
+                    b"</head><body>"
+                    b'<a href="/search?q=fixture">Search</a>'
+                    b'<a href="https://evil.example.net/out">External</a>'
+                    b'<form method="post" action="/login">'
+                    b'<input name="user" type="text" value="alice">'
+                    b'<input name="password" type="password" value="hunter2">'
+                    b"</form>"
+                    b"fixture</body></html>"
                 )
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
@@ -294,6 +303,25 @@ def test_recon_adapter_scripts_run_against_local_fixture(tmp_path):
     assert "FixtureServer" in result["headers"]["server"]
     assert "FixtureStack" in result["technologies"]
     assert "FixtureCMS" in result["technologies"]
+    surface = result["surface"]
+    assert "query_parameters" not in surface
+    assert surface["forms"] == [
+        {
+            "method": "POST",
+            "action": f"http://127.0.0.1:{port}/login",
+            "inputs": [
+                {"name": "user", "type": "text"},
+                {"name": "password", "type": "password"},
+            ],
+        }
+    ]
+    assert f"http://127.0.0.1:{port}/search?q=fixture" in surface["links"]
+    assert all("evil.example.net" not in link for link in surface["links"])
+    assert surface["scripts"] == [f"http://127.0.0.1:{port}/static/app.js"]
+    assert "/api/v1/items" in surface["js_routes"]
+    assert "login_form" in surface["auth_hints"]
+    assert "hunter2" not in json.dumps(result)
+    assert "alice" not in json.dumps(result)
     assert [item["path"] for item in result["safe_paths"]] == ["/robots.txt"]
     assert result["safe_paths"][0]["status_code"] == 200
 
@@ -1414,3 +1442,75 @@ def ResponseHasObservation(run):
         message_type="OBSERVATION",
         payload__provenance__tool_id="nmap.service",
     ).exists()
+
+
+def test_http_parser_normalizes_list_shaped_headers_and_bounded_surface():
+    scope = _FakeScope({"inscope.example.local"})
+    stdout = json.dumps(
+        {
+            "url": "https://inscope.example.local/search?q=test",
+            "status_code": 200,
+            "title": "Search",
+            "server": '["nginx/1.24.0 (Ubuntu)"]',
+            "headers": {
+                "Server": '["nginx/1.24.0 (Ubuntu)"]',
+                "Connection": ["keep-alive"],
+                "Content-Type": ["text/html; charset=utf-8"],
+            },
+            "technologies": '["React", "Next.js"]',
+            "surface": {
+                "query_parameters": ["q"],
+                "forms": [
+                    {
+                        "method": "post",
+                        "action": "/login",
+                        "inputs": [
+                            {"name": "username", "type": "text", "value": "secret-user"},
+                            {"name": "password", "type": "password", "value": "secret-pass"},
+                        ],
+                    },
+                    {
+                        "method": "GET",
+                        "action": "https://evil.example.net/stolen",
+                    },
+                ],
+                "links": [
+                    "/dashboard",
+                    "https://evil.example.net/out",
+                    "https://inscope.example.local/api/items",
+                ],
+                "scripts": ["/static/app.js"],
+                "js_routes": ["/api/v1/users", "https://evil.example.net/route"],
+                "auth_hints": ["login_form", "bad hint!"],
+            },
+        }
+    )
+    result = normalize_tool_output(
+        tool_id="http.surface",
+        stdout=stdout,
+        targets=["https://inscope.example.local/search"],
+        scope_validator=scope,
+    )
+    http = next(item for item in result["records"] if item["record_type"] == "http")
+    assert http["server"] == "nginx/1.24.0 (Ubuntu)"
+    assert http["headers"]["server"] == "nginx/1.24.0 (Ubuntu)"
+    assert http["headers"]["connection"] == "keep-alive"
+    assert http["headers"]["content-type"] == "text/html; charset=utf-8"
+    surface = http["surface"]
+    assert surface["query_parameters"] == ["q"]
+    assert surface["forms"][0]["action"] == "https://inscope.example.local/login"
+    assert surface["forms"][0]["inputs"] == [
+        {"name": "username", "type": "text"},
+        {"name": "password", "type": "password"},
+    ]
+    assert len(surface["forms"]) == 1
+    assert surface["links"] == [
+        "https://inscope.example.local/dashboard",
+        "https://inscope.example.local/api/items",
+    ]
+    assert surface["scripts"] == ["https://inscope.example.local/static/app.js"]
+    assert surface["js_routes"] == ["/api/v1/users"]
+    assert surface["auth_hints"] == ["login_form"]
+    assert "secret-user" not in json.dumps(result)
+    assert "secret-pass" not in json.dumps(result)
+    assert "evil.example.net" not in json.dumps(surface)

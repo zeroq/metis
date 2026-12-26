@@ -1,8 +1,8 @@
 id: http.surface
-version: 1.0.0
+version: 1.1.0
 name: HTTP Surface Enumerator
 kind: cli
-description: Bounded HTTP surface probe covering status, headers, title, technology hints, TLS metadata, bounded redirects, and safe robots/sitemap/common paths.
+description: Bounded HTTP surface probe covering status, headers, title, technology hints, TLS metadata, bounded redirects, safe robots/sitemap/common paths, and bounded page-level surface hints (query parameters, forms, same-origin links/scripts, JS route strings, auth hints).
 requires_scope_check: true
 requires_approval: false
 execution:
@@ -27,7 +27,7 @@ execution:
         minimum: 1
         maximum: 30
   isolation: docker
-  container_image: metis/recon-http:1.0.0
+  container_image: metis/recon-http:1.1.0
   container_network: bridge
   env_allowlist: []
   timeout_seconds: 120

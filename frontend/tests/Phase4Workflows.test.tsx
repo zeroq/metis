@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { AppRoutes } from "../src/app/AppRoutes";
@@ -350,6 +350,57 @@ describe("Phase 4 operator workflows", () => {
       classification: "INTERNAL",
       target_id: target.id,
     });
+    fetchMock.mockRestore();
+  });
+
+  it("names the tool that created a tool-output artifact next to its type", async () => {
+    const toolArtifact = {
+      ...artifact,
+      id: "99999999-9999-4999-8999-999999999999",
+      artifact_type: "TOOL_OUTPUT",
+      media_type: "text/plain; charset=utf-8",
+      sha256: "e".repeat(64),
+      classification: "INTERNAL",
+      capture_source: "TOOL",
+      tool_id: "httpx",
+      tool_version: "1.4.0",
+      provenance: { capture: "tool_execution", stream: "stdout" },
+    };
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (url === "/api/engagements/acme-web/targets/") {
+          return jsonResponse(page([target]));
+        }
+        if (
+          url === "/api/engagements/acme-web/evidence/" &&
+          method === "GET"
+        ) {
+          return jsonResponse(page([toolArtifact]));
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, {
+      route: "/engagements/acme-web/evidence",
+    });
+
+    expect(await screen.findByText(toolArtifact.sha256)).toBeInTheDocument();
+    const item = screen.getByText(toolArtifact.sha256).closest("li");
+    expect(item).not.toBeNull();
+    const type = within(item as HTMLElement).getByText("TOOL_OUTPUT");
+    expect(type).toHaveTextContent("TOOL_OUTPUT");
+    expect(type.nextElementSibling).toHaveTextContent("httpx");
+    expect(
+      within(item as HTMLElement).getByText(
+        "Target: App (DOMAIN:app.example.local)",
+      ),
+    ).toBeInTheDocument();
     fetchMock.mockRestore();
   });
 

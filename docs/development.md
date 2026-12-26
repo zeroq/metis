@@ -406,12 +406,50 @@ sh infrastructure/scripts/build-recon-tool-adapters.sh
 ```
 
 The image tags (`metis/recon-dns:1.0.0`, `metis/recon-subdomains:1.0.0`,
-`metis/recon-nmap:1.3.0`, `metis/recon-tls:1.0.0`, `metis/recon-http:1.0.0`,
+`metis/recon-nmap:1.3.0`, `metis/recon-tls:1.0.0`, `metis/recon-http:1.1.0`,
 `metis/recon-httpx:1.4.0`) correspond to the manifests in `tools/`. If you
 mirror images to a registry, preserve the version tag or pin the pushed image
 digest in the manifest when rotating versions. Active subdomain discovery and
 broader service/version scans are approval-gated; model-supplied arguments stay
 inside manifest allowlists and per-target throttle policy.
+
+Recon workflows are ordered for speed and efficiency: run `nmap` safe port
+discovery first, then run `httpx` only against discovered open HTTP/HTTPS ports
+(and any explicitly supplied in-scope URLs). Reuse existing observations and
+endpoints instead of repeating identical tool calls.
+
+Derived recon metadata is normalized and bounded:
+
+- Target metadata stores a deterministic `inventory` of open ports, services
+  (name/product/version/extrainfo/tunnel/method/CPE), per-port HTTP summaries,
+  technologies with source labels, and evidence references. Inventory merges
+  are idempotent and list-shaped legacy values are unwrapped.
+- Endpoint metadata captures bounded page-level surface hints: query parameter
+  names, form method/action/input names and types, same-origin links/scripts,
+  JS route strings, and coarse auth hints. Input values, cookies, tokens, and
+  response bodies are never retained, and cross-origin/out-of-scope links and
+  form actions are skipped/rejected.
+- Collaboration context exposed to agents includes bounded target/endpoint
+  metadata, inventory, parameters/shape, provenance, and evidence metadata
+  links resolved from referenced evidence artifacts.
+- Follow-up web/API discovery tasks include the distilled port, service,
+  technology, endpoint, and parameter summary, and are deduplicated/merged per
+  target and specialist role.
+
+To backfill normalized metadata from persisted observations and repair missing
+recon-to-specialist handoffs without rerunning tools, models, materialization,
+or altering raw evidence (idempotent; safe to repeat):
+
+```bash
+python backend/manage.py repair_recon_handoff --engagement <slug> --verify-only
+python backend/manage.py repair_recon_handoff --engagement <slug> --normalize-only --dry-run
+python backend/manage.py repair_recon_handoff --engagement <slug>
+```
+
+`verify-only` reports missing inventory ports, list-shaped server metadata, and
+missing follow-up tasks without changes. `--normalize-only` only backfills
+derived target/endpoint metadata; the default command also creates or refreshes
+deduplicated follow-up tasks and prints a verification summary.
 
 ### Backup and restore management commands
 

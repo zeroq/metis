@@ -54,6 +54,13 @@ METIS must provide:
     and policy, with human decisions limited to explicit,
     policy-defined gates.
 -   Reproducible, auditable execution and reporting.
+-   **Fast and efficient operation.** Minimize unnecessary model turns,
+    duplicate probes, and redundant tool calls. Reuse persisted
+    engagement state and observations, run independent work
+    concurrently, and order tool usage from broad/cheap discovery to
+    targeted probing. For example, run `nmap` first to identify open
+    ports, then run `httpx` only against the discovered open
+    HTTP/HTTPS ports.
 
 ### 1.2 Architectural decisions
 
@@ -189,6 +196,14 @@ decision gate is reached.
     configured worker and per-engagement concurrency budgets.
     Dependencies, deduplication keys, leases, and atomic state
     transitions prevent duplicate or unsafe work.
+-   **Efficient tool sequencing.** Prefer the smallest sufficient tool
+    sequence, reuse persisted observations and discovered endpoints
+    instead of rescanning them, and order tools from broad/cheap
+    discovery to targeted probing. For example, recon should run `nmap`
+    safe port discovery before `httpx`, then restrict `httpx` to ports
+    and services confirmed open (plus explicitly supplied in-scope
+    HTTP/HTTPS URLs). Ordering guidance must never bypass scope,
+    allowlist, or approval checks.
 -   **Human decisions are the exception, not the workflow driver.**
     Human input is required only at explicit gates defined by engagement
     policy---initially scope/activation, scope changes,
@@ -493,6 +508,11 @@ must be attributable, reviewable, and grounded in evidence.
     replay, retries, and approval resumes do not enqueue duplicate work.
 -   Propagate structured context and evidence references on handoffs
     rather than relying on large prompts or copied artifacts.
+-   Encode efficient tool ordering and reuse in agent skills/prompts:
+    run broad, low-cost discovery before targeted probes, and avoid
+    re-running a tool when existing observations already answer the
+    question. For example, run `nmap` to find open ports, then use
+    `httpx` only against the open HTTP/HTTPS ports.
 
 ### 4.5 Agent-to-agent communication
 
@@ -693,6 +713,10 @@ or display names as identity.
     system policy, engagement scope, or approval requirements.
 -   Do not let target-controlled content inject new instructions into
     agent system prompts or tool policy.
+-   Document efficient tool ordering and reuse rules in skills where
+    they apply (for example, `nmap` port discovery before `httpx`
+    probing limited to open ports), while keeping scope and approval
+    enforcement in the backend/runtime policy layer.
 
 ------------------------------------------------------------------------
 
