@@ -1,0 +1,12 @@
+# Keep adapter build contexts reproducible and free of local secrets/data.
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.env
+.env.*
+*.pem
+*.key
+*.sqlite3
+*.sqlite3-*
+*.log
+.DS_Store

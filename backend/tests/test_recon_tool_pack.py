@@ -182,14 +182,16 @@ def test_recon_manifests_are_bounded_versioned_and_isolated():
     assert service_flags["--top-ports"]["maximum"] == 1000
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_ADAPTER_LOCK = json.loads(
+    (_REPO_ROOT / "tool-adapters" / "recon" / "images.lock.json").read_text()
+)
 ADAPTER_IMAGES = {
-    "dns.lookup": "metis/recon-dns:1.0.0",
-    "subdomain.discover": "metis/recon-subdomains:1.0.0",
-    "nmap": "metis/recon-nmap:1.3.0",
-    "nmap.service": "metis/recon-nmap:1.3.0",
-    "tls.inspect": "metis/recon-tls:1.0.0",
-    "httpx": "metis/recon-httpx:1.4.0",
-    "http.surface": "metis/recon-http:1.1.0",
+    tool_id: (
+        f"{_ADAPTER_LOCK['images'][image_key]['repository']}"
+        f"@{_ADAPTER_LOCK['images'][image_key]['digest']}"
+    )
+    for tool_id, image_key in _ADAPTER_LOCK["tools"].items()
 }
 
 
@@ -225,8 +227,20 @@ def test_recon_adapter_sources_are_versioned_with_pinned_build_bases():
     build_script = (
         repo_root / "infrastructure" / "scripts" / "build-recon-tool-adapters.sh"
     ).read_text()
-    for image in set(ADAPTER_IMAGES.values()):
-        assert image in build_script
+    assert "recon_adapter_images.py" in build_script
+    assert " verify" in build_script
+    assert " plan" in build_script
+    lock = json.loads(
+        (repo_root / "tool-adapters" / "recon" / "images.lock.json").read_text()
+    )
+    for tool_id, image_key in lock["tools"].items():
+        execution = tools[tool_id].data["execution"]
+        assert execution["container_image"] == ADAPTER_IMAGES[tool_id]
+        assert execution["container_image"].startswith(
+            f"ghcr.io/zeroq/metis/{image_key}@sha256:"
+        )
+        dockerfile = lock["images"][image_key]["dockerfile"]
+        assert dockerfile in dockerfiles[tool_id] or dockerfile in dockerfiles.values()
 
 
 def test_recon_adapter_scripts_run_against_local_fixture(tmp_path):

@@ -1,0 +1,143 @@
+name: Recon adapter images
+
+on:
+  pull_request:
+    paths:
+      - "tool-adapters/recon/**"
+      - "tools/**"
+      - "infrastructure/scripts/recon_adapter_images.py"
+      - "infrastructure/scripts/build-recon-tool-adapters.sh"
+      - ".github/workflows/recon-adapters.yml"
+  push:
+    branches: [master]
+    tags: ["recon-adapters-v*"]
+    paths:
+      - "tool-adapters/recon/**"
+      - "tools/**"
+      - "infrastructure/scripts/recon_adapter_images.py"
+      - "infrastructure/scripts/build-recon-tool-adapters.sh"
+      - ".github/workflows/recon-adapters.yml"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish verified adapter images to the locked registry"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify lock, base digests, source hashes, and manifests
+        run: python infrastructure/scripts/recon_adapter_images.py verify
+      - name: Verify tool manifests are rendered from the lock
+        run: python infrastructure/scripts/recon_adapter_images.py render --check
+
+  build-reproducibly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build each adapter twice and compare immutable manifest digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS=$'\t' read -r platform key dockerfile repository tag pinned; do
+            echo "::group::${key} reproducible build"
+            for attempt in 1 2; do
+              docker buildx build \
+                --platform "$platform" \
+                --provenance=false \
+                --sbom=false \
+                --output "type=oci,dest=/tmp/${key}-${attempt}.tar,rewrite-timestamp=true" \
+                -f "tool-adapters/recon/${dockerfile}" \
+                tool-adapters/recon
+            done
+            python3 - "$key" "/tmp/${key}-1.tar" "/tmp/${key}-2.tar" <<'PY'
+          import json
+          import sys
+          import tarfile
+
+          key, first_path, second_path = sys.argv[1:]
+
+          def manifest_digest(path: str) -> str:
+              with tarfile.open(path) as archive:
+                  index = json.load(archive.extractfile("index.json"))
+              manifests = index.get("manifests", [])
+              if len(manifests) != 1:
+                  raise SystemExit(f"{key}: expected one OCI manifest, got {manifests}")
+              return manifests[0]["digest"]
+
+          first = manifest_digest(first_path)
+          second = manifest_digest(second_path)
+          if first != second:
+              raise SystemExit(
+                  f"{key}: non-reproducible build; first={first}, second={second}"
+              )
+          print(f"{key}: reproducible OCI manifest digest {first}")
+          PY
+            echo "::endgroup::"
+          done < <(python3 infrastructure/scripts/recon_adapter_images.py plan)
+
+  publish:
+    needs: [verify, build-reproducibly]
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish) || startsWith(github.ref, 'refs/tags/recon-adapters-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish images and verify locked immutable digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS=$'\t' read -r platform key dockerfile repository tag pinned; do
+            expected_digest="${pinned#*@}"
+            echo "::group::${key} publish"
+            docker buildx build \
+              --platform "$platform" \
+              --provenance=false \
+              --sbom=false \
+              --metadata-file "/tmp/${key}.metadata.json" \
+              --output "type=image,name=${repository}:${tag},push=true,rewrite-timestamp=true" \
+              -f "tool-adapters/recon/${dockerfile}" \
+              tool-adapters/recon
+            python3 - "$key" "/tmp/${key}.metadata.json" "$expected_digest" "$repository" "$tag" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          key, metadata_path, expected, repository, tag = sys.argv[1:]
+          metadata = json.loads(Path(metadata_path).read_text())
+          actual = metadata.get("containerimage.digest")
+          if actual != expected:
+              raise SystemExit(
+                  f"{key}: published digest {actual} does not match locked digest {expected}; "
+                  f"refusing to claim {repository}:{tag} is verified"
+              )
+          print(f"{repository}:{tag} verified at immutable digest {actual}")
+          PY
+            echo "::endgroup::"
+          done < <(python3 infrastructure/scripts/recon_adapter_images.py plan)

@@ -419,13 +419,62 @@ Build the images on the worker host before executing recon tools:
 sh infrastructure/scripts/build-recon-tool-adapters.sh
 ```
 
-The image tags (`metis/recon-dns:1.0.0`, `metis/recon-subdomains:1.0.0`,
-`metis/recon-nmap:1.3.0`, `metis/recon-tls:1.0.0`, `metis/recon-http:1.1.0`,
-`metis/recon-httpx:1.4.0`) correspond to the manifests in `tools/`. If you
-mirror images to a registry, preserve the version tag or pin the pushed image
-digest in the manifest when rotating versions. Active subdomain discovery and
-broader service/version scans are approval-gated; model-supplied arguments stay
-inside manifest allowlists and per-target throttle policy.
+`tool-adapters/recon/images.lock.json` is the source of truth for adapter
+packaging. Each image entry records its version tag, immutable
+`ghcr.io/zeroq/metis/recon-*@sha256:<digest>` reference, all locked base image
+digests, and SHA-256 hashes of the Dockerfile and every adapter source file
+copied into the image by that Dockerfile. `tools/*.yaml` manifests reference
+those immutable digest references; they never use mutable tags. The
+`.dockerignore` and verifier reject secret-looking files and Dockerfile
+`ARG`/`ENV` secrets so credentials or engagement data cannot be baked into an
+adapter image.
+
+Verify the lock, base digests, source hashes, and rendered manifests (and
+re-render deterministically after updating the lock):
+
+```bash
+python3 infrastructure/scripts/recon_adapter_images.py verify
+python3 infrastructure/scripts/recon_adapter_images.py render --check
+python3 infrastructure/scripts/recon_adapter_images.py render
+```
+
+Build the locked images on the worker host (Docker required):
+
+```bash
+sh infrastructure/scripts/build-recon-tool-adapters.sh
+```
+
+The script verifies the lock first, builds every adapter with the locked
+platform, and labels it with the locked repository/tag. The GitHub Actions
+workflow in `.github/workflows/recon-adapters.yml` verifies lock/manifest/source
+integrity on changes, builds every adapter twice with BuildKit timestamp
+rewriting and compares the immutable OCI manifest digests for reproducibility,
+and publishes only when the pushed registry digest matches the digest recorded
+in the lock (on a `recon-adapters-v*` tag or an explicit `workflow_dispatch`
+with `publish=true`).
+
+When adapter source or a Dockerfile changes, bump the image version as needed,
+build and publish the new version to the chosen registry, then record its
+immutable digest and render the catalog:
+
+```bash
+python3 infrastructure/scripts/recon_adapter_images.py record-digest \
+  recon-dns sha256:<published-digest>
+python3 infrastructure/scripts/recon_adapter_images.py verify
+```
+
+`record-digest` refreshes source/Dockerfile/base hashes from the reviewed
+context, updates the lock and `tools/*.yaml` manifests, and fails if anything is
+inconsistent. Source changes without a newly recorded digest fail verification,
+so a tag or manifest can no longer drift from its source. To use an internal
+mirror, copy the same immutable digests and run
+`recon_adapter_images.py set-registry registry.internal/metis` followed by
+`render`; this changes only image references, never commands, scope checks, or
+approval policy (see `docs/deployment.md`).
+
+Active subdomain discovery and broader service/version scans are
+approval-gated; model-supplied arguments stay inside manifest allowlists and
+per-target throttle policy.
 
 Recon workflows are ordered for speed and efficiency: run `nmap` safe port
 discovery first, then run `httpx` only against discovered open HTTP/HTTPS ports

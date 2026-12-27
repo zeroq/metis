@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 from apps.gitstore.catalog import CatalogRegistry
 
 
@@ -17,19 +20,17 @@ def test_repo_tools_and_skills_load_and_validate():
     ):
         assert tool_id in tools
     assert tools["mcp.fetch"].data["kind"] == "mcp_stdio"
-    adapter_images = {
-        "httpx": "metis/recon-httpx:1.4.0",
-        "dns.lookup": "metis/recon-dns:1.0.0",
-        "subdomain.discover": "metis/recon-subdomains:1.0.0",
-        "nmap": "metis/recon-nmap:1.3.0",
-        "nmap.service": "metis/recon-nmap:1.3.0",
-        "tls.inspect": "metis/recon-tls:1.0.0",
-        "http.surface": "metis/recon-http:1.1.0",
-    }
-    for tool_id, image in adapter_images.items():
+    lock = json.loads(
+        (Path(__file__).resolve().parents[2] / "tool-adapters" / "recon" / "images.lock.json").read_text()
+    )
+    for tool_id, image_key in lock["tools"].items():
+        image = lock["images"][image_key]
+        expected = f"{image['repository']}@{image['digest']}"
+        assert expected.startswith("ghcr.io/zeroq/metis/")
+        assert "@sha256:" in expected
         execution = tools[tool_id].data["execution"]
         assert execution["isolation"] == "docker"
-        assert execution["container_image"] == image
+        assert execution["container_image"] == expected
 
     skills = registry.load_skills()
     assert "http-surface-discovery" in skills
@@ -71,3 +72,21 @@ def test_repo_agent_definitions_load_and_validate():
     assert "nmap port discovery before httpx" in prompt
     assert "only against ports/services nmap confirmed open" in prompt
 
+
+
+def test_docker_tool_manifests_require_digest_pinned_images():
+    import copy
+
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(
+        (Path(__file__).resolve().parents[2] / "schemas" / "tool.schema.json").read_text()
+    )
+    validator = Draft202012Validator(schema)
+    tools = CatalogRegistry().load_tools()
+    tool = copy.deepcopy(tools["dns.lookup"].data)
+    assert validator.is_valid(tool)
+    tool["execution"]["container_image"] = "metis/recon-dns:1.0.0"
+    assert not validator.is_valid(tool)
+    tool["execution"]["container_image"] = "metis/recon-dns@sha256:latest"
+    assert not validator.is_valid(tool)

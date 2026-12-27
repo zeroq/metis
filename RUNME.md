@@ -19,11 +19,18 @@ dispatcher, optional agent worker, and frontend, and how to use the application.
 | Docker | Required for the bundled recon tool pack (`dns.lookup`, `subdomain.discover`, `nmap`, `nmap.service`, `tls.inspect`, `httpx`, `http.surface`) |
 | Optional: Redis + `channels-redis` | Only for cross-process WebSocket fan-out |
 
-Build the pinned recon adapter images on the worker host before running recon:
+Recon tool manifests reference immutable digest-pinned images recorded in
+`tool-adapters/recon/images.lock.json`. Build the locked images on the worker
+host before running recon (the script verifies the lock, source hashes, and
+manifest mapping first):
 
 ```bash
 sh infrastructure/scripts/build-recon-tool-adapters.sh
 ```
+
+To use a mirror registry, preserve the locked digests and run
+`python3 infrastructure/scripts/recon_adapter_images.py set-registry <registry>`
+then `render`; see `docs/deployment.md`.
 
 Run the commands below from the repository root unless noted otherwise.
 

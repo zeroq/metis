@@ -28,7 +28,7 @@ execution:
         minimum: 0
         maximum: 2
   isolation: docker
-  container_image: metis/recon-nmap:1.3.0
+  container_image: ghcr.io/zeroq/metis/recon-nmap@sha256:4c16592e999e0ecad0688b0a9357fba9c22e8e449361d35685c450131916a874
   container_network: bridge
   env_allowlist: []
   timeout_seconds: 180

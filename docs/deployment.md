@@ -114,7 +114,11 @@ export OPENROUTER_APP_NAME=METIS
 export OPENROUTER_SITE_URL=https://metis.example.internal
 # Inject OPENROUTER_API_KEY from the host secret manager; never commit it.
 
-# Build the pinned recon adapter images on the worker host (Docker required):
+# Pull or build the digest-pinned recon adapter images on the worker host.
+# The manifests in tools/*.yaml reference immutable registry digests from
+# tool-adapters/recon/images.lock.json (currently ghcr.io/zeroq/metis/
+# recon-*@sha256:...). Authenticate first if the GHCR packages are private.
+# docker login ghcr.io
 sh infrastructure/scripts/build-recon-tool-adapters.sh
 # export METIS_OPENROUTER_MODEL=openrouter/auto
 # Optional cross-process real-time fan-out:
@@ -135,6 +139,47 @@ forward `/api` and `/admin` to Django. If the frontend is served from a
 different origin, set `VITE_API_BASE_URL` at build time and include the
 frontend origin in `CORS_ALLOWED_ORIGINS`. When served same-origin behind the
 proxy, leave `VITE_API_BASE_URL` empty.
+
+## Recon adapter images, mirroring, and promotion
+
+Recon tool manifests (`dns.lookup`, `subdomain.discover`, `nmap`,
+`nmap.service`, `tls.inspect`, `httpx`, `http.surface`) reference immutable
+`image@sha256:<digest>` values recorded in
+`tool-adapters/recon/images.lock.json`. The Dockerfiles pin their base images by
+digest, and the lock also records hashes of every copied adapter source file and
+the exact SHA-256 digest of each published image. CI verifies those bindings,
+builds each adapter reproducibly with BuildKit timestamp rewriting, and only
+publishes when the pushed digest matches the lock.
+
+To mirror or promote images to an internal registry without changing manifest
+policy boundaries:
+
+1. Pull each image from the lock by immutable digest, for example
+   `docker pull ghcr.io/zeroq/metis/recon-dns@sha256:<digest>`.
+2. Push the identical digest to the mirror repository, preserving the digest.
+   Never retag the source with a different build or push `latest`.
+3. Point the lock at the mirror and deterministically render the tool
+   manifests:
+   ```bash
+   python3 infrastructure/scripts/recon_adapter_images.py set-registry \
+     registry.internal/metis
+   python3 infrastructure/scripts/recon_adapter_images.py render
+   python3 infrastructure/scripts/recon_adapter_images.py verify
+   ```
+   Because the digest is preserved, the mirrored image is byte-identical to the
+   reviewed build. Only `container_image` references change; commands,
+   allowlists, scope checks, approval flags, resource limits, and network
+   policy in `tools/*.yaml` remain unchanged.
+4. Run `sh infrastructure/scripts/build-recon-tool-adapters.sh` on the worker
+   host or configure Docker to pull from the mirrored repository.
+
+For a new adapter version, publish the new version tag and pass its immutable
+registry digest to `recon_adapter_images.py record-digest IMAGE sha256:<digest>`.
+That command updates the lock/source bindings and renders `tools/*.yaml`;
+review and commit the resulting lock and manifest changes with the adapter
+source change. Adapter images must never contain `.env` files, API keys,
+credentials, engagement data, or other secrets; the CI verifier and
+`.dockerignore` reject them.
 
 ## Running the processes
 

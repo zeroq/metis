@@ -20,7 +20,7 @@ execution:
         minimum: 1
         maximum: 100
   isolation: docker
-  container_image: metis/recon-dns:1.0.0
+  container_image: ghcr.io/zeroq/metis/recon-dns@sha256:b87ed0aba04178e2b018dd0b29bb903e1d95846fe347b1b356078fe6a75054fc
   container_network: bridge
   env_allowlist: []
   timeout_seconds: 60

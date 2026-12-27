@@ -118,7 +118,8 @@
         "container_image": {
           "type": "string",
           "minLength": 1,
-          "description": "Container image used when isolation is 'docker'."
+          "pattern": "^[^\\s@]+@sha256:[0-9a-f]{64}$",
+          "description": "Digest-pinned container image (image@sha256:<digest>) used when isolation is 'docker'."
         },
         "container_network": {
           "type": "string",
