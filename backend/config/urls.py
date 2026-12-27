@@ -8,6 +8,7 @@ from apps.agents.views import (
     EngagementPlanViewSet,
     MessageRouteViewSet,
     OrchestrationDecisionViewSet,
+    ProviderDefaultsView,
     ProviderHealthViewSet,
     ProviderRouteViewSet,
     SecretAccessAuditViewSet,
@@ -84,6 +85,7 @@ provider_route_list = ProviderRouteViewSet.as_view({"get": "list", "post": "crea
 provider_route_detail = ProviderRouteViewSet.as_view(
     {"get": "retrieve", "put": "update", "patch": "partial_update", "delete": "destroy"}
 )
+provider_defaults = ProviderDefaultsView.as_view()
 provider_health_list = ProviderHealthViewSet.as_view({"get": "list"})
 provider_health_detail = ProviderHealthViewSet.as_view({"get": "retrieve"})
 secret_credential_list = SecretCredentialViewSet.as_view({"get": "list", "post": "create"})
@@ -360,6 +362,11 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/model-policy/",
         EngagementModelPolicyView.as_view(),
         name="engagement-model-policy",
+    ),
+    path(
+        "api/provider-defaults/",
+        provider_defaults,
+        name="provider-defaults",
     ),
     path(
         "api/provider-routes/",

@@ -126,11 +126,25 @@ evidence requests, challenges, and approval requests from the Human inbox UI
 
 Provider routing (#28) resolves candidates from task overrides, engagement
 `model_policy` role/capability/default routes, global `ProviderRoute` rules,
-fallback routes, and the environment default. Health-aware ordering avoids
-cooled-down providers, runtime errors/rate limits/capability mismatches fall
-back to the next candidate, and run metadata records the selected route,
-excluded candidates, attempts, and fallback reason. Configure provider routes,
-health, and model policy in the Provider & secrets UI or API.
+fallback routes, UI-configured global defaults, and the environment default.
+Global defaults (#63) are persisted in SQLite through `/api/provider-defaults/`
+and configured in the **Provider defaults** settings UI. Only authorized
+staff/operators may update them; every change records actor, timestamp,
+previous/new values, and rationale in the global default audit trail. Effective
+precedence is deterministic: per-task explicit `provider`/`model` override,
+engagement `model_policy` routes, explicit global/fallback routes, UI global
+defaults, then `METIS_DEFAULT_PROVIDER`/`METIS_DEFAULT_MODEL`. UI defaults are
+read when each run resolves its route, so queued and newly scheduled tasks use
+updates without a worker restart while already-running runs keep their selected
+route. The API exposes only provider/model selection, read-only effective source
+labels, and credential key availability (`CONFIGURED`/`MISSING`); provider API
+keys and other secrets are never stored or returned.
+
+Health-aware ordering avoids cooled-down providers, runtime errors/rate
+limits/capability mismatches fall back to the next candidate, and run metadata
+records the selected route, excluded candidates, attempts, and fallback reason.
+Configure provider routes, health, model policy, and global defaults in the
+Provider defaults / Provider & secrets UI or API.
 
 Secret references (#31) are engagement-scoped `SecretCredential` rows stored in
 the Provider & secrets UI. Runtime resolution prefers scoped managed credentials

@@ -801,3 +801,71 @@ class SecretAccessAudit(models.Model):
     def __str__(self) -> str:
         outcome = "ok" if self.success else "failed"
         return f"{self.action} {self.provider}/{self.secret_name} ({outcome})"
+
+
+class ProviderDefault(models.Model):
+    """Global operator-configured default provider/model override (#63).
+
+    A single row (pk=1) stores UI-configured defaults. Blank values mean the
+    environment fallback remains effective. Secrets are never stored here.
+    """
+
+    SINGLETON_ID = 1
+
+    id = models.PositiveSmallIntegerField(
+        primary_key=True, default=SINGLETON_ID, editable=False
+    )
+    default_provider = models.CharField(max_length=80, blank=True, default="")
+    default_model = models.CharField(max_length=160, blank=True, default="")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_provider_defaults",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        if not self.default_provider:
+            return "Provider defaults: environment fallback"
+        return f"Provider defaults: {self.default_provider}/{self.default_model}"
+
+
+class ProviderDefaultAuditEvent(models.Model):
+    """Auditable history of global provider default changes (#63)."""
+
+    class Action(models.TextChoices):
+        UPDATED = "UPDATED", "Updated"
+        CLEARED = "CLEARED", "Cleared to environment fallback"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="provider_default_audit_events",
+    )
+    actor_name = models.CharField(max_length=160, blank=True, default="")
+    action = models.CharField(max_length=16, choices=Action.choices)
+    previous_provider = models.CharField(max_length=80, blank=True, default="")
+    previous_model = models.CharField(max_length=160, blank=True, default="")
+    new_provider = models.CharField(max_length=80, blank=True, default="")
+    new_model = models.CharField(max_length=160, blank=True, default="")
+    rationale = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(
+                fields=["created_at"], name="prov_default_audit_created_idx"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"{self.action}: {self.previous_provider or '-'} -> "
+            f"{self.new_provider or '-'} by {self.actor_name or 'system'}"
+        )

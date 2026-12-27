@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import conflicts as conflict_services
-from . import observability, planner, provider_routing
+from . import observability, planner, provider_defaults, provider_routing
 from . import secret_services
 from .models import (
     AgentMessage,
@@ -40,6 +40,7 @@ from .serializers import (
     MessageRouteSerializer,
     ModelPolicySerializer,
     OrchestrationDecisionSerializer,
+    ProviderDefaultUpdateSerializer,
     ProviderHealthSerializer,
     ProviderRouteSerializer,
     SecretAccessAuditSerializer,
@@ -570,6 +571,93 @@ class ConflictViewSet(EngagementChildMixin, viewsets.ReadOnlyModelViewSet):
         )
         conflict = self.get_queryset().get(pk=conflict.pk)
         return Response(ConflictSerializer(conflict).data)
+
+
+class ProviderDefaultsView(APIView):
+    """Read/update global UI-configured model provider defaults (#63)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def _can_manage(self, request) -> bool:
+        from apps.accounts.permissions import can_manage_global_provider_defaults
+
+        return can_manage_global_provider_defaults(request.user)
+
+    def _resolution_context(self, request):
+        engagement = None
+        task = None
+        slug = (request.query_params.get("engagement") or "").strip()
+        if slug:
+            from apps.accounts.permissions import (
+                accessible_engagements,
+                has_engagement_access,
+            )
+
+            engagement = get_object_or_404(
+                accessible_engagements(request.user), slug=slug
+            )
+            if not has_engagement_access(request.user, engagement):
+                raise PermissionDenied("You do not have access to this engagement.")
+            task_id = (request.query_params.get("task") or "").strip()
+            if task_id:
+                from apps.tasks.models import Task
+                from django.core.exceptions import ValidationError as DjangoValidationError
+
+                try:
+                    task = Task.objects.get(pk=task_id, engagement=engagement)
+                except (Task.DoesNotExist, ValueError, DjangoValidationError):
+                    raise ValidationError(
+                        {"task": "Task was not found in this engagement."}
+                    )
+        return (
+            engagement,
+            task,
+            (request.query_params.get("agent_role") or "").strip(),
+            (request.query_params.get("capability_tier") or "").strip(),
+        )
+
+    def get(self, request):
+        engagement, task, agent_role, capability_tier = self._resolution_context(
+            request
+        )
+        return Response(
+            provider_defaults.snapshot(
+                can_manage=self._can_manage(request),
+                engagement=engagement,
+                task=task,
+                agent_role=agent_role,
+                capability_tier=capability_tier,
+            )
+        )
+
+    def put(self, request):
+        return self._update(request)
+
+    def post(self, request):
+        return self._update(request)
+
+    def _update(self, request):
+        if not self._can_manage(request):
+            raise PermissionDenied(
+                "Only authorized staff/operators may update global model defaults."
+            )
+        serializer = ProviderDefaultUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        current = provider_defaults.snapshot()["configured"]
+        default_provider = data.get(
+            "default_provider", current.get("default_provider", "")
+        )
+        default_model = data.get("default_model", current.get("default_model", ""))
+        _record, changed = provider_defaults.update_global_defaults(
+            actor=request.user,
+            default_provider=default_provider,
+            default_model=default_model,
+            rationale=data.get("rationale", ""),
+        )
+        payload = provider_defaults.snapshot(can_manage=True)
+        payload["changed"] = changed
+        return Response(payload)
 
 
 class ProviderRouteViewSet(viewsets.ModelViewSet):

@@ -28,6 +28,7 @@ import {
   useValidateSecretCredential,
 } from "../hooks/useMetisQueries";
 import { getErrorMessage } from "../lib/errors";
+import { EffectiveRoutingPanel } from "./ProviderDefaultsPage";
 import { formatDateTime } from "../lib/format";
 import type {
   ModelPolicy,
@@ -851,6 +852,7 @@ export function AgentConfigurationPage() {
       />
 
       <div className="space-y-6">
+        <EffectiveRoutingPanel slug={slug} />
         <ModelPolicyPanel slug={slug} />
         <ProviderRoutesPanel />
         <SecretsPanel slug={slug} />

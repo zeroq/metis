@@ -9,6 +9,7 @@ import { InlineAlert } from "./ui/StatePanels";
 const navItems = [
   { to: "/", label: "Dashboard", end: true },
   { to: "/engagements", label: "Engagements", end: false },
+  { to: "/settings/provider-defaults", label: "Provider defaults", end: false },
 ];
 
 export function Layout() {

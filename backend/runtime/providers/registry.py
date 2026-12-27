@@ -21,6 +21,11 @@ from .base import ProviderConfigurationError, ProviderRole
 from .openai_compatible import OpenAICompatibleProvider, _parse_config
 from .openrouter import OpenRouterProvider, OpenRouterProviderConfig, _openrouter_default_model
 
+# Providers that currently have a concrete adapter in this registry. Global
+# default configuration validates against this list rather than all future
+# ProviderRole enum members.
+SUPPORTED_PROVIDER_IDS = ("openai_compatible", "openrouter")
+
 
 def get_provider(
     provider_id: str | None = None,

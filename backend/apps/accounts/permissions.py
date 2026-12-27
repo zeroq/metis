@@ -107,6 +107,11 @@ def is_staff(user) -> bool:
     )
 
 
+def can_manage_global_provider_defaults(user) -> bool:
+    """Whether the user may change platform-wide model provider defaults."""
+    return is_staff(user)
+
+
 def get_membership(user, engagement):
     """Return the user's membership for an engagement, if any."""
     if not _is_active_authenticated(user):

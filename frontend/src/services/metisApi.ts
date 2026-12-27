@@ -54,6 +54,8 @@ import type {
   AgentMessageThread,
   EngagementModelPolicyResponse,
   ModelPolicy,
+  ProviderDefaultsSnapshot,
+  ProviderDefaultsUpdateInput,
   ProviderHealth,
   ProviderRoute,
   ProviderRouteInput,
@@ -682,6 +684,24 @@ export const metisApi = {
       `${engagementPath(slug)}/model-policy/`,
       { method: "PUT", body: { model_policy: modelPolicy, rationale } },
     ),
+
+  getProviderDefaults: (
+    options: {
+      engagement?: string;
+      task?: string;
+      agent_role?: string;
+      capability_tier?: string;
+    } = {},
+  ) =>
+    apiRequest<ProviderDefaultsSnapshot>(
+      `/api/provider-defaults/${buildQuery(options)}`,
+    ),
+
+  updateProviderDefaults: (input: ProviderDefaultsUpdateInput) =>
+    apiRequest<ProviderDefaultsSnapshot>("/api/provider-defaults/", {
+      method: "PUT",
+      body: input,
+    }),
 
   listProviderRoutes: () =>
     apiRequest<PaginatedResponse<ProviderRoute>>("/api/provider-routes/"),

@@ -243,6 +243,52 @@ describe("Provider routing and secret management UI (#28/#31)", () => {
             model_policy: putPolicyBody.model_policy,
           });
         }
+        if (
+          (url === "/api/provider-defaults/" ||
+            url.startsWith("/api/provider-defaults/?")) &&
+          method === "GET"
+        ) {
+          return jsonResponse({
+            configured: {
+              default_provider: "",
+              default_model: "",
+              configured: false,
+              valid: true,
+              validation_error: "",
+              updated_by: null,
+              updated_at: null,
+            },
+            environment: {
+              default_provider: "openai_compatible",
+              default_model: "gpt-4o-mini",
+            },
+            effective: {
+              default_provider: "openrouter",
+              default_model: "openrouter/auto",
+              source: "engagement.default",
+              source_label: "Engagement policy",
+            },
+            credentials: [
+              {
+                provider: "openrouter",
+                key_name: "OPENROUTER_API_KEY",
+                configured: true,
+                status: "CONFIGURED",
+              },
+            ],
+            recent_changes: [],
+            precedence: [],
+            can_manage: false,
+            resolution: {
+              provider: "openrouter",
+              model: "openrouter/auto",
+              source: "engagement.default",
+              source_label: "Engagement policy",
+              rule_name: "engagement.default",
+              excluded_count: 0,
+            },
+          });
+        }
         if (url === "/api/provider-routes/" && method === "GET") {
           return jsonResponse(page([]));
         }
@@ -372,6 +418,14 @@ describe("Provider routing and secret management UI (#28/#31)", () => {
     ).toBeInTheDocument();
     expect(await screen.findByText(/429 rate limited/)).toBeInTheDocument();
     expect(await screen.findByText(/Registered secret credential/)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", {
+        name: "Effective routing for this engagement",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Engagement policy").length,
+    ).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByLabelText("Model policy JSON"), {
       target: {

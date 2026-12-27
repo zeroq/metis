@@ -1263,6 +1263,75 @@ export interface ProviderRouteInput {
   metadata?: Record<string, unknown>;
 }
 
+export interface ProviderDefaultConfigured {
+  default_provider: string;
+  default_model: string;
+  configured: boolean;
+  valid: boolean;
+  validation_error: string;
+  updated_by: string | null;
+  updated_at: string | null;
+}
+
+export interface ProviderDefaultEnvironment {
+  default_provider: string;
+  default_model: string;
+}
+
+export interface ProviderDefaultEffective {
+  default_provider: string;
+  default_model: string;
+  source: string;
+  source_label: string;
+}
+
+export interface ProviderCredentialStatus {
+  provider: string;
+  key_name: string;
+  configured: boolean;
+  status: "CONFIGURED" | "MISSING" | string;
+}
+
+export interface ProviderDefaultChange {
+  id: string;
+  actor: string | null;
+  actor_name: string;
+  action: string;
+  previous_provider: string;
+  previous_model: string;
+  new_provider: string;
+  new_model: string;
+  rationale: string;
+  created_at: string;
+}
+
+export interface EffectiveRouteResolution {
+  provider: string;
+  model: string;
+  source: string;
+  source_label: string;
+  rule_name: string;
+  excluded_count: number;
+}
+
+export interface ProviderDefaultsSnapshot {
+  configured: ProviderDefaultConfigured;
+  environment: ProviderDefaultEnvironment;
+  effective: ProviderDefaultEffective;
+  credentials: ProviderCredentialStatus[];
+  recent_changes: ProviderDefaultChange[];
+  precedence: string[];
+  can_manage: boolean;
+  resolution?: EffectiveRouteResolution;
+  changed?: boolean;
+}
+
+export interface ProviderDefaultsUpdateInput {
+  default_provider?: string;
+  default_model?: string;
+  rationale?: string;
+}
+
 export interface ProviderHealth {
   id: string;
   provider: string;

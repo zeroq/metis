@@ -874,8 +874,13 @@ def execute_agent_run(
         )
         if hasattr(provider_id, "value"):
             provider_id = provider_id.value
+    from apps.agents import provider_defaults
+
+    effective_default = provider_defaults.effective_global_defaults()
     provider_id = str(
-        provider_id or requested_provider or settings.METIS_DEFAULT_PROVIDER
+        provider_id
+        or requested_provider
+        or effective_default["default_provider"]
     )
     model = (
         requested_model
@@ -883,7 +888,7 @@ def execute_agent_run(
         else (
             str(getattr(provider, "model", "") or "")
             or requested_model
-            or settings.METIS_DEFAULT_MODEL
+            or effective_default["default_model"]
         )
     )
     route_metadata["selected"] = {
@@ -1735,17 +1740,20 @@ def execute_agent_run(
                 )
                 if hasattr(next_provider_id, "value"):
                     next_provider_id = next_provider_id.value
+            from apps.agents import provider_defaults
+
+            effective_default = provider_defaults.effective_global_defaults()
             provider_id = str(
                 next_provider_id
                 or candidate.get("provider", "")
                 or requested_provider
-                or settings.METIS_DEFAULT_PROVIDER
+                or effective_default["default_provider"]
             )
             model = (
                 str(getattr(provider, "model", "") or "")
                 or candidate.get("model", "")
                 or requested_model
-                or settings.METIS_DEFAULT_MODEL
+                or effective_default["default_model"]
             )
             provider_role = (
                 getattr(cfg, "provider_id", ProviderRole.OPENAI_COMPATIBLE)

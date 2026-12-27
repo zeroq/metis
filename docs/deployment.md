@@ -57,8 +57,8 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `METIS_WORKER_SHUTDOWN_GRACE_SECONDS` | Graceful shutdown wait | Active runs interrupted after grace |
 | `METIS_WORKER_ID` | Stable worker identifier | Optional; defaults to host/pid/random |
 | `METIS_WORKER_HEARTBEAT_FILE` | Worker heartbeat path | Writable local path monitored by health checks |
-| `METIS_DEFAULT_PROVIDER` | Provider adapter ID | `openai_compatible` or `openrouter` |
-| `METIS_DEFAULT_MODEL` | Default model ID | Provider/model specific |
+| `METIS_DEFAULT_PROVIDER` | Fallback provider adapter ID when no UI global default is configured | `openai_compatible` or `openrouter` |
+| `METIS_DEFAULT_MODEL` | Fallback default model ID when no UI global default is configured | Provider/model specific |
 | `METIS_OPENAI_BASE_URL` | OpenAI-compatible API base URL | Use HTTPS in production |
 | `METIS_OPENAI_API_KEY_ENV` | Name of API-key environment variable | Resolve from env/secret manager; never commit value |
 | `OPENROUTER_API_KEY` | OpenRouter API key | Inject from host secret manager; never commit |

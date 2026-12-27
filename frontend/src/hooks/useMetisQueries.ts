@@ -21,6 +21,7 @@ import type {
   KnowledgeReviewInput,
   LoginInput,
   ModelPolicy,
+  ProviderDefaultsUpdateInput,
   ProviderRouteInput,
   ReportCreateInput,
   ReportRationaleInput,
@@ -117,6 +118,16 @@ export const queryKeys = {
     ["engagements", slug, "message-thread", messageId] as const,
   modelPolicy: (slug: string) =>
     ["engagements", slug, "model-policy"] as const,
+  providerDefaults: (
+    options: { engagement?: string; task?: string } = {},
+  ) =>
+    [
+      "provider-defaults",
+      {
+        engagement: options.engagement ?? null,
+        task: options.task ?? null,
+      },
+    ] as const,
   providerRoutes: ["provider-routes"] as const,
   providerHealth: (filters: { provider?: string; status?: string } = {}) =>
     [
@@ -1063,6 +1074,26 @@ export function useUpdateModelPolicy(slug: string) {
       void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+    },
+  });
+}
+
+export function useProviderDefaults(
+  options: { engagement?: string; task?: string } = {},
+) {
+  return useQuery({
+    queryKey: queryKeys.providerDefaults(options),
+    queryFn: () => metisApi.getProviderDefaults(options),
+  });
+}
+
+export function useUpdateProviderDefaults() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ProviderDefaultsUpdateInput) =>
+      metisApi.updateProviderDefaults(input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["provider-defaults"] });
     },
   });
 }

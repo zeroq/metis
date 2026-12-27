@@ -21,6 +21,7 @@ from django.db import OperationalError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from . import provider_defaults
 from .models import ProviderHealth, ProviderRoute
 
 
@@ -104,10 +105,11 @@ def resolve_route_candidates(
             )
         )
     elif requested_model:
-        # A model-only task override still uses the policy/default provider.
+        # A model-only task override still uses the policy/UI/environment default
+        # provider without expanding or bypassing engagement allowed_providers.
         default_provider = (
             policy.get("default_provider")
-            or getattr(settings, "METIS_DEFAULT_PROVIDER", "openai_compatible")
+            or provider_defaults.effective_global_defaults()["default_provider"]
         )
         add(
             _route_candidate(
@@ -207,18 +209,62 @@ def resolve_route_candidates(
             )
         )
 
-    default_provider = getattr(settings, "METIS_DEFAULT_PROVIDER", "")
-    if default_provider:
+    # UI-configured global defaults are read on every resolution so queued and
+    # newly scheduled tasks pick them up without restarting the worker.
+    ui_default = provider_defaults.get_ui_default_candidate()
+    if ui_default:
+        add(
+            _route_candidate(
+                source="ui_default",
+                provider=ui_default["provider"],
+                model=ui_default["model"],
+                priority=1500,
+                rule_name="ui_default",
+            )
+        )
+
+    environment_default = provider_defaults.environment_defaults()
+    if environment_default["default_provider"]:
         add(
             _route_candidate(
                 source="environment_default",
-                provider=default_provider,
-                model=getattr(settings, "METIS_DEFAULT_MODEL", ""),
+                provider=environment_default["default_provider"],
+                model=environment_default["default_model"],
                 priority=2000,
                 rule_name="environment_default",
             )
         )
     return candidates, excluded
+
+
+def effective_route_resolution(
+    *,
+    engagement,
+    agent_role: str = "",
+    capability_tier: str = "",
+    requested_provider: str = "",
+    requested_model: str = "",
+) -> dict:
+    """Bounded read-only description of the effective route for display (#63)."""
+    candidates, excluded = resolve_route_candidates(
+        engagement=engagement,
+        agent_role=agent_role,
+        capability_tier=capability_tier,
+        requested_provider=requested_provider,
+        requested_model=requested_model,
+    )
+    selected = candidates[0] if candidates else {}
+    source = str(selected.get("source") or "")
+    return {
+        "provider": selected.get("provider", ""),
+        "model": selected.get("model", ""),
+        "source": source,
+        "source_label": provider_defaults.SOURCE_LABELS.get(
+            source, source.replace("_", " ").title() if source else ""
+        ),
+        "rule_name": selected.get("rule_name", ""),
+        "excluded_count": len(excluded),
+    }
 
 
 def get_provider_health(provider: str, model: str = "") -> ProviderHealth | None:

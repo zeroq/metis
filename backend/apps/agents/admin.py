@@ -1,6 +1,11 @@
 from django.contrib import admin
 
-from .models import AgentMessage, AgentRun
+from .models import (
+    AgentMessage,
+    AgentRun,
+    ProviderDefault,
+    ProviderDefaultAuditEvent,
+)
 
 
 @admin.register(AgentRun)
@@ -44,6 +49,42 @@ class AgentMessageAdmin(admin.ModelAdmin):
     list_filter = ("message_type", "sender_type", "recipient_type", "schema_version")
     search_fields = ("id", "engagement__slug", "sender_name", "recipient", "correlation_id")
     readonly_fields = [field.name for field in AgentMessage._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(ProviderDefault)
+class ProviderDefaultAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "default_provider",
+        "default_model",
+        "updated_by",
+        "updated_at",
+    )
+
+
+@admin.register(ProviderDefaultAuditEvent)
+class ProviderDefaultAuditEventAdmin(admin.ModelAdmin):
+    list_display = (
+        "action",
+        "previous_provider",
+        "previous_model",
+        "new_provider",
+        "new_model",
+        "actor_name",
+        "created_at",
+    )
+    list_filter = ("action",)
+    search_fields = ("actor_name", "rationale")
+    readonly_fields = [field.name for field in ProviderDefaultAuditEvent._meta.fields]
 
     def has_add_permission(self, request):
         return False

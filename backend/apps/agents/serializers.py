@@ -270,6 +270,18 @@ class ProviderHealthSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ProviderDefaultUpdateSerializer(serializers.Serializer):
+    default_provider = serializers.CharField(
+        max_length=80, required=False, allow_blank=True
+    )
+    default_model = serializers.CharField(
+        max_length=160, required=False, allow_blank=True
+    )
+    rationale = serializers.CharField(
+        max_length=2000, required=False, allow_blank=True, default=""
+    )
+
+
 class ModelPolicySerializer(serializers.Serializer):
     model_policy = serializers.JSONField(default=dict)
     rationale = serializers.CharField(

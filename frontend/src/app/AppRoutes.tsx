@@ -19,6 +19,7 @@ import { InboxPage } from "../pages/InboxPage";
 import { KnowledgePage } from "../pages/KnowledgePage";
 import { LoginPage } from "../pages/LoginPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
+import { ProviderDefaultsPage } from "../pages/ProviderDefaultsPage";
 import { ReportsPage } from "../pages/ReportsPage";
 import { ScopeEntriesPage } from "../pages/ScopeEntriesPage";
 import { TargetsPage } from "../pages/TargetsPage";
@@ -32,6 +33,10 @@ export function AppRoutes() {
         <Route element={<Layout />}>
           <Route index element={<DashboardPage />} />
           <Route path="engagements" element={<EngagementsPage />} />
+          <Route
+            path="settings/provider-defaults"
+            element={<ProviderDefaultsPage />}
+          />
           <Route path="engagements/new" element={<EngagementNewPage />} />
           <Route
             path="engagements/:slug/edit"
