@@ -97,6 +97,7 @@ def test_committed_adapter_lock_manifests_and_workflow_are_verified():
         "docker/login-action",
         "packages: write",
         "rewrite-timestamp=true",
+        "--build-arg SOURCE_DATE_EPOCH=0",
         "--provenance=false",
         "type=oci",
         "type=image",
@@ -114,6 +115,8 @@ def test_committed_adapter_lock_manifests_and_workflow_are_verified():
     assert "recon_adapter_images.py" in build_script
     assert " verify" in build_script
     assert " plan" in build_script
+    assert 'SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"' in build_script
+    assert '--build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"' in build_script
 
 
 def test_manifest_render_is_deterministic_and_detects_drift(tmp_path):

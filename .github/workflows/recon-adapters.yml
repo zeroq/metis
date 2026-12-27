@@ -58,6 +58,7 @@ jobs:
             for attempt in 1 2; do
               docker buildx build \
                 --platform "$platform" \
+                --build-arg SOURCE_DATE_EPOCH=0 \
                 --provenance=false \
                 --sbom=false \
                 --output "type=oci,dest=/tmp/${key}-${attempt}.tar,rewrite-timestamp=true" \
@@ -118,6 +119,7 @@ jobs:
             echo "::group::${key} publish"
             docker buildx build \
               --platform "$platform" \
+              --build-arg SOURCE_DATE_EPOCH=0 \
               --provenance=false \
               --sbom=false \
               --metadata-file "/tmp/${key}.metadata.json" \

@@ -6,6 +6,8 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 CONTEXT="$ROOT/tool-adapters/recon"
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
+export SOURCE_DATE_EPOCH
 DOCKER_BIN="${METIS_TOOL_DOCKER_BIN:-docker}"
 PYTHON_BIN="${METIS_PYTHON_BIN:-$ROOT/.venv/bin/python}"
 if [ ! -x "$PYTHON_BIN" ]; then
@@ -23,6 +25,7 @@ while IFS="$(printf '\t')" read -r platform image_key dockerfile repository tag 
     echo "Building ${pinned_ref} (${repository}:${tag}) from ${dockerfile}"
     "$DOCKER_BIN" build \
         --platform "$platform" \
+        --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
         -f "$CONTEXT/$dockerfile" \
         -t "${repository}:${tag}" \
         "$CONTEXT"

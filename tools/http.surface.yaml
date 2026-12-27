@@ -27,7 +27,7 @@ execution:
         minimum: 1
         maximum: 30
   isolation: docker
-  container_image: ghcr.io/zeroq/metis/recon-http@sha256:e4203d326d683febd5721fa19f261414d0312a183f11ab844c7cf34ead4ee196
+  container_image: ghcr.io/zeroq/metis/recon-http@sha256:c0ede045debadcf3ee2a9a967952dd6a936517c3f617169c6bc37eb2e2825862
   container_network: bridge
   env_allowlist: []
   timeout_seconds: 120

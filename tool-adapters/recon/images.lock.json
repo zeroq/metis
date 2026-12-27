@@ -6,7 +6,7 @@
     "recon-dns": {
       "repository": "ghcr.io/zeroq/metis/recon-dns",
       "tag": "1.0.0",
-      "digest": "sha256:b87ed0aba04178e2b018dd0b29bb903e1d95846fe347b1b356078fe6a75054fc",
+      "digest": "sha256:11f864940dc3d4cf9c52524b642063d928901ba62011fdb5e908a65743a9da3d",
       "dockerfile": "Dockerfile.dns",
       "base_images": [
         "python:3.12.11-alpine3.22@sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757"
@@ -21,7 +21,7 @@
     "recon-http": {
       "repository": "ghcr.io/zeroq/metis/recon-http",
       "tag": "1.1.0",
-      "digest": "sha256:e4203d326d683febd5721fa19f261414d0312a183f11ab844c7cf34ead4ee196",
+      "digest": "sha256:c0ede045debadcf3ee2a9a967952dd6a936517c3f617169c6bc37eb2e2825862",
       "dockerfile": "Dockerfile.http",
       "base_images": [
         "python:3.12.11-alpine3.22@sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757"
@@ -36,7 +36,7 @@
     "recon-httpx": {
       "repository": "ghcr.io/zeroq/metis/recon-httpx",
       "tag": "1.4.0",
-      "digest": "sha256:c108d66cf23562655cf4aee01919026473f1f8aea9fd40e853749aa3d4212570",
+      "digest": "sha256:f0d417dc8e77145b1c7676f1a9477afbc4d4d36b0282ec0c54dae31917a14a3d",
       "dockerfile": "Dockerfile.httpx",
       "base_images": [
         "projectdiscovery/httpx:v1.9.0@sha256:043677c2c4ec10d8ba5e01d82eb368a29f54348893a391b8e95b7119b41db292"
@@ -48,7 +48,7 @@
     "recon-nmap": {
       "repository": "ghcr.io/zeroq/metis/recon-nmap",
       "tag": "1.3.0",
-      "digest": "sha256:4c16592e999e0ecad0688b0a9357fba9c22e8e449361d35685c450131916a874",
+      "digest": "sha256:02ef1c6c77582182d98bbb31fe3b1b34625750f6b2b08f4adabb59f55162f8e4",
       "dockerfile": "Dockerfile.nmap",
       "base_images": [
         "instrumentisto/nmap:7.95@sha256:3cca6ece8de5a571c956022ec6c2cf343da8c4416fa36e1891e8c33623cfc845"
@@ -60,7 +60,7 @@
     "recon-subdomains": {
       "repository": "ghcr.io/zeroq/metis/recon-subdomains",
       "tag": "1.0.0",
-      "digest": "sha256:6969dde1c280447e90497046f1aae0fe18186f7c9cf49dfdd502727f3d1d7af4",
+      "digest": "sha256:4b7788800779779f3f6f5dea53721136a75b0616620d0314f2b3d84f9b99b620",
       "dockerfile": "Dockerfile.subdomains",
       "base_images": [
         "python:3.12.11-alpine3.22@sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757"
@@ -76,7 +76,7 @@
     "recon-tls": {
       "repository": "ghcr.io/zeroq/metis/recon-tls",
       "tag": "1.0.0",
-      "digest": "sha256:75dd37604f6fad8235a881d3bddcf9342b014e9e5d94da25796ff785d403b381",
+      "digest": "sha256:db7dd12951a1c07a3b6ea3ee0edc55d94bad26ace051b505c1e332084bd4c2a3",
       "dockerfile": "Dockerfile.tls",
       "base_images": [
         "python:3.12.11-alpine3.22@sha256:efcdfa6a6b2fd2afb9c7dfa9a5b288a6f68338b5cfdebe6b637d986067d85757"

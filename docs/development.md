@@ -447,8 +447,9 @@ sh infrastructure/scripts/build-recon-tool-adapters.sh
 The script verifies the lock first, builds every adapter with the locked
 platform, and labels it with the locked repository/tag. The GitHub Actions
 workflow in `.github/workflows/recon-adapters.yml` verifies lock/manifest/source
-integrity on changes, builds every adapter twice with BuildKit timestamp
-rewriting and compares the immutable OCI manifest digests for reproducibility,
+integrity on changes, builds every adapter twice with fixed
+`SOURCE_DATE_EPOCH=0` and BuildKit timestamp rewriting and compares the immutable
+OCI manifest digests for reproducibility,
 and publishes only when the pushed registry digest matches the digest recorded
 in the lock (on a `recon-adapters-v*` tag or an explicit `workflow_dispatch`
 with `publish=true`).
