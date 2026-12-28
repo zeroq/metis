@@ -41,37 +41,29 @@ def test_process_observation_events_materializes_scoped_targets_and_endpoints(
     task = Task.objects.create(
         engagement=engagement, title="Recon", assigned_agent="recon-agent"
     )
-    event = Event.objects.create(
+    from tests.observation_helpers import create_observation_event
+
+    event = create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=task.id,
-        payload={
-            "kind": "observation",
+        observation={
             "summary": "Live service found",
-            "agent_id": "recon-agent",
-            "task_id": str(task.id),
-            "evidence_refs": ["juiceshop/aa/ref.bin"],
-            "observation": {
-                "summary": "Live service found",
-                "url": "http://192.0.2.10:3000/",
-                "status_code": 200,
-                "title": "OWASP Juice Shop",
-                "technology_hints": ["nodejs", "angular"],
-            },
+            "url": "http://192.0.2.10:3000/",
+            "status_code": 200,
+            "title": "OWASP Juice Shop",
+            "technology_hints": ["nodejs", "angular"],
         },
+        summary="Live service found",
+        task=task,
+        evidence_refs=["juiceshop/aa/ref.bin"],
     )
-    out_of_scope = Event.objects.create(
+    out_of_scope = create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        payload={
-            "kind": "observation",
+        observation={
             "summary": "Out of scope host",
-            "observation": {
-                "summary": "Out of scope host",
-                "url": "https://evil.example.net/",
-                "status_code": 200,
-            },
+            "url": "https://evil.example.net/",
+            "status_code": 200,
         },
+        summary="Out of scope host",
     )
 
     result = autonomy.process_observation_events(engagement=engagement)
@@ -146,24 +138,19 @@ def test_collaboration_context_bounded_and_injected_as_untrusted_data(engagement
     task = Task.objects.create(
         engagement=engagement, title="Recon", assigned_agent="recon-agent"
     )
-    Event.objects.create(
+    from tests.observation_helpers import create_observation_event
+
+    create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=task.id,
-        payload={
-            "kind": "observation",
-            "message_id": "obs-1",
+        observation={
             "summary": "Discovered Juice Shop login page",
-            "agent_id": "recon-agent",
-            "task_id": str(task.id),
-            "evidence_refs": ["juiceshop/aa/ref.bin"],
-            "observation": {
-                "summary": "Discovered Juice Shop login page",
-                "url": "http://192.0.2.10:3000/#/login",
-                "status_code": 200,
-                "title": "OWASP Juice Shop",
-            },
+            "url": "http://192.0.2.10:3000/#/login",
+            "status_code": 200,
+            "title": "OWASP Juice Shop",
         },
+        summary="Discovered Juice Shop login page",
+        task=task,
+        evidence_refs=["juiceshop/aa/ref.bin"],
     )
     Event.objects.create(
         engagement=engagement,
@@ -380,17 +367,13 @@ def test_orchestration_decisions_api_exposes_rationale_and_filters(people, engag
     task = Task.objects.create(
         engagement=engagement, title="Recon", assigned_agent="recon-agent"
     )
-    event = Event.objects.create(
+    from tests.observation_helpers import create_observation_event
+
+    event = create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=task.id,
-        payload={
-            "kind": "observation",
-            "summary": "Found host",
-            "agent_id": "recon-agent",
-            "task_id": str(task.id),
-            "observation": {"url": "http://192.0.2.10:3000/", "status_code": 200},
-        },
+        observation={"url": "http://192.0.2.10:3000/", "status_code": 200},
+        summary="Found host",
+        task=task,
     )
     autonomy.process_observation_events(engagement=engagement)
     decision = OrchestrationDecision.objects.get(
@@ -1291,27 +1274,22 @@ def test_follow_up_task_merge_refreshes_extracted_findings_for_next_agent(
     task = Task.objects.create(
         engagement=engagement, title="Recon", assigned_agent="recon-agent"
     )
-    Event.objects.create(
+    from tests.observation_helpers import create_observation_event
+
+    create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=task.id,
-        payload={
-            "kind": "observation",
-            "message_id": "obs-port",
+        observation={
+            "record_type": "port",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "protocol": "tcp",
+            "state": "open",
+            "service": {"name": "http", "product": "Node.js Express"},
             "summary": "Port 3000/tcp open on 192.0.2.10 (http Node.js Express).",
-            "agent_id": "recon-agent",
-            "task_id": str(task.id),
-            "evidence_refs": ["recon/aa/nmap.bin"],
-            "observation": {
-                "record_type": "port",
-                "host": "192.0.2.10",
-                "port": 3000,
-                "protocol": "tcp",
-                "state": "open",
-                "service": {"name": "http", "product": "Node.js Express"},
-                "summary": "Port 3000/tcp open on 192.0.2.10 (http Node.js Express).",
-            },
         },
+        summary="Port 3000/tcp open on 192.0.2.10 (http Node.js Express).",
+        task=task,
+        evidence_refs=["recon/aa/nmap.bin"],
     )
     first = autonomy.process_observation_events(engagement=engagement)
     follow_up = Task.objects.get(id__in=first["follow_up_task_ids"])
@@ -1319,32 +1297,25 @@ def test_follow_up_task_merge_refreshes_extracted_findings_for_next_agent(
     assert follow_up.metadata["endpoint_ids"] == []
     assert "192.0.2.10" in follow_up.description
 
-    Event.objects.create(
+    create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=task.id,
-        payload={
-            "kind": "observation",
-            "message_id": "obs-http",
+        observation={
+            "record_type": "http",
+            "url": "http://192.0.2.10:3000/login",
+            "method": "GET",
+            "scheme": "http",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "path": "/login",
+            "status_code": 200,
+            "title": "Login",
+            "server": "Express",
+            "technologies": ["Express", "Node.js"],
             "summary": 'HTTP 200 http://192.0.2.10:3000/login title="Login" tech=Express.',
-            "agent_id": "recon-agent",
-            "task_id": str(task.id),
-            "evidence_refs": ["recon/bb/httpx.bin"],
-            "observation": {
-                "record_type": "http",
-                "url": "http://192.0.2.10:3000/login",
-                "method": "GET",
-                "scheme": "http",
-                "host": "192.0.2.10",
-                "port": 3000,
-                "path": "/login",
-                "status_code": 200,
-                "title": "Login",
-                "server": "Express",
-                "technologies": ["Express", "Node.js"],
-                "summary": 'HTTP 200 http://192.0.2.10:3000/login title="Login" tech=Express.',
-            },
         },
+        summary='HTTP 200 http://192.0.2.10:3000/login title="Login" tech=Express.',
+        task=task,
+        evidence_refs=["recon/bb/httpx.bin"],
     )
     second = autonomy.process_observation_events(engagement=engagement)
     # No duplicate follow-up task is created; the existing one is refreshed.
@@ -1377,10 +1348,6 @@ def test_follow_up_task_merge_refreshes_extracted_findings_for_next_agent(
 def test_recon_context_and_handoff_include_inventory_surface_and_evidence_links(
     engagement,
 ):
-    import hashlib
-
-    from apps.evidence.models import EvidenceArtifact
-
     ScopeRule.objects.create(
         engagement=engagement,
         rule_type=ScopeRule.RuleType.ALLOW,
@@ -1388,99 +1355,71 @@ def test_recon_context_and_handoff_include_inventory_surface_and_evidence_links(
         pattern="192.0.2.10/32",
         added_by=engagement.created_by,
     )
-    artifact = EvidenceArtifact.objects.create(
-        engagement=engagement,
-        artifact_type=EvidenceArtifact.ArtifactType.TOOL_OUTPUT,
-        media_type="application/json",
-        storage_ref="recon/cc/http.bin",
-        sha256=hashlib.sha256(b"{}").hexdigest(),
-        size_bytes=2,
-        tool_id="http.surface",
-        tool_version="1.1.0",
-    )
     task = Task.objects.create(
         engagement=engagement, title="Recon", assigned_agent="recon-agent"
     )
-    Event.objects.create(
+    from tests.observation_helpers import create_observation_event
+
+    create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=task.id,
-        payload={
-            "kind": "observation",
-            "message_id": "obs-port",
+        observation={
+            "record_type": "port",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "protocol": "tcp",
+            "state": "open",
+            "service": {
+                "name": "http",
+                "product": "Node.js Express framework",
+                "version": "4.18.2",
+            },
             "summary": "Port 3000/tcp open on 192.0.2.10 (http Node.js Express).",
-            "agent_id": "recon-agent",
-            "task_id": str(task.id),
-            "evidence_refs": ["recon/legacy/nmap.bin"],
-            "provenance": {
-                "tool_id": "nmap",
-                "tool_version": "1.3.0",
-                "invocation_id": "inv-nmap",
-            },
-            "observation": {
-                "record_type": "port",
-                "host": "192.0.2.10",
-                "port": 3000,
-                "protocol": "tcp",
-                "state": "open",
-                "service": {
-                    "name": "http",
-                    "product": "Node.js Express framework",
-                    "version": "4.18.2",
-                },
-                "summary": "Port 3000/tcp open on 192.0.2.10 (http Node.js Express).",
-            },
         },
+        summary="Port 3000/tcp open on 192.0.2.10 (http Node.js Express).",
+        task=task,
+        evidence_refs=["recon/legacy/nmap.bin"],
+        tool_version="1.3.0",
     )
-    Event.objects.create(
+    http_event = create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=task.id,
-        payload={
-            "kind": "observation",
-            "message_id": "obs-http",
+        observation={
+            "record_type": "http",
+            "url": "http://192.0.2.10:3000/search?q=test",
+            "method": "GET",
+            "scheme": "http",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "path": "/search",
+            "status_code": 200,
+            "title": "Search",
+            "server": "nginx/1.24.0 (Ubuntu)",
+            "technologies": ["React"],
+            "surface": {
+                "query_parameters": ["q"],
+                "forms": [
+                    {
+                        "method": "POST",
+                        "action": "http://192.0.2.10:3000/login",
+                        "inputs": [
+                            {"name": "username", "type": "text"},
+                            {"name": "password", "type": "password"},
+                        ],
+                    }
+                ],
+                "links": ["http://192.0.2.10:3000/dashboard"],
+                "scripts": ["http://192.0.2.10:3000/static/app.js"],
+                "js_routes": ["/api/v1/users"],
+                "auth_hints": ["login_form"],
+            },
             "summary": "HTTP 200 http://192.0.2.10:3000/search title=Search.",
-            "agent_id": "recon-agent",
-            "task_id": str(task.id),
-            "evidence_refs": ["recon/cc/http.bin"],
-            "provenance": {
-                "tool_id": "http.surface",
-                "tool_version": "1.1.0",
-                "invocation_id": "inv-http",
-            },
-            "observation": {
-                "record_type": "http",
-                "url": "http://192.0.2.10:3000/search?q=test",
-                "method": "GET",
-                "scheme": "http",
-                "host": "192.0.2.10",
-                "port": 3000,
-                "path": "/search",
-                "status_code": 200,
-                "title": "Search",
-                "server": "nginx/1.24.0 (Ubuntu)",
-                "technologies": ["React"],
-                "surface": {
-                    "query_parameters": ["q"],
-                    "forms": [
-                        {
-                            "method": "POST",
-                            "action": "/login",
-                            "inputs": [
-                                {"name": "username", "type": "text"},
-                                {"name": "password", "type": "password"},
-                            ],
-                        }
-                    ],
-                    "links": ["http://192.0.2.10:3000/dashboard"],
-                    "scripts": ["http://192.0.2.10:3000/static/app.js"],
-                    "js_routes": ["/api/v1/users"],
-                    "auth_hints": ["login_form"],
-                },
-                "summary": "HTTP 200 http://192.0.2.10:3000/search title=Search.",
-            },
         },
+        summary="HTTP 200 http://192.0.2.10:3000/search title=Search.",
+        task=task,
+        evidence_refs=["recon/cc/http.bin"],
+        tool_id="http.surface",
+        tool_version="1.1.0",
     )
+    artifact = http_event.artifact
 
     result = autonomy.process_observation_events(engagement=engagement)
     assert result["processed"] == 2
@@ -1501,7 +1440,7 @@ def test_recon_context_and_handoff_include_inventory_surface_and_evidence_links(
         "q",
         "username",
     ]
-    assert endpoint.metadata["forms"][0]["action"] == "/login"
+    assert endpoint.metadata["forms"][0]["action"] == "http://192.0.2.10:3000/login"
     assert endpoint.behavior == "login_form"
 
     follow_up = Task.objects.get(
@@ -1551,9 +1490,8 @@ def test_recon_context_and_handoff_include_inventory_surface_and_evidence_links(
 def test_repair_recon_handoff_backfills_legacy_metadata_and_is_idempotent(
     engagement,
 ):
-    import hashlib
-
     from apps.evidence.models import EvidenceArtifact
+    from tests.observation_helpers import create_observation_event
 
     ScopeRule.objects.create(
         engagement=engagement,
@@ -1561,15 +1499,6 @@ def test_repair_recon_handoff_backfills_legacy_metadata_and_is_idempotent(
         target_kind=ScopeRule.TargetKind.CIDR,
         pattern="192.0.2.10/32",
         added_by=engagement.created_by,
-    )
-    evidence = EvidenceArtifact.objects.create(
-        engagement=engagement,
-        artifact_type=EvidenceArtifact.ArtifactType.TOOL_OUTPUT,
-        media_type="application/json",
-        storage_ref="recon/legacy/nmap.bin",
-        sha256=hashlib.sha256(b"legacy").hexdigest(),
-        size_bytes=6,
-        tool_id="nmap",
     )
     recon_task = Task.objects.create(
         engagement=engagement, title="Recon", assigned_agent="recon-agent"
@@ -1582,58 +1511,45 @@ def test_repair_recon_handoff_backfills_legacy_metadata_and_is_idempotent(
         description="do not touch",
         metadata={"error": "legacy failure"},
     )
-    port_event = Event.objects.create(
+    port_event = create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=recon_task.id,
-        payload={
-            "kind": "observation",
-            "message_id": "legacy-port",
+        observation={
+            "record_type": "port",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "protocol": "tcp",
+            "state": "open",
+            "service": {"name": "http", "product": "Node.js Express"},
             "summary": "Port 3000/tcp open on 192.0.2.10 (http Node.js Express).",
-            "agent_id": "recon-agent",
-            "task_id": str(recon_task.id),
-            "evidence_refs": ["recon/legacy/nmap.bin"],
-            "observation": {
-                "record_type": "port",
-                "host": "192.0.2.10",
-                "port": 3000,
-                "protocol": "tcp",
-                "state": "open",
-                "service": {"name": "http", "product": "Node.js Express"},
-                "summary": "Port 3000/tcp open on 192.0.2.10 (http Node.js Express).",
-            },
         },
+        summary="Port 3000/tcp open on 192.0.2.10 (http Node.js Express).",
+        task=recon_task,
+        evidence_refs=["recon/legacy/nmap.bin"],
     )
-    http_event = Event.objects.create(
+    evidence = port_event.artifact
+    http_event = create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=recon_task.id,
-        payload={
-            "kind": "observation",
-            "message_id": "legacy-http",
-            "summary": "HTTP 200 http://192.0.2.10:3000/api/items title=Items.",
-            "agent_id": "recon-agent",
-            "task_id": str(recon_task.id),
-            "evidence_refs": ["recon/legacy/httpx.bin"],
-            "observation": {
-                "record_type": "http",
-                "url": "http://192.0.2.10:3000/api/items?limit=10",
-                "method": "GET",
-                "scheme": "http",
-                "host": "192.0.2.10",
-                "port": 3000,
-                "path": "/api/items",
-                "status_code": 200,
-                "title": "Items",
-                "server": '["nginx/1.24.0 (Ubuntu)"]',
-                "technologies": ["Express"],
-                "surface": {
-                    "query_parameters": ["limit"],
-                    "links": ["http://192.0.2.10:3000/api/items/1"],
-                },
-                "summary": "HTTP 200 http://192.0.2.10:3000/api/items title=Items.",
+        observation={
+            "record_type": "http",
+            "url": "http://192.0.2.10:3000/api/items?limit=10",
+            "method": "GET",
+            "scheme": "http",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "path": "/api/items",
+            "status_code": 200,
+            "title": "Items",
+            "server": "nginx/1.24.0 (Ubuntu)",
+            "technologies": ["Express"],
+            "surface": {
+                "query_parameters": ["limit"],
+                "links": ["http://192.0.2.10:3000/api/items/1"],
             },
+            "summary": "HTTP 200 http://192.0.2.10:3000/api/items title=Items.",
         },
+        summary="HTTP 200 http://192.0.2.10:3000/api/items title=Items.",
+        task=recon_task,
+        evidence_refs=["recon/legacy/httpx.bin"],
     )
     # Simulate the pre-fix state: materialized decisions exist, no follow-ups,
     # and legacy derived metadata is list-shaped/partial.

@@ -8,6 +8,7 @@ from urllib.parse import urlparse, urlunparse
 
 from apps.engagements.audit import record_audit_event
 from apps.engagements.models import EngagementAuditEvent
+from apps.events.sanitize import sanitize_data
 from apps.events.services import record_event
 from apps.tasks.models import Task
 from django.db import transaction
@@ -196,12 +197,17 @@ def discover_target(*, engagement, actor, data: dict) -> tuple[Target, bool]:
 
     existing = _get_existing_target(engagement, kind, identifier)
     now = timezone.now()
+    provenance_extra = {"identifier": identifier, "kind": kind}
+    if isinstance(data.get("observation_provenance"), dict):
+        provenance_extra["observation"] = sanitize_data(
+            data["observation_provenance"]
+        )
     entry = _provenance_entry(
         source=source or "manual",
         actor=actor,
         task_id=data.get("source_task_id"),
         agent_run_id=data.get("source_agent_run_id"),
-        extra={"identifier": identifier, "kind": kind},
+        extra=provenance_extra,
     )
     if existing is not None:
         provenance = list(existing.provenance or [])
@@ -452,12 +458,17 @@ def discover_endpoint(*, engagement, actor, data: dict) -> tuple[Endpoint, bool]
         engagement=engagement, target=target, normalized_key=normalized_key
     ).first()
     now = timezone.now()
+    provenance_extra = {"method": normalized["method"], "path": normalized["path"]}
+    if isinstance(data.get("observation_provenance"), dict):
+        provenance_extra["observation"] = sanitize_data(
+            data["observation_provenance"]
+        )
     entry = _provenance_entry(
         source=source or "manual",
         actor=actor,
         task_id=data.get("source_task_id"),
         agent_run_id=data.get("source_agent_run_id"),
-        extra={"method": normalized["method"], "path": normalized["path"]},
+        extra=provenance_extra,
     )
     if existing is not None:
         provenance = list(existing.provenance or [])

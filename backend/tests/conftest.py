@@ -4,6 +4,13 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def isolated_evidence_dir(settings, tmp_path_factory):
+    """Keep evidence writes during tests out of the repository checkout."""
+    settings.METIS_EVIDENCE_DIR = tmp_path_factory.mktemp("evidence")
+    return settings.METIS_EVIDENCE_DIR
+
+
+@pytest.fixture(autouse=True)
 def stub_dns_resolution(monkeypatch):
     """Keep tests deterministic and offline; tests can override the resolver."""
     monkeypatch.setattr(

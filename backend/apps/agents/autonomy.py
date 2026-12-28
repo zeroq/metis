@@ -319,6 +319,11 @@ def materialize_observation_payload(
     if not isinstance(observation_payload, dict):
         return {"targets": [], "endpoints": [], "rejected": [], "created": False}
 
+    from .observation_validation import (
+        infer_observation_type,
+        validate_observation,
+    )
+
     payload = sanitize_data(observation_payload)
     if not isinstance(payload, dict):
         payload = {}
@@ -328,30 +333,201 @@ def materialize_observation_payload(
     observation = {**observation}
     observation.setdefault("summary", payload.get("summary", ""))
     # Carry explicit linkage fields from the event down into the observation.
-    for key in ("task_id", "agent_run_id", "agent_id"):
+    for key in (
+        "task_id",
+        "agent_run_id",
+        "agent_id",
+        "evidence_refs",
+        "tool_invocation_ids",
+        "tool_invocation_id",
+    ):
         if key in payload and key not in observation:
             observation[key] = payload[key]
-
-    facts = extract_observation_facts(payload)
-    evidence_refs = payload.get("evidence_refs")
-    if not isinstance(evidence_refs, list):
-        evidence_refs = observation.get("evidence_refs")
-    evidence_refs = [
-        str(ref)[:500]
-        for ref in (evidence_refs or [])
-        if isinstance(ref, str) and ref.strip()
-    ][:20]
 
     task = _observation_task(engagement, observation, payload)
     task_ids = [str(task.id)] if task is not None else []
     source_task_id = task.id if task is not None else None
-    source_agent_run_id = observation.get("agent_run_id") or payload.get("agent_run_id")
+    source_event = None
+    if source_event_id:
+        try:
+            source_event = Event.objects.filter(
+                pk=source_event_id, engagement=engagement
+            ).first()
+        except (TypeError, ValueError):
+            source_event = None
+    declared_run_ids = {
+        str(value)
+        for value in (
+            observation.get("agent_run_id"),
+            payload.get("agent_run_id"),
+            (
+                payload.get("provenance", {}).get("agent_run_id")
+                if isinstance(payload.get("provenance"), dict)
+                else None
+            ),
+            (
+                observation.get("provenance", {}).get("agent_run_id")
+                if isinstance(observation.get("provenance"), dict)
+                else None
+            ),
+        )
+        if value
+    }
+    event_run_id = (
+        str(source_event.agent_run_id)
+        if source_event is not None and source_event.agent_run_id
+        else None
+    )
+    run_mismatch = None
+    if event_run_id:
+        mismatched = sorted(run_id for run_id in declared_run_ids if run_id != event_run_id)
+        if mismatched:
+            run_mismatch = "Observation event/payload agent_run_id does not match the durable event run."
+        expected_agent_run_id = event_run_id
+    elif len(declared_run_ids) > 1:
+        run_mismatch = "Observation carries conflicting agent_run_id references."
+        expected_agent_run_id = None
+    else:
+        expected_agent_run_id = next(iter(declared_run_ids), None)
+    source_agent_run_id = expected_agent_run_id
     agent_id = (
         observation.get("agent_id")
         or payload.get("agent_id")
         or "recon-agent"
     )
     discovery_source = str(agent_id or "recon-agent")[:80]
+
+    validation_context: dict = {}
+    if isinstance(payload.get("provenance"), dict):
+        validation_context.update(payload["provenance"])
+    if isinstance(observation.get("provenance"), dict):
+        validation_context.update(observation["provenance"])
+    validation_context.update(
+        {
+            "event_id": str(source_event_id) if source_event_id else None,
+            "message_id": payload.get("message_id"),
+            "task_id": str(source_task_id) if source_task_id else None,
+            "agent_run_id": expected_agent_run_id,
+            "agent_id": agent_id,
+        }
+    )
+    if run_mismatch:
+        validation = {
+            "ok": False,
+            "reason_code": "agent_run_mismatch",
+            "reason": run_mismatch,
+            "observation_type": infer_observation_type(observation),
+        }
+    else:
+        validation = validate_observation(
+            engagement=engagement,
+            raw_payload=observation,
+            provenance_context=validation_context,
+            expected_agent_run_id=expected_agent_run_id,
+        )
+    if not validation.get("ok"):
+        reason_code = str(validation.get("reason_code") or "invalid_observation")
+        reason = str(validation.get("reason") or "Observation validation failed.")
+        _decision, created = _record_decision(
+            engagement=engagement,
+            idempotency_key=decision_key,
+            action=OrchestrationDecision.Action.OBSERVATION_REJECTED,
+            rationale=(
+                f"Rejected observation ({reason_code}) from event "
+                f"{source_event_id or '(none)'}: {reason}"
+            ),
+            details={
+                "reason_code": reason_code,
+                "reason": reason,
+                "schema_errors": validation.get("schema_errors") or [],
+                "observation_type": validation.get("observation_type"),
+                "objective": "validate observation before materialization",
+            },
+            source_event_id=source_event_id,
+            task=task,
+        )
+        if created:
+            record_event(
+                engagement=engagement,
+                event_type="observation.rejected",
+                payload={
+                    "kind": "observation_rejected",
+                    "reason_code": reason_code,
+                    "reason": sanitize_text(reason, max_length=1000),
+                    "schema_errors": validation.get("schema_errors") or [],
+                    "observation_type": validation.get("observation_type"),
+                    "source_event_id": str(source_event_id) if source_event_id else None,
+                    "summary": sanitize_text(
+                        f"Rejected unsupported/invalid observation ({reason_code}).",
+                        max_length=300,
+                    ),
+                },
+                task_id=source_task_id,
+                agent_run_id=source_agent_run_id,
+            )
+        return {
+            "targets": [],
+            "endpoints": [],
+            "rejected": [
+                {
+                    "target": sanitize_text(
+                        str(payload.get("summary") or observation.get("summary") or ""),
+                        max_length=300,
+                    ),
+                    "reason": sanitize_text(reason, max_length=300),
+                    "reason_code": reason_code,
+                }
+            ],
+            "created": False,
+            "quarantined": True,
+        }
+    if not validation.get("materializable", True):
+        verified_payload = validation.get("payload") or {}
+        claim_type = str(verified_payload.get("claim_type") or "limitation")
+        observation_type = str(verified_payload.get("observation_type") or "")
+        _record_decision(
+            engagement=engagement,
+            idempotency_key=decision_key,
+            action=OrchestrationDecision.Action.SKIPPED,
+            rationale=(
+                f"Observation {observation_type or 'unknown'} has claim_type "
+                f"{claim_type}; preserved as observation without materializing "
+                "targets, endpoints, or follow-up work."
+            ),
+            details={
+                "reason_code": "non_materializable_claim",
+                "observation_type": observation_type,
+                "claim_type": claim_type,
+                "objective": "preserve model inference/limitation without mutation",
+            },
+            source_event_id=source_event_id,
+            task=task,
+        )
+        return {
+            "targets": [],
+            "endpoints": [],
+            "rejected": [],
+            "created": False,
+            "materialized": False,
+            "claim_type": claim_type,
+        }
+
+    verified_payload = validation["payload"]
+    observation = {**verified_payload}
+    payload = {
+        **payload,
+        "observation": verified_payload,
+        "summary": verified_payload.get("summary") or payload.get("summary", ""),
+        "evidence_refs": verified_payload.get("evidence_refs") or [],
+        "tool_invocation_ids": verified_payload.get("tool_invocation_ids") or [],
+        "provenance": verified_payload.get("provenance") or {},
+    }
+    evidence_refs = [
+        str(ref)[:500]
+        for ref in (payload.get("evidence_refs") or [])
+        if isinstance(ref, str) and ref.strip()
+    ][:20]
+    facts = extract_observation_facts(payload)
     scope = ScopeValidator(engagement)
     confidence = "HIGH" if observation.get("status_code") is not None else "MEDIUM"
     response_ref = evidence_refs[0] if evidence_refs else ""
@@ -381,9 +557,21 @@ def materialize_observation_payload(
         {
             "event_id": str(source_event_id) if source_event_id else None,
             "message_id": payload.get("message_id"),
-            "task_id": source_task_id,
-            "agent_run_id": source_agent_run_id,
+            "task_id": str(source_task_id) if source_task_id else provenance_context.get("task_id"),
+            "agent_run_id": (
+                str(source_agent_run_id)
+                if source_agent_run_id
+                else provenance_context.get("agent_run_id")
+            ),
             "agent_id": agent_id,
+        }
+    )
+    observation_provenance = sanitize_data(
+        {
+            "observation_type": observation.get("observation_type"),
+            "claim_type": observation.get("claim_type"),
+            "observation_schema_version": observation.get("schema_version"),
+            **provenance_context,
         }
     )
     facts_host = scalar_text(
@@ -395,6 +583,25 @@ def materialize_observation_payload(
     rejected: list[dict] = []
 
     candidates = _iter_observation_candidates(observation)
+    # A URL observation also carries its normalized host/target fields; do not
+    # re-evaluate the derived bare host as an independent candidate (which would
+    # spuriously fail narrower URL_PREFIX scope rules and emit bad scope gates).
+    url_hosts: set[str] = set()
+    for candidate in candidates:
+        if candidate.startswith(("http://", "https://")):
+            parsed_candidate = _parse_candidate(candidate)
+            if parsed_candidate:
+                url_hosts.add(parsed_candidate["host"])
+    if url_hosts:
+        candidates = [
+            candidate
+            for candidate in candidates
+            if not (
+                (parsed_candidate := _parse_candidate(candidate))
+                and parsed_candidate["url"] is None
+                and parsed_candidate["host"] in url_hosts
+            )
+        ]
     if not candidates:
         _record_decision(
             engagement=engagement,
@@ -488,6 +695,7 @@ def materialize_observation_payload(
                 "task_ids": task_ids,
                 "source_task_id": source_task_id,
                 "source_agent_run_id": source_agent_run_id,
+                "observation_provenance": observation_provenance,
             },
         )
         target_id = str(target.id)
@@ -560,6 +768,7 @@ def materialize_observation_payload(
                 "task_ids": task_ids,
                 "source_task_id": source_task_id,
                 "source_agent_run_id": source_agent_run_id,
+                "observation_provenance": observation_provenance,
             },
         )
         endpoint_id = str(endpoint.id)

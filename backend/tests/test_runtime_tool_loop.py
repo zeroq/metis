@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -144,10 +145,27 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
                 model="fake-tool-model",
                 finish_reason="tool_calls",
             )
+        tool_message = next(
+            message
+            for message in request.messages
+            if isinstance(message, ToolMessage)
+        )
+        tool_payload = json.loads(tool_message.content)
         return CompletionResponse(
-            content=(
-                '{"summary":"Target returned HTTP 200",'
-                '"observations":[{"status_code":200,"url":"https://inscope.example.local"}]}'
+            content=json.dumps(
+                {
+                    "summary": "Target returned HTTP 200",
+                    "observations": [
+                        {
+                            "status_code": 200,
+                            "url": "https://inscope.example.local",
+                            "tool_invocation_ids": [
+                                tool_payload["invocation_id"]
+                            ],
+                            "evidence_refs": [tool_payload["stdout_ref"]],
+                        }
+                    ],
+                }
             ),
             usage=Usage(prompt_tokens=30, completion_tokens=12, total_tokens=42),
             model="fake-tool-model",
@@ -252,12 +270,12 @@ def test_recon_agent_executes_httpx_and_captures_evidence(
     observation = next(
         item
         for item in observations
-        if "tool_id" not in item.payload["provenance"]
+        if item.payload["provenance"].get("source") == "model_observation"
     )
     normalized_observation = next(
         item
         for item in observations
-        if item.payload["provenance"].get("parser_version")
+        if item.payload["provenance"].get("source") == "tool_parser"
     )
     assert normalized_observation.payload["record_type"] == "http"
     assert normalized_observation.payload["provenance"]["tool_id"] == "httpx"

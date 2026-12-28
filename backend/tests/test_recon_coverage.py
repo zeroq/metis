@@ -64,22 +64,18 @@ def _observation(
     task=None,
     evidence_refs=None,
 ):
-    return Event.objects.create(
+    from tests.observation_helpers import create_observation_event
+
+    return create_observation_event(
         engagement=engagement,
-        event_type="observation.created",
-        task_id=task.id if task else None,
-        payload={
-            "kind": "observation",
+        observation={
             "summary": summary,
-            "agent_id": "recon-agent",
-            "task_id": str(task.id) if task else None,
-            "evidence_refs": evidence_refs or [],
-            "observation": {
-                "summary": summary,
-                "url": url,
-                "status_code": 200,
-            },
+            "url": url,
+            "status_code": 200,
         },
+        summary=summary,
+        task=task,
+        evidence_refs=evidence_refs,
     )
 
 

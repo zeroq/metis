@@ -23,7 +23,8 @@ from jsonschema import ValidationError as JsonSchemaValidationError
 from rest_framework.exceptions import ValidationError
 
 from . import observability
-from .models import AgentMessage, AgentRun, OrchestrationDecision
+from .models import AgentMessage, AgentRun
+from .observation_validation import OBSERVATION_SCHEMA_VERSION
 
 logger = logging.getLogger("metis.agents")
 
@@ -292,7 +293,8 @@ def record_agent_message(
                     agent_run_id=agent_run.id if agent_run is not None else None,
                 )
             if route_message:
-                from .routing import should_route_message, route_message as route_one
+                from .routing import route_message as route_one
+                from .routing import should_route_message
 
                 if should_route_message(message):
                     try:
@@ -309,6 +311,7 @@ def serialize_agent_message(message: AgentMessage) -> dict:
 
 
 MAX_OBSERVATIONS_PER_RUN = 50
+MAX_NORMALIZED_TOOL_OBSERVATIONS = 40
 
 
 def _derive_observation_summary(observation: dict) -> str:
@@ -328,14 +331,65 @@ def _derive_observation_summary(observation: dict) -> str:
     return " - ".join(parts) if parts else ""
 
 
-def publish_run_observations(*, run: AgentRun, output: dict) -> list[AgentMessage]:
-    """Publish structured observations from a run to the collaboration whiteboard.
+def _observation_rejection_key(
+    *, run: AgentRun, scope: str, index: int | None, raw: dict
+) -> tuple[str, str]:
+    digest = hashlib.sha256(
+        json.dumps(sanitize_data(raw), sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+    key = f"obs-reject:{run.engagement_id}:{run.id}:{scope}:{index}:{digest}"
+    return key[:200], digest
 
-    Observations are taken only from the run's validated structured output,
-    linked to the run/task, and constrained to evidence references actually
-    captured by that run. Publication is idempotent per run/index so approval
-    resumes or retries cannot duplicate whiteboard entries (#38).
+
+def _record_rejected_observation(
+    *,
+    run: AgentRun,
+    task,
+    result: dict,
+    raw: dict,
+    scope: str,
+    index: int | None,
+    extra: dict | None = None,
+) -> None:
+    from .observation_validation import record_observation_rejection
+
+    key, digest = _observation_rejection_key(
+        run=run, scope=scope, index=index, raw=raw
+    )
+    summary = raw.get("summary") if isinstance(raw, dict) else ""
+    record_observation_rejection(
+        engagement=run.engagement,
+        idempotency_key=key,
+        reason=str(result.get("reason") or "Observation validation failed."),
+        reason_code=str(result.get("reason_code") or "invalid_observation"),
+        details={
+            "scope": scope,
+            "observation_index": index,
+            "observation_digest": digest,
+            "observation_type": result.get("observation_type"),
+            "claim_type": raw.get("claim_type") if isinstance(raw, dict) else None,
+            "schema_errors": result.get("schema_errors") or [],
+            "summary": sanitize_text(str(summary or "")[:300], max_length=300),
+            "task_id": str(run.task_id) if run.task_id else None,
+            "agent_run_id": str(run.id),
+            **(extra or {}),
+        },
+        task=task,
+        agent_run_id=run.id,
+    )
+
+
+def publish_run_observations(*, run: AgentRun, output: dict) -> list[AgentMessage]:
+    """Validate and publish model-supplied observations (#58).
+
+    Model observations are untrusted claims. Each observation must explicitly
+    reference captured evidence/tool invocation IDs, pass the versioned schema,
+    and verify against deterministic parsing of the referenced tool output.
+    Invalid/fabricated claims are rejected with a durable decision/event and
+    never attached run-wide evidence or published for materialization.
     """
+    from .observation_validation import validate_observation
+
     structured = output.get("structured_output")
     if not isinstance(structured, dict):
         return []
@@ -343,37 +397,46 @@ def publish_run_observations(*, run: AgentRun, output: dict) -> list[AgentMessag
     if not isinstance(raw_observations, list):
         return []
 
-    captured_refs = sorted(
-        {str(ref) for ref in (output.get("evidence_refs") or []) if ref}
-    )
-    invocation_ids = [
-        str(item)
-        for item in (output.get("tool_invocation_ids") or [])
-        if item
-    ]
     task = run.task if run.task_id else None
     published: list[AgentMessage] = []
     for index, raw in enumerate(raw_observations[:MAX_OBSERVATIONS_PER_RUN]):
         if not isinstance(raw, dict):
             continue
-        clean = sanitize_data(raw)
-        if not isinstance(clean, dict):
+        result = validate_observation(
+            engagement=run.engagement,
+            raw_payload=raw,
+            run=run,
+            provenance_context={"source": "model_observation"},
+        )
+        if not result.get("ok"):
+            _record_rejected_observation(
+                run=run,
+                task=task,
+                result=result,
+                raw=raw,
+                scope="model",
+                index=index,
+            )
             continue
-        summary = clean.get("summary")
-        if not isinstance(summary, str) or not summary.strip():
-            summary = _derive_observation_summary(clean)
+        payload = result["payload"]
+        summary = payload.get("summary") or _derive_observation_summary(payload)
         if not summary:
+            _record_rejected_observation(
+                run=run,
+                task=task,
+                result={
+                    "reason_code": "missing_summary",
+                    "reason": "Observation has no summary and none could be derived.",
+                    "observation_type": payload.get("observation_type"),
+                },
+                raw=raw,
+                scope="model",
+                index=index,
+            )
             continue
-        payload = dict(clean)
-        payload["summary"] = sanitize_text(summary.strip(), max_length=2000)
-        payload["evidence_refs"] = captured_refs
-        payload["provenance"] = {
-            "task_id": str(run.task_id) if run.task_id else None,
-            "agent_run_id": str(run.id),
-            "agent_id": run.agent_id,
-            "agent_version": run.agent_version,
-            "tool_invocation_ids": invocation_ids,
-        }
+        payload["summary"] = sanitize_text(str(summary), max_length=2000)
+        evidence_refs = list(payload.get("evidence_refs") or [])
+        invocation_ids = list(payload.get("tool_invocation_ids") or [])
         observation_correlation = f"{run.correlation_id}:obs:{index}"[:64]
         message = record_agent_message(
             engagement=run.engagement,
@@ -389,13 +452,13 @@ def publish_run_observations(*, run: AgentRun, output: dict) -> list[AgentMessag
             additional_events=[
                 {
                     "event_type": "observation.created",
-                    "payload_with_message": lambda message, payload=payload, index=index: {
+                    "payload_with_message": lambda message, payload=payload, index=index, evidence_refs=evidence_refs, invocation_ids=invocation_ids: {
                         "kind": "observation",
                         "message_id": str(message.id),
                         "summary": payload["summary"],
                         "title": payload["summary"][:200],
                         "observation": payload,
-                        "evidence_refs": captured_refs,
+                        "evidence_refs": evidence_refs,
                         "tool_invocation_ids": invocation_ids,
                         "task_id": str(run.task_id) if run.task_id else None,
                         "agent_run_id": str(run.id),
@@ -409,31 +472,30 @@ def publish_run_observations(*, run: AgentRun, output: dict) -> list[AgentMessag
     return published
 
 
-MAX_NORMALIZED_TOOL_OBSERVATIONS = 40
-
-
 def publish_tool_observations(
     *, run: AgentRun, normalized: dict, evidence_refs: list[str] | None = None
 ) -> list[AgentMessage]:
-    """Publish deterministic normalized tool records as evidence-backed observations.
+    """Publish deterministic normalized tool records as verified observations.
 
-    Raw output remains the original evidence artifact; each normalized record
-    carries parser/tool/catalog provenance and is idempotent per invocation and
-    record index so approval resumes or retries cannot duplicate whiteboard
-    entries (#57).
+    Raw output remains the immutable evidence artifact; each normalized record
+    is schema-validated and verified against the captured rollout of its tool
+    invocation, carries parser/tool/evidence-hash provenance, and is idempotent
+    per invocation and record index (#57, #58).
     """
+    from .observation_validation import infer_observation_type, validate_observation
+
     if not isinstance(normalized, dict):
         return []
     raw_records = normalized.get("observation_records")
     if not isinstance(raw_records, list):
-        return []
+        raw_records = []
     captured_refs = sorted(
         {str(ref) for ref in (evidence_refs or []) if isinstance(ref, str) and ref}
     )[:20]
     invocation_id = str(normalized.get("invocation_id") or "")
     if not invocation_id:
         return []
-    provenance = sanitize_data(
+    provenance_base = sanitize_data(
         {
             "task_id": str(run.task_id) if run.task_id else None,
             "agent_run_id": str(run.id),
@@ -452,30 +514,56 @@ def publish_tool_observations(
     )
     task = run.task if run.task_id else None
     published: list[AgentMessage] = []
-    for index, raw in enumerate(
-        raw_records[:MAX_NORMALIZED_TOOL_OBSERVATIONS]
-    ):
-        if not isinstance(raw, dict):
-            continue
-        clean = sanitize_data(raw)
-        if not isinstance(clean, dict):
-            continue
-        summary = clean.get("summary")
-        if not isinstance(summary, str) or not summary.strip():
-            summary = _derive_observation_summary(clean)
+
+    def publish_candidate(candidate: dict, *, index: int, suffix: str):
+        result = validate_observation(
+            engagement=run.engagement,
+            raw_payload=candidate,
+            run=run,
+            provenance_context={"source": "tool_parser"},
+        )
+        if not result.get("ok"):
+            _record_rejected_observation(
+                run=run,
+                task=task,
+                result=result,
+                raw=candidate,
+                scope=f"tool:{invocation_id}:{suffix}",
+                index=index,
+                extra={"invocation_id": invocation_id},
+            )
+            return None
+        payload = result["payload"]
+        payload["provenance"] = {
+            **provenance_base,
+            **(payload.get("provenance") or {}),
+        }
+        summary = payload.get("summary") or _derive_observation_summary(payload)
         if not summary:
-            continue
-        payload = dict(clean)
-        payload["summary"] = sanitize_text(summary.strip(), max_length=2000)
-        payload["evidence_refs"] = captured_refs
-        payload["provenance"] = provenance
+            _record_rejected_observation(
+                run=run,
+                task=task,
+                result={
+                    "reason_code": "missing_summary",
+                    "reason": "Normalized observation has no summary.",
+                    "observation_type": payload.get("observation_type"),
+                },
+                raw=candidate,
+                scope=f"tool:{invocation_id}:{suffix}",
+                index=index,
+                extra={"invocation_id": invocation_id},
+            )
+            return None
+        payload["summary"] = sanitize_text(str(summary), max_length=2000)
+        payload["evidence_refs"] = list(payload.get("evidence_refs") or [])
+        payload["tool_invocation_ids"] = [invocation_id]
         from .observation_extract import extract_observation_facts
 
         extracted = extract_observation_facts(payload)
         if extracted:
             payload["extracted"] = extracted
         correlation_id = hashlib.sha256(
-            f"{run.correlation_id}:tool:{invocation_id}:{index}".encode()
+            f"{run.correlation_id}:tool:{invocation_id}:{suffix}".encode()
         ).hexdigest()[:64]
         message = record_agent_message(
             engagement=run.engagement,
@@ -497,10 +585,12 @@ def publish_tool_observations(
                         "summary": payload["summary"],
                         "title": payload["summary"][:200],
                         "observation": payload,
-                        "evidence_refs": captured_refs,
+                        "evidence_refs": list(payload.get("evidence_refs") or []),
                         "tool_invocation_ids": [invocation_id],
-                        "parser_version": provenance["parser_version"],
-                        "provenance": provenance,
+                        "parser_version": payload["provenance"].get(
+                            "parser_version", ""
+                        ),
+                        "provenance": payload["provenance"],
                         "task_id": str(run.task_id) if run.task_id else None,
                         "agent_run_id": str(run.id),
                         "agent_id": run.agent_id,
@@ -510,6 +600,61 @@ def publish_tool_observations(
             ],
         )
         published.append(message)
+        return message
+
+    for index, raw in enumerate(
+        raw_records[:MAX_NORMALIZED_TOOL_OBSERVATIONS]
+    ):
+        if not isinstance(raw, dict):
+            continue
+        clean = sanitize_data(raw)
+        if not isinstance(clean, dict):
+            continue
+        candidate = dict(clean)
+        candidate.setdefault("schema_version", OBSERVATION_SCHEMA_VERSION)
+        candidate["observation_type"] = infer_observation_type(candidate)
+        candidate["claim_type"] = "observed"
+        if not candidate.get("summary"):
+            candidate["summary"] = _derive_observation_summary(candidate)
+        candidate["evidence_refs"] = captured_refs
+        candidate["tool_invocation_ids"] = [invocation_id]
+        publish_candidate(candidate, index=index, suffix=str(index))
+
+    if not raw_records and normalized.get("parse_status") in ("error", "empty"):
+        warnings = [
+            str(item)[:200]
+            for item in (normalized.get("warnings") or [])
+            if isinstance(item, str) and item.strip()
+        ][:5]
+        stderr_summary = sanitize_text(
+            str(normalized.get("stderr_summary") or ""), max_length=300
+        )
+        exit_code = normalized.get("exit_code")
+        parse_status = normalized.get("parse_status") or "error"
+        detail = warnings[0] if warnings else stderr_summary
+        if not detail and exit_code not in (0, None):
+            detail = f"exit code {exit_code}"
+        if not detail:
+            detail = "tool returned no parseable records"
+        limitation = {
+            "schema_version": OBSERVATION_SCHEMA_VERSION,
+            "observation_type": "limitation_error",
+            "claim_type": "limitation",
+            "summary": sanitize_text(
+                f"Tool '{normalized.get('tool_id') or ''}' produced no parseable "
+                f"records ({parse_status}): {detail}",
+                max_length=2000,
+            ),
+            "warnings": warnings,
+            "parse_status": parse_status,
+            "truncated": bool(normalized.get("truncated")),
+            "evidence_refs": captured_refs,
+            "tool_invocation_ids": [invocation_id],
+            "provenance": provenance_base,
+        }
+        publish_candidate(
+            limitation, index=MAX_NORMALIZED_TOOL_OBSERVATIONS, suffix="limitation"
+        )
     return published
 
 
@@ -1369,9 +1514,7 @@ def mark_message_read(*, message: AgentMessage, user, read: bool = True):
 
 
 def unread_count_for_user(*, engagement, user) -> int:
-    from django.db.models import Q
 
-    from .models import MessageInboxState
 
     return (
         AgentMessage.objects.filter(

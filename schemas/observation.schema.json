@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metis.local/schemas/observation.schema.json",
+  "title": "METIS Recon Observation",
+  "type": "object",
+  "required": ["schema_version", "observation_type", "claim_type", "summary"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "observation_type": {
+      "type": "string",
+      "enum": [
+        "host_service",
+        "http_endpoint",
+        "http_path",
+        "tls_certificate",
+        "dns_record",
+        "subdomain",
+        "port_scan_finding",
+        "limitation_error"
+      ]
+    },
+    "claim_type": {
+      "type": "string",
+      "enum": ["observed", "inferred", "limitation"]
+    },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "url": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "host": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "target": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "scheme": { "type": "string", "enum": ["http", "https"] },
+    "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+    "path": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "port": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
+    "status_code": {
+      "type": ["integer", "null"],
+      "minimum": 100,
+      "maximum": 599
+    },
+    "title": { "type": ["string", "null"], "maxLength": 300 },
+    "server": { "type": ["string", "null"], "maxLength": 200 },
+    "content_type": { "type": ["string", "null"], "maxLength": 200 },
+    "technologies": {
+      "type": "array",
+      "maxItems": 50,
+      "items": { "type": "string", "maxLength": 160 }
+    },
+    "technology_hints": {
+      "type": "array",
+      "maxItems": 50,
+      "items": { "type": "string", "maxLength": 160 }
+    },
+    "headers": { "type": "object" },
+    "tls": { "type": ["object", "boolean", "null"] },
+    "certificate": { "type": "object" },
+    "service": { "type": "object" },
+    "parameters": { "type": "object" },
+    "surface": { "type": "object" },
+    "protocol": { "type": "string", "minLength": 1, "maxLength": 16 },
+    "state": { "type": "string", "minLength": 1, "maxLength": 24 },
+    "query_type": { "type": "string", "minLength": 1, "maxLength": 20 },
+    "value": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "record_type": { "type": "string", "maxLength": 40 },
+    "evidence_refs": {
+      "type": "array",
+      "maxItems": 20,
+      "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+    },
+    "tool_invocation_ids": {
+      "type": "array",
+      "maxItems": 10,
+      "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+    },
+    "tool_invocation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "provenance": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "observation_type": { "enum": ["http_endpoint", "http_path"] }
+        }
+      },
+      "then": {
+        "required": ["url", "host", "scheme", "path"],
+        "properties": {
+          "url": { "pattern": "^https?://" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "observation_type": {
+            "enum": ["port_scan_finding", "host_service"]
+          }
+        }
+      },
+      "then": {
+        "required": ["host", "port", "protocol", "state"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "observation_type": { "const": "tls_certificate" } }
+      },
+      "then": {
+        "required": ["host"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "observation_type": { "const": "dns_record" } }
+      },
+      "then": {
+        "required": ["host", "query_type", "value"],
+        "anyOf": [{ "required": ["host"] }, { "required": ["name"] }]
+      }
+    },
+    {
+      "if": {
+        "properties": { "observation_type": { "const": "subdomain" } }
+      },
+      "then": {
+        "required": ["host"]
+      }
+    }
+  ]
+}
