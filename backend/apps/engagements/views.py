@@ -7,10 +7,10 @@ from apps.accounts.permissions import (
 )
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
-from rest_framework.response import Response
-from rest_framework.views import APIView
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from . import services
 from .models import ScopeRule
@@ -80,6 +80,17 @@ class ReconExpansionView(EngagementChildMixin, APIView):
         from .recon_scope import expansion_summary
 
         return Response(expansion_summary(self.engagement))
+
+
+class ReconCoverageView(EngagementChildMixin, APIView):
+    """Read-only operator summary of recon coverage and escalations (#59)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, engagement_slug):
+        from apps.agents.recon_coverage import recon_coverage_summary
+
+        return Response(recon_coverage_summary(self.engagement))
 
 
 class AuditEventViewSet(EngagementChildMixin, viewsets.ReadOnlyModelViewSet):

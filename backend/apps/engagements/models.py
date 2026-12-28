@@ -2,6 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 def default_execution_policy() -> dict:
@@ -234,6 +235,112 @@ class ReconCandidate(models.Model):
         return f"{self.kind}:{self.value} ({self.state})"
 
 
+class ReconCoverage(models.Model):
+    """Durable recon coverage unit for an approved candidate or discovered target.
+
+    Scope-candidate rows track whether the kickoff recon work was processed or
+    blocked/skipped and why. Follow-up rows track one normalized
+    target/role/scheme/auth branch, the endpoints/ports already delivered to a
+    specialist task, and whether the branch is active, covered, partial, or
+    escalated. Repeated sweeps update the same row instead of fanning out
+    duplicate tasks (#59).
+    """
+
+    class Stage(models.TextChoices):
+        SCOPE = "SCOPE", "Scope candidate recon"
+        FOLLOW_UP = "FOLLOW_UP", "Discovered target follow-up"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        IN_PROGRESS = "IN_PROGRESS", "In progress"
+        RETRYING = "RETRYING", "Retrying"
+        COVERED = "COVERED", "Covered"
+        PARTIAL = "PARTIAL", "Partial results"
+        BLOCKED = "BLOCKED", "Blocked"
+        SKIPPED = "SKIPPED", "Skipped"
+        FAILED = "FAILED", "Failed"
+        ABANDONED = "ABANDONED", "Abandoned"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.ForeignKey(
+        Engagement,
+        on_delete=models.CASCADE,
+        related_name="recon_coverage",
+    )
+    stage = models.CharField(max_length=16, choices=Stage.choices, db_index=True)
+    branch_key = models.CharField(max_length=200)
+    candidate = models.ForeignKey(
+        ReconCandidate,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="coverage_records",
+    )
+    target = models.ForeignKey(
+        "targets.Target",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recon_coverage",
+    )
+    task = models.ForeignKey(
+        "tasks.Task",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recon_coverage",
+    )
+    attention_request = models.ForeignKey(
+        "approvals.ApprovalRequest",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recon_coverage",
+    )
+    agent_role = models.CharField(max_length=40, blank=True, default="")
+    variant_scheme = models.CharField(max_length=16, blank=True, default="")
+    variant_auth = models.CharField(max_length=120, blank=True, default="")
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    reason = models.TextField(blank=True, default="")
+    observed_hosts = models.JSONField(default=list, blank=True)
+    observed_urls = models.JSONField(default=list, blank=True)
+    observed_endpoint_ids = models.JSONField(default=list, blank=True)
+    observed_ports = models.JSONField(default=list, blank=True)
+    delivered_endpoint_ids = models.JSONField(default=list, blank=True)
+    delivered_ports = models.JSONField(default=list, blank=True)
+    skipped = models.JSONField(default=list, blank=True)
+    retry_count = models.PositiveSmallIntegerField(default=0)
+    provenance = models.JSONField(default=dict, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    last_transition_at = models.DateTimeField(default=timezone.now, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["engagement", "branch_key"],
+                name="unique_recon_coverage_branch",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["engagement", "stage", "status"],
+                name="recon_cov_eng_stage_status_idx",
+            ),
+            models.Index(
+                fields=["engagement", "target", "agent_role"],
+                name="recon_cov_eng_target_role_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.stage}:{self.branch_key} ({self.status})"
+
+
 class EngagementAuditEvent(models.Model):
     """Persisted audit trail for engagement and scope mutations (AGENTS.md §9)."""
 
@@ -292,6 +399,9 @@ class EngagementAuditEvent(models.Model):
         RECON_CANDIDATE_GATED = "RECON_CANDIDATE_GATED", "Recon expansion gated for approval"
         RECON_CANDIDATE_REJECTED = "RECON_CANDIDATE_REJECTED", "Recon candidate rejected"
         RECON_EXPANSION_APPROVED = "RECON_EXPANSION_APPROVED", "Recon expansion approved"
+        RECON_COVERAGE_UPDATED = "RECON_COVERAGE_UPDATED", "Recon coverage updated"
+        RECON_RETRY_SCHEDULED = "RECON_RETRY_SCHEDULED", "Recon retry scheduled"
+        RECON_ESCALATED = "RECON_ESCALATED", "Recon branch escalated"
         SECRET_CREDENTIAL_REGISTERED = "SECRET_CREDENTIAL_REGISTERED", "Secret credential registered"
         SECRET_CREDENTIAL_UPDATED = "SECRET_CREDENTIAL_UPDATED", "Secret credential updated"
         SECRET_CREDENTIAL_VALIDATED = "SECRET_CREDENTIAL_VALIDATED", "Secret credential validated"

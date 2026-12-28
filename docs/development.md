@@ -499,6 +499,18 @@ Derived recon metadata is normalized and bounded:
 - Follow-up web/API discovery tasks include the distilled port, service,
   technology, endpoint, and parameter summary, and are deduplicated/merged per
   target and specialist role.
+- Recon coverage is tracked durably per approved scope candidate and per
+  normalized target/specialist-role/scheme/auth branch (`ReconCoverage`).
+  Repeated observations merge into existing open tasks; after a branch task
+  completes, only newly observed endpoints or ports enqueue incremental work,
+  never duplicate tasks for already-delivered coverage. Failed recon tool calls
+  retry within the task's bounded retry budget, while blocked or exhausted
+  branches pause and create a durable human-attention approval instead of
+  marking recon complete.
+- Operators can inspect coverage, unresolved branches, skipped reasons, and
+  escalations at
+  `GET /api/engagements/<slug>/recon/coverage/` (engagement access is enforced
+  by the engagement-scoped query).
 
 To backfill normalized metadata from persisted observations and repair missing
 recon-to-specialist handoffs without rerunning tools, models, materialization,

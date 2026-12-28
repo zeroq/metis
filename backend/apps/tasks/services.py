@@ -6,7 +6,7 @@ from apps.engagements.audit import record_audit_event
 from apps.engagements.models import EngagementAuditEvent
 from apps.events.sanitize import sanitize_data
 from apps.events.services import record_event
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from rest_framework.exceptions import ValidationError
 
 from .models import Task
@@ -137,7 +137,17 @@ def create_task(*, engagement, actor, data: dict) -> Task:
 
     correlation_id = str(uuid.uuid4())
     with transaction.atomic():
-        task.save()
+        try:
+            with transaction.atomic():
+                task.save()
+        except IntegrityError:
+            if idempotency_key:
+                existing = Task.objects.filter(
+                    engagement=engagement, idempotency_key=idempotency_key
+                ).first()
+                if existing is not None:
+                    return existing
+            raise
         if dependencies:
             task.depends_on.set(dependencies)
         snapshot = task_snapshot(task)

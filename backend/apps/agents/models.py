@@ -226,6 +226,13 @@ class OrchestrationDecision(models.Model):
         RECON_CANDIDATE_GATED = "RECON_CANDIDATE_GATED", "Recon expansion gated"
         RECON_CANDIDATE_REJECTED = "RECON_CANDIDATE_REJECTED", "Recon candidate rejected"
         RECON_EXPANSION_APPROVED = "RECON_EXPANSION_APPROVED", "Recon expansion approved"
+        RECON_COVERAGE_UPDATED = "RECON_COVERAGE_UPDATED", "Recon coverage updated"
+        RECON_COVERAGE_REUSED = "RECON_COVERAGE_REUSED", "Recon coverage reused"
+        RECON_COVERAGE_SKIPPED = "RECON_COVERAGE_SKIPPED", "Recon coverage skipped"
+        RECON_RETRY_SCHEDULED = "RECON_RETRY_SCHEDULED", "Recon retry scheduled"
+        RECON_ESCALATED = "RECON_ESCALATED", "Recon branch escalated"
+        FOLLOW_UP_TASK_REUSED = "FOLLOW_UP_TASK_REUSED", "Follow-up task reused"
+        FOLLOW_UP_TASK_SKIPPED = "FOLLOW_UP_TASK_SKIPPED", "Follow-up task skipped"
         SKIPPED = "SKIPPED", "Skipped"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

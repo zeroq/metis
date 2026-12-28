@@ -1249,6 +1249,106 @@ def _follow_up_task_payload(
     }
 
 
+def _branch_token(coverage) -> str:
+    return hashlib.sha256(coverage.branch_key.encode()).hexdigest()[:12]
+
+
+def _merge_ports(existing, incoming, *, limit: int = 200) -> list[int]:
+    merged: list[int] = []
+    for item in [*(existing or []), *(incoming or [])]:
+        try:
+            port = int(item)
+        except (TypeError, ValueError):
+            continue
+        if port not in merged:
+            merged.append(port)
+        if len(merged) >= limit:
+            break
+    return sorted(merged)
+
+
+FOLLOW_UP_OPEN_STATUSES = frozenset(
+    {
+        Task.Status.QUEUED,
+        Task.Status.CLAIMED,
+        Task.Status.RUNNING,
+        Task.Status.WAITING_FOR_INPUT,
+        Task.Status.WAITING_FOR_APPROVAL,
+    }
+)
+
+
+def _target_coverage_ports(target_context: dict) -> list[int]:
+    ports: set[int] = set()
+    inventory = (
+        target_context.get("inventory")
+        if isinstance(target_context.get("inventory"), dict)
+        else {}
+    )
+    for entry in inventory.get("ports") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("port"), int):
+            ports.add(entry["port"])
+    for port in target_context.get("open_ports") or []:
+        if isinstance(port, int):
+            ports.add(port)
+    return sorted(ports)
+
+
+def _follow_up_metadata(
+    base_metadata: dict,
+    *,
+    coverage,
+    event: Event,
+    payload: dict,
+    target: Target,
+    role: str,
+    agent_id: str,
+    endpoint_ids: list[str],
+    evidence_refs: list[str],
+    summaries: list[str],
+    source_task,
+    source_agent_run_id,
+    target_context: dict,
+    extra: dict | None = None,
+) -> dict:
+    existing = base_metadata if isinstance(base_metadata, dict) else {}
+    metadata = {
+        **existing,
+        "source": "autonomous_recon_observation",
+        "source_event_id": existing.get("source_event_id") or str(event.id),
+        "observation_message_id": existing.get("observation_message_id")
+        or payload.get("message_id"),
+        "source_task_id": existing.get("source_task_id")
+        or (str(source_task.id) if source_task else None),
+        "source_agent_run_id": existing.get("source_agent_run_id")
+        or (str(source_agent_run_id) if source_agent_run_id else None),
+        "target_id": str(target.id),
+        "endpoint_ids": endpoint_ids,
+        "evidence_refs": evidence_refs,
+        "agent_role": role,
+        "agent_id": agent_id,
+        "observation_summaries": summaries,
+        "target_metadata": target_context,
+        "inventory": target_context.get("inventory", {}),
+        "open_ports": target_context.get("open_ports", []),
+        "technologies": (
+            target_context.get("inventory", {}).get("technologies", [])
+            if isinstance(target_context.get("inventory"), dict)
+            else []
+        ),
+        "merged_event_ids": _merge_unique(
+            existing.get("merged_event_ids"),
+            [str(event.id)],
+            limit=50,
+        ),
+        "coverage_id": str(coverage.id),
+        "coverage_branch_key": coverage.branch_key,
+    }
+    if extra:
+        metadata.update(extra)
+    return metadata
+
+
 def _enqueue_follow_up_tasks(
     *,
     engagement: Engagement,
@@ -1256,13 +1356,22 @@ def _enqueue_follow_up_tasks(
     observation_payload: dict,
     result: dict,
 ) -> list[str]:
-    """Create deduplicated follow-up discovery tasks for materialized records (#41)."""
+    """Create/merge coverage-driven follow-up discovery tasks (#41/#59)."""
     if engagement.status != Engagement.Status.ACTIVE:
         return []
     target_ids = result.get("target_ids") or result.get("targets") or []
     endpoint_ids = result.get("endpoint_ids") or result.get("endpoints") or []
     if not target_ids and not endpoint_ids:
         return []
+
+    from apps.engagements.models import ReconCoverage
+
+    from .recon_coverage import (
+        find_or_create_follow_up_coverage,
+        record_follow_up_provenance,
+        transition_coverage,
+    )
+    from .recon_inventory import bound_target_metadata
 
     payload = sanitize_data(observation_payload)
     if not isinstance(payload, dict):
@@ -1294,264 +1403,624 @@ def _enqueue_follow_up_tasks(
             source_task = None
 
     tasks_created: list[str] = []
+    endpoint_id_set = {str(item) for item in endpoint_ids}
     for target_id in target_ids:
         target = Target.objects.filter(pk=target_id, engagement=engagement).first()
         if target is None:
             continue
-        endpoints = list(
-            Endpoint.objects.filter(
-                engagement=engagement, target_id=target.id, id__in=endpoint_ids
-            ).order_by("path", "method")
-        )
-        if endpoints:
-            role_names = sorted({_endpoint_role(endpoint) for endpoint in endpoints})
-        else:
-            role_names = ["web"]
         all_target_endpoints = list(
             Endpoint.objects.filter(
                 engagement=engagement, target_id=target.id
             ).order_by("path", "method")
         )
+        impacted_endpoints = [
+            endpoint
+            for endpoint in all_target_endpoints
+            if str(endpoint.id) in endpoint_id_set
+        ]
+        if impacted_endpoints:
+            role_names = sorted({_endpoint_role(endpoint) for endpoint in impacted_endpoints})
+            role_impacted: dict[str, list[Endpoint]] = {}
+            for endpoint in impacted_endpoints:
+                role_impacted.setdefault(_endpoint_role(endpoint), []).append(endpoint)
+        else:
+            role_names = ["web"]
+            role_impacted = {"web": []}
 
+        target_context = bound_target_metadata(
+            target.metadata if isinstance(target.metadata, dict) else {}
+        )
+        target_ports = _target_coverage_ports(target_context)
+        all_role_endpoints = list(all_target_endpoints)
         for role in role_names:
             agent_id = "api-testing-agent" if role == "api" else "web-testing-agent"
-            all_role_endpoints = [
+            role_endpoints = [
                 endpoint
-                for endpoint in all_target_endpoints
+                for endpoint in all_role_endpoints
                 if _endpoint_role(endpoint) == role
             ]
-            idempotency_key = (
-                f"followup:{engagement.id}:{target.id}:{agent_id}"
-            )[:200]
-            existing_follow_up = Task.objects.filter(
-                engagement=engagement, idempotency_key=idempotency_key
-            ).first()
-            if existing_follow_up is not None:
-                # Additional observations for the same target/role merge into
-                # the existing discovery branch instead of enqueueing duplicate
-                # work (#57 idempotency across normalized/model observations),
-                # while refreshing the task with the extracted facts so the
-                # next agent receives the full discovered surface.
+            impacted_for_role = role_impacted.get(role, [])
+            if impacted_for_role:
+                variants: dict[tuple[str, str], list[Endpoint]] = {}
+                for endpoint in impacted_for_role:
+                    key = (
+                        (endpoint.scheme or "").strip().lower(),
+                        (endpoint.auth_context or "").strip().lower(),
+                    )
+                    variants.setdefault(key, []).append(endpoint)
+            else:
+                variants = {("", ""): []}
+
+            for scheme, auth_context in variants:
+                coverage = find_or_create_follow_up_coverage(
+                    engagement=engagement,
+                    target=target,
+                    agent_role=role,
+                    scheme=scheme,
+                    auth_context=auth_context,
+                    actor=None,
+                )
+                branch_scheme = coverage.variant_scheme
+                branch_auth = coverage.variant_auth
+                if branch_scheme or branch_auth:
+                    branch_endpoints = [
+                        endpoint
+                        for endpoint in role_endpoints
+                        if (endpoint.scheme or "").strip().lower() == branch_scheme
+                        and (endpoint.auth_context or "").strip().lower() == branch_auth
+                    ]
+                else:
+                    branch_endpoints = role_endpoints
+                branch_endpoint_ids = [str(endpoint.id) for endpoint in branch_endpoints]
+                branch_urls = [endpoint.url for endpoint in branch_endpoints]
+                existing_task = coverage.task
+                if existing_task is None:
+                    existing_task = Task.objects.filter(
+                        engagement=engagement,
+                        idempotency_key=coverage.branch_key,
+                    ).first()
+
+                observed_updates = {
+                    "observed_hosts": [target.identifier],
+                    "observed_urls": branch_urls,
+                    "observed_endpoint_ids": branch_endpoint_ids,
+                    "observed_ports": target_ports,
+                }
+                if existing_task is not None and coverage.task_id is None:
+                    coverage, _ = transition_coverage(
+                        coverage,
+                        actor=None,
+                        updates={"task": existing_task},
+                    )
+                coverage = record_follow_up_provenance(
+                    coverage=coverage,
+                    event=event,
+                    evidence_refs=evidence_refs,
+                    observed_endpoint_ids=observed_updates["observed_endpoint_ids"],
+                    observed_urls=observed_updates["observed_urls"],
+                    observed_ports=observed_updates["observed_ports"],
+                    actor=None,
+                )
+
+                if existing_task is None:
+                    snapshot = _follow_up_task_payload(
+                        role=role,
+                        target=target,
+                        role_endpoints=branch_endpoints,
+                        summaries=[summary],
+                    )
+                    priority = Task.Priority.HIGH if any(
+                        endpoint.parameters
+                        or endpoint.path.lower().startswith("/api")
+                        or (endpoint.path or "") not in ("", "/")
+                        for endpoint in branch_endpoints
+                    ) else Task.Priority.MEDIUM
+                    metadata = _follow_up_metadata(
+                        {},
+                        coverage=coverage,
+                        event=event,
+                        payload=payload,
+                        target=target,
+                        role=role,
+                        agent_id=agent_id,
+                        endpoint_ids=branch_endpoint_ids,
+                        evidence_refs=evidence_refs,
+                        summaries=[summary],
+                        source_task=source_task,
+                        source_agent_run_id=source_agent_run_id,
+                        target_context=target_context,
+                    )
+                    depends_on = [source_task] if source_task is not None else []
+                    with transaction.atomic():
+                        task = task_services.create_task(
+                            engagement=engagement,
+                            actor=None,
+                            data={
+                                "title": snapshot["title"],
+                                "description": snapshot["description"],
+                                "priority": priority,
+                                "assigned_agent": agent_id,
+                                "scope": snapshot["scope"],
+                                "metadata": metadata,
+                                "idempotency_key": coverage.branch_key,
+                                "depends_on": depends_on,
+                            },
+                        )
+                        transition_coverage(
+                            coverage,
+                            status=(
+                                ReconCoverage.Status.RETRYING
+                                if task.status == Task.Status.QUEUED
+                                and task.attempt_count > 0
+                                else ReconCoverage.Status.IN_PROGRESS
+                            ),
+                            reason=f"Follow-up task {task.id} enqueued for {target.identifier}.",
+                            decision_action=OrchestrationDecision.Action.RECON_COVERAGE_UPDATED,
+                            event_type="recon.coverage.updated",
+                            updates={
+                                "task": task,
+                                "delivered_endpoint_ids": branch_endpoint_ids,
+                                "delivered_ports": target_ports,
+                                "metadata": {
+                                    **dict(coverage.metadata or {}),
+                                    "last_task_id": str(task.id),
+                                    "last_event_id": str(event.id),
+                                },
+                            },
+                        )
+                        _record_decision(
+                            engagement=engagement,
+                            idempotency_key=_decision_key(
+                                "followup-create",
+                                engagement.id,
+                                f"{coverage.id}:{event.id}",
+                            ),
+                            action=OrchestrationDecision.Action.FOLLOW_UP_TASK_CREATED,
+                            rationale=(
+                                f"Enqueued {agent_id} coverage branch for target "
+                                f"{target.identifier} from observation event {event.id}."
+                            ),
+                            details={
+                                "task_id": str(task.id),
+                                "target_id": str(target.id),
+                                "endpoint_ids": branch_endpoint_ids,
+                                "agent_id": agent_id,
+                                "coverage_id": str(coverage.id),
+                                "coverage_branch_key": coverage.branch_key,
+                                "source_event_id": str(event.id),
+                            },
+                            source_event_id=event.id,
+                            task=task,
+                        )
+                        record_event(
+                            engagement=engagement,
+                            event_type="task.follow_up_created",
+                            payload={
+                                "task_id": str(task.id),
+                                "task_title": task.title,
+                                "assigned_agent": agent_id,
+                                "target_id": str(target.id),
+                                "endpoint_ids": branch_endpoint_ids,
+                                "coverage_id": str(coverage.id),
+                                "coverage_branch_key": coverage.branch_key,
+                                "source_event_id": str(event.id),
+                                "source_task_id": metadata["source_task_id"],
+                                "source_agent_run_id": metadata["source_agent_run_id"],
+                                "summary": f"Auto-created follow-up task '{task.title}'.",
+                            },
+                            correlation_id=str(event.correlation_id or "")[:64] or None,
+                            task_id=task.id,
+                            agent_run_id=source_agent_run_id,
+                        )
+                    tasks_created.append(str(task.id))
+                    continue
+
+                if existing_task.status in FOLLOW_UP_OPEN_STATUSES:
+                    existing_metadata = (
+                        dict(existing_task.metadata or {})
+                        if isinstance(existing_task.metadata, dict)
+                        else {}
+                    )
+                    summaries = _merge_unique(
+                        existing_metadata.get("observation_summaries"),
+                        [summary],
+                        limit=25,
+                    )
+                    merged_evidence_refs = _merge_unique(
+                        existing_metadata.get("evidence_refs"),
+                        evidence_refs,
+                        limit=20,
+                    )
+                    metadata = _follow_up_metadata(
+                        existing_metadata,
+                        coverage=coverage,
+                        event=event,
+                        payload=payload,
+                        target=target,
+                        role=role,
+                        agent_id=agent_id,
+                        endpoint_ids=branch_endpoint_ids
+                        or existing_metadata.get("endpoint_ids", []),
+                        evidence_refs=merged_evidence_refs,
+                        summaries=summaries,
+                        source_task=source_task,
+                        source_agent_run_id=source_agent_run_id,
+                        target_context=target_context,
+                    )
+                    snapshot = _follow_up_task_payload(
+                        role=role,
+                        target=target,
+                        role_endpoints=branch_endpoints,
+                        summaries=summaries,
+                    )
+                    changes = {
+                        "description": snapshot["description"],
+                        "scope": snapshot["scope"],
+                        "metadata": metadata,
+                    }
+                    changed_fields = [
+                        field
+                        for field, value in changes.items()
+                        if getattr(existing_task, field) != value
+                    ]
+                    merge_key = _decision_key(
+                        "followup-merge",
+                        engagement.id,
+                        f"{event.id}:{target.id}:{agent_id}:{_branch_token(coverage)}",
+                    )
+                    source_event_id = existing_metadata.get("source_event_id")
+                    merged_event_ids = existing_metadata.get("merged_event_ids") or []
+                    already_represented = (
+                        source_event_id == str(event.id)
+                        or str(event.id) in merged_event_ids
+                    )
+                    with transaction.atomic():
+                        if changed_fields:
+                            existing_task = task_services.update_task(
+                                task=existing_task,
+                                actor=None,
+                                changes=changes,
+                                rationale=(
+                                    f"Merged recon observation from event {event.id} "
+                                    f"into existing {agent_id} task for target "
+                                    f"{target.identifier}."
+                                ),
+                            )
+                        desired_status = (
+                            ReconCoverage.Status.RETRYING
+                            if existing_task.status == Task.Status.QUEUED
+                            and existing_task.attempt_count > 0
+                            else ReconCoverage.Status.IN_PROGRESS
+                        )
+                        active_reason = (
+                            f"Follow-up branch active with task {existing_task.id} "
+                            f"for {target.identifier}."
+                        )
+                        if (
+                            coverage.task_id == existing_task.id
+                            and coverage.status == desired_status
+                            and coverage.reason
+                        ):
+                            active_reason = None
+                        transition_coverage(
+                            coverage,
+                            status=desired_status,
+                            reason=active_reason,
+                            actor=None,
+                            updates={
+                                "task": existing_task,
+                                "delivered_endpoint_ids": _merge_unique(
+                                    coverage.delivered_endpoint_ids,
+                                    branch_endpoint_ids,
+                                    limit=200,
+                                )
+                                or [],
+                                "delivered_ports": _merge_ports(
+                                    coverage.delivered_ports,
+                                    target_ports,
+                                    limit=200,
+                                ),
+                            },
+                        )
+                        if (
+                            changed_fields
+                            or not already_represented
+                        ) and not OrchestrationDecision.objects.filter(
+                            idempotency_key=merge_key
+                        ).exists():
+                            _record_decision(
+                                engagement=engagement,
+                                idempotency_key=merge_key,
+                                action=OrchestrationDecision.Action.FOLLOW_UP_TASK_MERGED,
+                                rationale=(
+                                    f"Merged follow-up observation from event {event.id} "
+                                    f"into existing {agent_id} task for target "
+                                    f"{target.identifier}."
+                                ),
+                                details={
+                                    "task_id": str(existing_task.id),
+                                    "target_id": str(target.id),
+                                    "endpoint_ids": branch_endpoint_ids,
+                                    "agent_id": agent_id,
+                                    "coverage_id": str(coverage.id),
+                                    "coverage_branch_key": coverage.branch_key,
+                                    "source_event_id": str(event.id),
+                                    "updated_fields": changed_fields,
+                                },
+                                source_event_id=event.id,
+                                task=existing_task,
+                            )
+                    continue
+
+                # Terminal task (completed/failed/cancelled): compute the delta
+                # of endpoints/ports not yet delivered to this coverage branch.
+                delivered_endpoints = {
+                    str(item) for item in (coverage.delivered_endpoint_ids or [])
+                }
+                if not delivered_endpoints:
+                    delivered_endpoints = {
+                        str(item)
+                        for item in (
+                            existing_task.metadata.get("endpoint_ids")
+                            if isinstance(existing_task.metadata, dict)
+                            else []
+                        )
+                        or []
+                    }
+                delivered_ports = {
+                    int(item)
+                    for item in (coverage.delivered_ports or [])
+                    if isinstance(item, int) or str(item).isdigit()
+                }
+                missing_endpoints = [
+                    endpoint
+                    for endpoint in branch_endpoints
+                    if str(endpoint.id) not in delivered_endpoints
+                ]
+                missing_endpoint_ids = [str(endpoint.id) for endpoint in missing_endpoints]
+                missing_ports = [
+                    port for port in target_ports if port not in delivered_ports
+                ]
+
                 existing_metadata = (
-                    dict(existing_follow_up.metadata or {})
-                    if isinstance(existing_follow_up.metadata, dict)
+                    dict(existing_task.metadata or {})
+                    if isinstance(existing_task.metadata, dict)
                     else {}
                 )
-                summaries = _merge_unique(
-                    existing_metadata.get("observation_summaries"),
-                    [summary],
-                    limit=25,
-                )
-                merged_evidence_refs = _merge_unique(
-                    existing_metadata.get("evidence_refs"),
-                    evidence_refs,
-                    limit=20,
-                )
-                from .recon_inventory import bound_target_metadata
+                if not missing_endpoints and not missing_ports:
+                    summaries = _merge_unique(
+                        existing_metadata.get("observation_summaries"),
+                        [summary],
+                        limit=25,
+                    )
+                    merged_evidence_refs = _merge_unique(
+                        existing_metadata.get("evidence_refs"),
+                        evidence_refs,
+                        limit=20,
+                    )
+                    metadata = _follow_up_metadata(
+                        existing_metadata,
+                        coverage=coverage,
+                        event=event,
+                        payload=payload,
+                        target=target,
+                        role=role,
+                        agent_id=agent_id,
+                        endpoint_ids=existing_metadata.get("endpoint_ids", []),
+                        evidence_refs=merged_evidence_refs,
+                        summaries=summaries,
+                        source_task=source_task,
+                        source_agent_run_id=source_agent_run_id,
+                        target_context=target_context,
+                    )
+                    changed_fields = [
+                        field
+                        for field, value in (("metadata", metadata),)
+                        if getattr(existing_task, field) != value
+                    ]
+                    reuse_key = _decision_key(
+                        "followup-reuse",
+                        engagement.id,
+                        f"{event.id}:{target.id}:{agent_id}:{_branch_token(coverage)}",
+                    )
+                    with transaction.atomic():
+                        if changed_fields:
+                            existing_task = task_services.update_task(
+                                task=existing_task,
+                                actor=None,
+                                changes={"metadata": metadata},
+                                rationale=(
+                                    f"Attached recon observation provenance from event "
+                                    f"{event.id} to existing {agent_id} task for "
+                                    f"{target.identifier}."
+                                ),
+                            )
+                        transition_coverage(
+                            coverage,
+                            actor=None,
+                            updates={
+                                "delivered_endpoint_ids": sorted(delivered_endpoints),
+                                "delivered_ports": sorted(delivered_ports),
+                                "task": existing_task,
+                            },
+                        )
+                        if not OrchestrationDecision.objects.filter(
+                            idempotency_key=reuse_key
+                        ).exists():
+                            _record_decision(
+                                engagement=engagement,
+                                idempotency_key=reuse_key,
+                                action=(
+                                    OrchestrationDecision.Action.FOLLOW_UP_TASK_REUSED
+                                    if changed_fields
+                                    else OrchestrationDecision.Action.FOLLOW_UP_TASK_SKIPPED
+                                ),
+                                rationale=(
+                                    f"Reused existing {agent_id} follow-up branch for "
+                                    f"target {target.identifier}; observation event "
+                                    f"{event.id} added no missing endpoint/port work."
+                                ),
+                                details={
+                                    "task_id": str(existing_task.id),
+                                    "target_id": str(target.id),
+                                    "agent_id": agent_id,
+                                    "coverage_id": str(coverage.id),
+                                    "coverage_branch_key": coverage.branch_key,
+                                    "source_event_id": str(event.id),
+                                    "updated_fields": changed_fields,
+                                },
+                                source_event_id=event.id,
+                                task=existing_task,
+                            )
+                    continue
 
-                target_context = bound_target_metadata(
-                    target.metadata if isinstance(target.metadata, dict) else {}
-                )
-                metadata = {
-                    **existing_metadata,
-                    "source": "autonomous_recon_observation",
-                    "source_event_id": existing_metadata.get("source_event_id")
-                    or str(event.id),
-                    "observation_message_id": existing_metadata.get(
-                        "observation_message_id"
-                    )
-                    or payload.get("message_id"),
-                    "source_task_id": existing_metadata.get("source_task_id")
-                    or (str(source_task.id) if source_task else None),
-                    "source_agent_run_id": existing_metadata.get(
-                        "source_agent_run_id"
-                    )
-                    or (str(source_agent_run_id) if source_agent_run_id else None),
-                    "target_id": str(target.id),
-                    "endpoint_ids": [
-                        str(endpoint.id) for endpoint in all_role_endpoints
-                    ],
-                    "evidence_refs": merged_evidence_refs,
-                    "agent_role": role,
-                    "observation_summaries": summaries,
-                    "target_metadata": target_context,
-                    "inventory": target_context.get("inventory", {}),
-                    "open_ports": target_context.get("open_ports", []),
-                    "technologies": (
-                        target_context.get("inventory", {}).get("technologies", [])
-                        if isinstance(target_context.get("inventory"), dict)
-                        else []
-                    ),
-                    "merged_event_ids": _merge_unique(
-                        existing_metadata.get("merged_event_ids"),
-                        [str(event.id)],
-                        limit=50,
-                    ),
-                }
                 snapshot = _follow_up_task_payload(
                     role=role,
                     target=target,
-                    role_endpoints=all_role_endpoints,
-                    summaries=summaries,
+                    role_endpoints=missing_endpoints,
+                    summaries=[summary],
                 )
-                changes = {
-                    "description": snapshot["description"],
-                    "scope": snapshot["scope"],
-                    "metadata": metadata,
-                }
-                changed_fields = [
-                    field
-                    for field, value in changes.items()
-                    if getattr(existing_follow_up, field) != value
-                ]
-                merge_key = _decision_key(
-                    "followup-merge",
+                priority = Task.Priority.HIGH if any(
+                    endpoint.parameters
+                    or endpoint.path.lower().startswith("/api")
+                    or (endpoint.path or "") not in ("", "/")
+                    for endpoint in missing_endpoints
+                ) else Task.Priority.MEDIUM
+                delta_digest = hashlib.sha256(
+                    json.dumps(
+                        {
+                            "endpoints": sorted(missing_endpoint_ids),
+                            "ports": sorted(missing_ports),
+                        },
+                        sort_keys=True,
+                    ).encode()
+                ).hexdigest()[:16]
+                delta_key = f"{coverage.branch_key}:delta:{delta_digest}"[:200]
+                metadata = _follow_up_metadata(
+                    {},
+                    coverage=coverage,
+                    event=event,
+                    payload=payload,
+                    target=target,
+                    role=role,
+                    agent_id=agent_id,
+                    endpoint_ids=missing_endpoint_ids,
+                    evidence_refs=evidence_refs,
+                    summaries=[summary],
+                    source_task=source_task,
+                    source_agent_run_id=source_agent_run_id,
+                    target_context=target_context,
+                    extra={
+                        "delta_missing_ports": missing_ports,
+                        "supersedes_task_id": str(existing_task.id),
+                    },
+                )
+                depends_on = [source_task] if source_task is not None else []
+                create_key = _decision_key(
+                    "followup-create",
                     engagement.id,
-                    f"{event.id}:{target.id}:{agent_id}",
-                )
-                source_event_id = existing_metadata.get("source_event_id")
-                merged_event_ids = existing_metadata.get("merged_event_ids") or []
-                already_represented = (
-                    source_event_id == str(event.id)
-                    or str(event.id) in merged_event_ids
+                    f"{coverage.id}:{delta_digest}:{event.id}",
                 )
                 with transaction.atomic():
-                    if changed_fields:
-                        existing_follow_up = task_services.update_task(
-                            task=existing_follow_up,
-                            actor=None,
-                            changes=changes,
-                            rationale=(
-                                f"Merged recon observation from event {event.id} "
-                                f"into existing {agent_id} task for target "
-                                f"{target.identifier}."
+                    already_exists = Task.objects.filter(
+                        engagement=engagement, idempotency_key=delta_key
+                    ).exists()
+                    task = task_services.create_task(
+                        engagement=engagement,
+                        actor=None,
+                        data={
+                            "title": snapshot["title"],
+                            "description": snapshot["description"],
+                            "priority": priority,
+                            "assigned_agent": agent_id,
+                            "scope": snapshot["scope"],
+                            "metadata": metadata,
+                            "idempotency_key": delta_key,
+                            "depends_on": depends_on,
+                        },
+                    )
+                    transition_coverage(
+                        coverage,
+                        status=ReconCoverage.Status.IN_PROGRESS,
+                        reason=(
+                            f"Incremental follow-up task {task.id} enqueued for "
+                            f"{len(missing_endpoint_ids)} new endpoint(s) and "
+                            f"{len(missing_ports)} new port(s) on {target.identifier}."
+                        ),
+                        actor=None,
+                        updates={
+                            "task": task,
+                            "delivered_endpoint_ids": sorted(
+                                set(delivered_endpoints) | set(branch_endpoint_ids)
                             ),
-                        )
-                    if not (
-                        already_represented and not changed_fields
-                    ) and not OrchestrationDecision.objects.filter(
-                        idempotency_key=merge_key
+                            "delivered_ports": sorted(
+                                set(delivered_ports) | set(target_ports)
+                            ),
+                            "metadata": {
+                                **dict(coverage.metadata or {}),
+                                "last_task_id": str(task.id),
+                                "last_event_id": str(event.id),
+                                "delta_endpoint_ids": missing_endpoint_ids,
+                                "delta_ports": missing_ports,
+                            },
+                        },
+                    )
+                    if not already_exists and not OrchestrationDecision.objects.filter(
+                        idempotency_key=create_key
                     ).exists():
                         _record_decision(
                             engagement=engagement,
-                            idempotency_key=merge_key,
-                            action=OrchestrationDecision.Action.FOLLOW_UP_TASK_MERGED,
+                            idempotency_key=create_key,
+                            action=OrchestrationDecision.Action.FOLLOW_UP_TASK_CREATED,
                             rationale=(
-                                f"Merged follow-up observation from event {event.id} "
-                                f"into existing {agent_id} task for target "
-                                f"{target.identifier}."
+                                f"Enqueued incremental {agent_id} follow-up task for "
+                                f"{len(missing_endpoint_ids)} missing endpoint(s) and "
+                                f"{len(missing_ports)} missing port(s) on "
+                                f"{target.identifier} from event {event.id}."
                             ),
                             details={
-                                "task_id": str(existing_follow_up.id),
+                                "task_id": str(task.id),
                                 "target_id": str(target.id),
-                                "endpoint_ids": [
-                                    str(endpoint.id)
-                                    for endpoint in all_role_endpoints
-                                ],
+                                "endpoint_ids": missing_endpoint_ids,
+                                "missing_ports": missing_ports,
                                 "agent_id": agent_id,
+                                "coverage_id": str(coverage.id),
+                                "coverage_branch_key": coverage.branch_key,
                                 "source_event_id": str(event.id),
-                                "updated_fields": changed_fields,
+                                "previous_task_id": str(existing_task.id),
                             },
                             source_event_id=event.id,
-                            task=existing_follow_up,
+                            task=task,
                         )
-                continue
-
-            snapshot = _follow_up_task_payload(
-                role=role,
-                target=target,
-                role_endpoints=all_role_endpoints,
-                summaries=[summary],
-            )
-            priority = Task.Priority.HIGH if any(
-                endpoint.parameters
-                or endpoint.path.lower().startswith("/api")
-                or (endpoint.path or "") not in ("", "/")
-                for endpoint in all_role_endpoints
-            ) else Task.Priority.MEDIUM
-            from .recon_inventory import bound_target_metadata
-
-            target_context = bound_target_metadata(
-                target.metadata if isinstance(target.metadata, dict) else {}
-            )
-            metadata = {
-                "source": "autonomous_recon_observation",
-                "source_event_id": str(event.id),
-                "observation_message_id": payload.get("message_id"),
-                "source_task_id": str(source_task.id) if source_task else None,
-                "source_agent_run_id": (
-                    str(source_agent_run_id) if source_agent_run_id else None
-                ),
-                "target_id": str(target.id),
-                "endpoint_ids": [
-                    str(endpoint.id) for endpoint in all_role_endpoints
-                ],
-                "evidence_refs": evidence_refs,
-                "agent_role": role,
-                "observation_summaries": [summary],
-                "target_metadata": target_context,
-                "inventory": target_context.get("inventory", {}),
-                "open_ports": target_context.get("open_ports", []),
-                "technologies": (
-                    target_context.get("inventory", {}).get("technologies", [])
-                    if isinstance(target_context.get("inventory"), dict)
-                    else []
-                ),
-                "merged_event_ids": [str(event.id)],
-            }
-            depends_on = [source_task] if source_task is not None else []
-            with transaction.atomic():
-                task = task_services.create_task(
-                    engagement=engagement,
-                    actor=None,
-                    data={
-                        "title": snapshot["title"],
-                        "description": snapshot["description"],
-                        "priority": priority,
-                        "assigned_agent": agent_id,
-                        "scope": snapshot["scope"],
-                        "metadata": metadata,
-                        "idempotency_key": idempotency_key,
-                        "depends_on": depends_on,
-                    },
-                )
-                _record_decision(
-                    engagement=engagement,
-                    idempotency_key=idempotency_key,
-                    action=OrchestrationDecision.Action.FOLLOW_UP_TASK_CREATED,
-                    rationale=(
-                        f"Enqueued {agent_id} discovery task for target "
-                        f"{target.identifier} from observation event {event.id}."
-                    ),
-                    details={
-                        "task_id": str(task.id),
-                        "target_id": str(target.id),
-                        "endpoint_ids": metadata["endpoint_ids"],
-                        "agent_id": agent_id,
-                        "source_event_id": str(event.id),
-                    },
-                    source_event_id=event.id,
-                    task=task,
-                )
-                record_event(
-                    engagement=engagement,
-                    event_type="task.follow_up_created",
-                    payload={
-                        "task_id": str(task.id),
-                        "task_title": task.title,
-                        "assigned_agent": agent_id,
-                        "target_id": str(target.id),
-                        "endpoint_ids": metadata["endpoint_ids"],
-                        "source_event_id": str(event.id),
-                        "source_task_id": metadata["source_task_id"],
-                        "source_agent_run_id": metadata["source_agent_run_id"],
-                        "summary": f"Auto-created follow-up task '{task.title}'.",
-                    },
-                    correlation_id=str(event.correlation_id or "")[:64] or None,
-                    task_id=task.id,
-                    agent_run_id=source_agent_run_id,
-                )
-            tasks_created.append(str(task.id))
+                    if not already_exists:
+                        record_event(
+                            engagement=engagement,
+                            event_type="task.follow_up_created",
+                            payload={
+                                "task_id": str(task.id),
+                                "task_title": task.title,
+                                "assigned_agent": agent_id,
+                                "target_id": str(target.id),
+                                "endpoint_ids": missing_endpoint_ids,
+                                "missing_ports": missing_ports,
+                                "coverage_id": str(coverage.id),
+                                "coverage_branch_key": coverage.branch_key,
+                                "source_event_id": str(event.id),
+                                "source_task_id": metadata["source_task_id"],
+                                "source_agent_run_id": metadata[
+                                    "source_agent_run_id"
+                                ],
+                                "incremental": True,
+                                "summary": (
+                                    f"Auto-created incremental follow-up task "
+                                    f"'{task.title}'."
+                                ),
+                            },
+                            correlation_id=str(event.correlation_id or "")[:64] or None,
+                            task_id=task.id,
+                            agent_run_id=source_agent_run_id,
+                        )
+                tasks_created.append(str(task.id))
     return tasks_created
 
 
@@ -2545,14 +3014,19 @@ def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
     from apps.engagements.models import ReconCandidate
     from apps.engagements.recon_scope import expand_scope_candidates
 
+    from .recon_coverage import ensure_scope_coverage, link_scope_task
+
     expand_scope_candidates(engagement=engagement, actor=actor)
-    candidates = list(
-        ReconCandidate.objects.filter(
-            engagement=engagement, state=ReconCandidate.State.READY
-        ).order_by("first_seen_at", "id")
+    all_candidates = list(
+        ReconCandidate.objects.filter(engagement=engagement)
+        .select_related("approval")
+        .order_by("first_seen_at", "id")
     )
     task_ids: list[str] = []
-    for candidate in candidates:
+    for candidate in all_candidates:
+        coverage = ensure_scope_coverage(candidate=candidate, actor=actor)
+        if candidate.state != ReconCandidate.State.READY:
+            continue
         sources = [
             item
             for item in (candidate.sources or [])
@@ -2572,6 +3046,7 @@ def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
             engagement=engagement, idempotency_key=task_key
         ).first()
         if existing is not None:
+            link_scope_task(coverage, existing, actor=actor)
             task_ids.append(str(existing.id))
             continue
         if OrchestrationDecision.objects.filter(
@@ -2614,7 +3089,7 @@ def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
                     "idempotency_key": task_key,
                 },
             )
-            _record_decision(
+            _decision, decision_created = _record_decision(
                 engagement=engagement,
                 idempotency_key=decision_key,
                 action=OrchestrationDecision.Action.KICKOFF_ENQUEUED,
@@ -2633,21 +3108,23 @@ def kickoff_engagement(*, engagement: Engagement, actor=None) -> list[str]:
                 },
                 task=task,
             )
-            record_event(
-                engagement=engagement,
-                event_type="task.kickoff_enqueued",
-                actor=actor,
-                payload={
-                    "task_id": str(task.id),
-                    "task_title": task.title,
-                    "assigned_agent": "recon-agent",
-                    "candidate_id": str(candidate.id),
-                    "scope_rule_id": primary.get("rule_id"),
-                    "scope_pattern": pattern,
-                    "summary": f"Auto-enqueued initial recon task '{task.title}'.",
-                },
-                task_id=task.id,
-            )
+            if decision_created:
+                record_event(
+                    engagement=engagement,
+                    event_type="task.kickoff_enqueued",
+                    actor=actor,
+                    payload={
+                        "task_id": str(task.id),
+                        "task_title": task.title,
+                        "assigned_agent": "recon-agent",
+                        "candidate_id": str(candidate.id),
+                        "scope_rule_id": primary.get("rule_id"),
+                        "scope_pattern": pattern,
+                        "summary": f"Auto-enqueued initial recon task '{task.title}'.",
+                    },
+                    task_id=task.id,
+                )
+            link_scope_task(coverage, task, actor=actor)
         task_ids.append(str(task.id))
     return task_ids
 
@@ -3681,15 +4158,18 @@ def process_engagement_workflow(
     attention = process_attention_requests(engagement=engagement)
     from .conflicts import detect_conflicts
     from .planner import sync_plans
+    from .recon_coverage import sync_recon_coverage
     from .routing import process_message_routes
 
     routed = process_message_routes(engagement=engagement)
     plans = sync_plans(engagement=engagement)
     conflicts = detect_conflicts(engagement=engagement)
+    recon_coverage = sync_recon_coverage(engagement=engagement)
     return {
         "observations": observations,
         "findings": findings,
         "attention": attention,
+        "recon_coverage": recon_coverage,
         "expired_approvals": expired,
         "message_routes": routed,
         "plans": plans,
