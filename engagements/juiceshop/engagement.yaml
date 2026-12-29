@@ -56,4 +56,4 @@ scope_rules:
   rule_type: ALLOW
   target_kind: URL_PREFIX
 slug: juiceshop
-status: ARCHIVED
+status: ACTIVE
