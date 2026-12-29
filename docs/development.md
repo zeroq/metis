@@ -85,8 +85,14 @@ Phase 3 implements durable task claiming and bounded concurrent execution:
 - The worker invokes the configured provider adapter
   (`METIS_DEFAULT_PROVIDER=openai_compatible`, `METIS_DEFAULT_MODEL`,
   `METIS_OPENAI_BASE_URL`, and the API-key environment variable named by
-  `METIS_OPENAI_API_KEY_ENV`, default `OPENAI_API_KEY`). Secrets are resolved
-  from the environment or a registered secret manager, never stored.
+  `METIS_OPENAI_API_KEY_ENV`, default `OPENAI_API_KEY`). The example
+  configuration uses OpenCode free models through its OpenAI-compatible
+  endpoint (`https://opencode.ai/inference/openai/v1`), with
+  `OPENCODE_API_KEY` and a free model such as `deepseek-v4.1-flash-free`
+  (list models at `https://opencode.ai/inference/v1/models`). To use OpenAI
+  instead, point the base URL at OpenAI and set `METIS_OPENAI_API_KEY_ENV` to
+  `OPENAI_API_KEY`. Secrets are resolved from the environment or a registered
+  secret manager, never stored.
 - Individual tasks may select `provider` (`openai_compatible` or `openrouter`)
   and `model` from the task board/detail UI or API. The worker instantiates that
   provider for the run and records the effective provider/model in `AgentRun`
@@ -102,11 +108,17 @@ Phase 3 implements durable task claiming and bounded concurrent execution:
 Example `.env` runtime variables:
 
 ```bash
+# Default example: OpenCode free models
 METIS_DEFAULT_PROVIDER=openai_compatible
-METIS_DEFAULT_MODEL=gpt-4o-mini
-METIS_OPENAI_BASE_URL=https://api.openai.com/v1
-METIS_OPENAI_API_KEY_ENV=OPENAI_API_KEY
-OPENAI_API_KEY=<set in deployment environment or secret manager>
+METIS_DEFAULT_MODEL=deepseek-v4.1-flash-free
+METIS_OPENAI_BASE_URL=https://opencode.ai/inference/openai/v1
+METIS_OPENAI_API_KEY_ENV=OPENCODE_API_KEY
+OPENCODE_API_KEY=<set in deployment environment or secret manager>
+# Alternative: OpenAI-compatible OpenAI provider
+# METIS_DEFAULT_MODEL=gpt-4o-mini
+# METIS_OPENAI_BASE_URL=https://api.openai.com/v1
+# METIS_OPENAI_API_KEY_ENV=OPENAI_API_KEY
+# OPENAI_API_KEY=<set in deployment environment or secret manager>
 # Optional OpenRouter selection per task
 OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 OPENROUTER_API_KEY=<set in deployment environment or secret manager>

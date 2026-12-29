@@ -59,8 +59,9 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `METIS_WORKER_HEARTBEAT_FILE` | Worker heartbeat path | Writable local path monitored by health checks |
 | `METIS_DEFAULT_PROVIDER` | Fallback provider adapter ID when no UI global default is configured | `openai_compatible` or `openrouter` |
 | `METIS_DEFAULT_MODEL` | Fallback default model ID when no UI global default is configured | Provider/model specific |
-| `METIS_OPENAI_BASE_URL` | OpenAI-compatible API base URL | Use HTTPS in production |
-| `METIS_OPENAI_API_KEY_ENV` | Name of API-key environment variable | Resolve from env/secret manager; never commit value |
+| `METIS_OPENAI_BASE_URL` | OpenAI-compatible API base URL | For OpenCode free models use `https://opencode.ai/inference/openai/v1`; use HTTPS in production |
+| `METIS_OPENAI_API_KEY_ENV` | Name of API-key environment variable | For OpenCode free models set to `OPENCODE_API_KEY`; resolve from env/secret manager, never commit value |
+| `OPENCODE_API_KEY` | OpenCode API key for free/paid inference models | Inject from host secret manager; never commit |
 | `OPENROUTER_API_KEY` | OpenRouter API key | Inject from host secret manager; never commit |
 | `OPENROUTER_BASE_URL` | OpenRouter origin or `/api/v1` URL | Defaults to `https://openrouter.ai/api/v1` |
 | `OPENROUTER_APP_NAME` | OpenRouter `X-Title` header | Deployment/app label |
@@ -103,11 +104,14 @@ export METIS_GIT_REPO_PATH=/opt/metis
 export METIS_EVIDENCE_DIR=/var/lib/metis/evidence
 export METIS_WORKER_HEARTBEAT_FILE=/var/lib/metis/worker.heartbeat
 export METIS_WORKER_ENGAGEMENT_MAX_CONCURRENCY=2
+# Default example: OpenCode free models (OpenAI-compatible inference API).
+# For OpenAI instead use METIS_DEFAULT_MODEL=gpt-4o-mini,
+# METIS_OPENAI_BASE_URL=https://api.openai.com/v1, and OPENAI_API_KEY.
 export METIS_DEFAULT_PROVIDER=openai_compatible
-export METIS_DEFAULT_MODEL=gpt-4o-mini
-export METIS_OPENAI_BASE_URL=https://api.openai.com/v1
-export METIS_OPENAI_API_KEY_ENV=OPENAI_API_KEY
-# Inject OPENAI_API_KEY from the host secret manager; never commit it.
+export METIS_DEFAULT_MODEL=deepseek-v4.1-flash-free
+export METIS_OPENAI_BASE_URL=https://opencode.ai/inference/openai/v1
+export METIS_OPENAI_API_KEY_ENV=OPENCODE_API_KEY
+# Inject OPENCODE_API_KEY from the host secret manager; never commit it.
 # Optional OpenRouter provider (select per task in the UI/API):
 export OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 export OPENROUTER_APP_NAME=METIS

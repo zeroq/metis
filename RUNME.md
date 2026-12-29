@@ -110,9 +110,13 @@ PYTHONPATH=backend .venv/bin/python -m runtime --healthcheck
 > The runtime worker claims queued tasks in `ACTIVE` engagements, executes
 > them through a configured model provider adapter, and records durable
 > `AgentRun` provenance, retries, timeouts, cancellation, and structured
-> progress messages. Configure at least one provider in `.env`: set
-> `OPENAI_API_KEY` (or the variable named by `METIS_OPENAI_API_KEY_ENV`) for
-> OpenAI-compatible calls, or `OPENROUTER_API_KEY` for OpenRouter. Individual
+> progress messages. Configure at least one provider in `.env`: the example
+> defaults to OpenCode free models through its OpenAI-compatible endpoint
+> (`METIS_OPENAI_BASE_URL=https://opencode.ai/inference/openai/v1`,
+> `METIS_OPENAI_API_KEY_ENV=OPENCODE_API_KEY`, `OPENCODE_API_KEY=...`, and a
+> free model such as `METIS_DEFAULT_MODEL=deepseek-v4.1-flash-free`); for
+> OpenAI use `OPENAI_API_KEY` (or the variable named by
+> `METIS_OPENAI_API_KEY_ENV`), or set `OPENROUTER_API_KEY` for OpenRouter. Individual
 > tasks can select `provider` (`openai_compatible` or `openrouter`) and `model`
 > from the task board/detail UI; leave them blank to use
 > `METIS_DEFAULT_PROVIDER` / `METIS_DEFAULT_MODEL`. Never commit real keys.
