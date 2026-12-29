@@ -1,7 +1,33 @@
 allowed_tools:
 - httpx
+- nmap
+autonomy_policy:
+  approval_required_tools: []
+  approval_ttl_seconds: 86400
+  attention_required_for_questions: true
+  attention_ttl_seconds: 3600
+  mode: AUTONOMOUS
+  require_activation_approval: true
+  require_intrusive_action_approval: true
+  require_report_release_approval: false
+  require_scope_expansion_approval: true
 created_by: admin
 description: Test1
+evidence_policy:
+  custom_patterns: []
+  pii_patterns:
+  - EMAIL
+  - SSN
+  - CREDIT_CARD
+  - PHONE
+  purge_requires_approval: true
+  require_redaction_by_default: true
+  retention_days_by_classification:
+    INTERNAL: 365
+    PUBLIC: 365
+    RESTRICTED: 90
+    SENSITIVE: 180
+  scan_on_capture: true
 execution_policy:
   allowed_kinds:
   - cli
@@ -19,6 +45,7 @@ memberships:
 - role: LEAD
   user_id: '1'
   username: admin
+model_policy: {}
 name: OWASP Juice Shop
 schema_version: 1
 scope_rules:
