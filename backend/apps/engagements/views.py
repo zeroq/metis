@@ -2,12 +2,14 @@ from apps.accounts.permissions import (
     EngagementObjectPermission,
     EngagementScopedPermission,
     accessible_engagements,
+    can_manage_engagement,
     can_manage_scope,
+    can_manage_tasks,
     can_read_audit,
 )
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -106,3 +108,68 @@ class AuditEventViewSet(EngagementChildMixin, viewsets.ReadOnlyModelViewSet):
         return self.engagement.audit_events.select_related("actor").order_by(
             "-created_at"
         )
+
+
+class EngagementExecutionView(EngagementChildMixin, APIView):
+    """Read-only execution-policy, throttling, stop, and active-work summary (#53)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, engagement_slug):
+        from . import execution_control
+
+        return Response(execution_control.execution_status(self.engagement))
+
+
+class EngagementStopView(EngagementChildMixin, APIView):
+    """Operator emergency stop: block claims/tool calls and pause active work (#53)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, engagement_slug):
+        from . import execution_control
+
+        if not (
+            can_manage_engagement(request.user, self.engagement)
+            or can_manage_tasks(request.user, self.engagement)
+        ):
+            raise PermissionDenied(
+                "Only engagement leads and operators may stop execution."
+            )
+        reason = request.data.get("reason", "")
+        if not isinstance(reason, str):
+            raise ValidationError({"reason": "Reason must be a string."})
+        if len(reason) > 2000:
+            raise ValidationError({"reason": "Reason must be at most 2000 characters."})
+        engagement = execution_control.stop_engagement_execution(
+            engagement=self.engagement, actor=request.user, reason=reason
+        )
+        return Response(execution_control.execution_status(engagement))
+
+
+class EngagementResumeView(EngagementChildMixin, APIView):
+    """Controlled resume after an emergency stop; does not grant approvals (#53)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, engagement_slug):
+        from . import execution_control
+
+        if not (
+            can_manage_engagement(request.user, self.engagement)
+            or can_manage_tasks(request.user, self.engagement)
+        ):
+            raise PermissionDenied(
+                "Only engagement leads and operators may resume execution."
+            )
+        rationale = request.data.get("rationale", request.data.get("reason", ""))
+        if not isinstance(rationale, str):
+            raise ValidationError({"rationale": "Rationale must be a string."})
+        if len(rationale) > 2000:
+            raise ValidationError(
+                {"rationale": "Rationale must be at most 2000 characters."}
+            )
+        engagement = execution_control.resume_engagement_execution(
+            engagement=self.engagement, actor=request.user, rationale=rationale
+        )
+        return Response(execution_control.execution_status(engagement))

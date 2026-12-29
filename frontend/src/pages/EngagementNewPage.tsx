@@ -25,6 +25,12 @@ export function EngagementNewPage() {
       execution_policy: {
         ...DEFAULT_EXECUTION_POLICY,
         require_isolation: values.requireIsolation,
+        max_requests_per_second_per_target: values.maxRequestsPerSecond,
+        max_requests_per_minute_per_target: values.maxRequestsPerMinute,
+        min_target_interval_ms: values.minTargetIntervalMs,
+        max_concurrent_tool_calls_per_target: values.maxConcurrentToolCalls,
+        max_concurrent_agent_runs_per_target: values.maxConcurrentAgentRuns,
+        blackout_windows: values.blackoutWindows,
       },
       autonomy_policy: {
         ...DEFAULT_AUTONOMY_POLICY,

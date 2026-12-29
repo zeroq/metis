@@ -72,6 +72,9 @@ class ToolInvocation(models.Model):
     evidence_error = models.TextField(blank=True)
 
     started_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    # Set only after validation and per-target concurrency admission succeed;
+    # used as the durable concurrency lease marker (#53).
+    admitted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     finished_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:

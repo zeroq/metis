@@ -5,6 +5,7 @@ import { ActivityStreamPanel } from "../components/ActivityStreamPanel";
 import { AgentStatusPanel } from "../components/AgentStatusPanel";
 import { CollaborationWhiteboard } from "../components/CollaborationWhiteboard";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ExecutionControlPanel } from "../components/ExecutionControlPanel";
 import { ReconExpansionPanel } from "../components/ReconExpansionPanel";
 import { ScopeRulesPanel } from "../components/ScopeRulesPanel";
 import { TaskBoardPanel } from "../components/TaskBoardPanel";
@@ -96,6 +97,9 @@ export function EngagementDetailPage() {
             actions={
               <>
                 <StatusBadge value={engagementQuery.data.status} />
+                {engagementQuery.data.execution_stopped_at && (
+                  <StatusBadge value="EXECUTION STOPPED" tone="danger" />
+                )}
                 <Link
                   to={`/engagements/${encodeURIComponent(
                     engagementQuery.data.slug,
@@ -205,6 +209,8 @@ export function EngagementDetailPage() {
 
                 <ScopeRulesPanel slug={slug} />
               </div>
+
+              <ExecutionControlPanel slug={slug} />
 
               <ReconExpansionPanel slug={slug} />
 

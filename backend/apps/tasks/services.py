@@ -16,32 +16,49 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
         {
             Task.Status.CLAIMED,
             Task.Status.WAITING_FOR_APPROVAL,
+            Task.Status.PAUSED,
             Task.Status.CANCELLED,
         }
     ),
     Task.Status.CLAIMED: frozenset(
-        {Task.Status.RUNNING, Task.Status.QUEUED, Task.Status.FAILED, Task.Status.CANCELLED}
+        {
+            Task.Status.RUNNING,
+            Task.Status.QUEUED,
+            Task.Status.PAUSED,
+            Task.Status.FAILED,
+            Task.Status.CANCELLED,
+        }
     ),
     Task.Status.RUNNING: frozenset(
         {
             Task.Status.QUEUED,
             Task.Status.WAITING_FOR_INPUT,
             Task.Status.WAITING_FOR_APPROVAL,
+            Task.Status.PAUSED,
             Task.Status.COMPLETED,
             Task.Status.FAILED,
             Task.Status.CANCELLED,
         }
     ),
     Task.Status.WAITING_FOR_INPUT: frozenset(
-        {Task.Status.RUNNING, Task.Status.FAILED, Task.Status.CANCELLED}
+        {
+            Task.Status.RUNNING,
+            Task.Status.PAUSED,
+            Task.Status.FAILED,
+            Task.Status.CANCELLED,
+        }
     ),
     Task.Status.WAITING_FOR_APPROVAL: frozenset(
         {
             Task.Status.RUNNING,
             Task.Status.QUEUED,
+            Task.Status.PAUSED,
             Task.Status.FAILED,
             Task.Status.CANCELLED,
         }
+    ),
+    Task.Status.PAUSED: frozenset(
+        {Task.Status.QUEUED, Task.Status.CANCELLED, Task.Status.FAILED}
     ),
     Task.Status.COMPLETED: frozenset(),
     Task.Status.FAILED: frozenset(),

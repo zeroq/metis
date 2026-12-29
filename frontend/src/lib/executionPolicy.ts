@@ -9,6 +9,12 @@ export const DEFAULT_EXECUTION_POLICY: Required<ExecutionPolicy> = {
   max_memory_mb: 1024,
   max_cpus: 2,
   require_isolation: false,
+  max_requests_per_second_per_target: 0,
+  max_requests_per_minute_per_target: 0,
+  min_target_interval_ms: 0,
+  max_concurrent_tool_calls_per_target: 0,
+  max_concurrent_agent_runs_per_target: 0,
+  blackout_windows: [],
 };
 
 

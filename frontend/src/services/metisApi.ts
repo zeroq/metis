@@ -6,6 +6,7 @@ import type {
   CollaborationEvent,
   CreateEngagementInput,
   Engagement,
+  ExecutionStatus,
   EvidenceArtifact,
   EvidenceCreateInput,
   EvidenceLegalHold,
@@ -124,6 +125,21 @@ export const metisApi = {
 
   archiveEngagement: (slug: string) =>
     apiRequest<void>(`${engagementPath(slug)}/`, { method: "DELETE" }),
+
+  getExecutionStatus: (slug: string) =>
+    apiRequest<ExecutionStatus>(`${engagementPath(slug)}/execution/`),
+
+  stopExecution: (slug: string, reason = "") =>
+    apiRequest<ExecutionStatus>(`${engagementPath(slug)}/execution/stop/`, {
+      method: "POST",
+      body: { reason },
+    }),
+
+  resumeExecution: (slug: string, rationale = "") =>
+    apiRequest<ExecutionStatus>(`${engagementPath(slug)}/execution/resume/`, {
+      method: "POST",
+      body: { rationale },
+    }),
 
   listScopeRules: (slug: string, page?: number) =>
     apiRequest<PaginatedResponse<ScopeRule>>(

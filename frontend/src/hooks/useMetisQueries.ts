@@ -42,6 +42,8 @@ export const queryKeys = {
   engagements: ["engagements"] as const,
   engagementList: (page: number) => ["engagements", "list", { page }] as const,
   engagement: (slug: string) => ["engagements", "detail", slug] as const,
+  executionStatus: (slug: string) =>
+    ["engagements", slug, "execution-status"] as const,
   scopeRules: (slug: string) => ["engagements", slug, "scope-rules"] as const,
   scopeRulePage: (slug: string, page: number) =>
     ["engagements", slug, "scope-rules", { page }] as const,
@@ -314,6 +316,47 @@ export function useUpdateEngagement(slug: string) {
       void client.invalidateQueries({ queryKey: queryKeys.engagements });
       void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
       void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+    },
+  });
+}
+
+export function useExecutionStatus(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.executionStatus(slug),
+    queryFn: () => metisApi.getExecutionStatus(slug),
+    enabled: Boolean(slug),
+    refetchInterval: 10_000,
+  });
+}
+
+export function useStopExecution(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (reason: string) => metisApi.stopExecution(slug, reason),
+    onSuccess: (status) => {
+      client.setQueryData(queryKeys.executionStatus(slug), status);
+      void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.engagements });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: ["engagements", slug, "tasks"] });
+      void client.invalidateQueries({ queryKey: ["engagements", slug, "agent-runs"] });
+    },
+  });
+}
+
+export function useResumeExecution(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (rationale: string) => metisApi.resumeExecution(slug, rationale),
+    onSuccess: (status) => {
+      client.setQueryData(queryKeys.executionStatus(slug), status);
+      void client.invalidateQueries({ queryKey: queryKeys.engagement(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.engagements });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: ["engagements", slug, "tasks"] });
+      void client.invalidateQueries({ queryKey: ["engagements", slug, "agent-runs"] });
     },
   });
 }

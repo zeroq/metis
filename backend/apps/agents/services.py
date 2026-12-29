@@ -41,6 +41,70 @@ ACTIVE_RUN_STATUSES = (
 
 ACTIVE_TASK_STATUSES = (Task.Status.CLAIMED, Task.Status.RUNNING)
 
+
+def engagement_execution_stopped(engagement_id) -> bool:
+    """Return True when operator emergency stop is active for an engagement."""
+    from apps.engagements.models import Engagement
+
+    return Engagement.objects.filter(
+        pk=engagement_id, execution_stopped_at__isnull=False
+    ).exists()
+
+
+def _target_concurrency_limit(engagement) -> int:
+    policy = engagement.execution_policy if isinstance(engagement.execution_policy, dict) else {}
+    try:
+        return max(0, int(policy.get("max_concurrent_agent_runs_per_target") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _task_target_keys(task) -> set[str]:
+    """Resolve stable target identifiers associated with a task for limits."""
+    keys: set[str] = set()
+    for identifier in task.targets.values_list("identifier", flat=True):
+        if identifier:
+            keys.add(str(identifier).strip().lower())
+    metadata = task.metadata if isinstance(task.metadata, dict) else {}
+    target_ids = []
+    if metadata.get("target_id"):
+        target_ids.append(str(metadata["target_id"]))
+    for value in metadata.get("target_ids") or []:
+        if value:
+            target_ids.append(str(value))
+    if target_ids:
+        from apps.targets.models import Target
+
+        for identifier in Target.objects.filter(
+            engagement_id=task.engagement_id, pk__in=target_ids
+        ).values_list("identifier", flat=True):
+            if identifier:
+                keys.add(str(identifier).strip().lower())
+    return keys
+
+
+def _target_concurrency_allows(candidate, limit: int) -> bool:
+    if limit <= 0:
+        return True
+    target_keys = _task_target_keys(candidate)
+    if not target_keys:
+        return True
+    active_tasks = (
+        Task.objects.filter(
+            engagement_id=candidate.engagement_id,
+            status__in=ACTIVE_TASK_STATUSES,
+        )
+        .exclude(pk=candidate.pk)
+        .prefetch_related("targets")
+    )
+    active_count = 0
+    for active in active_tasks:
+        if target_keys & _task_target_keys(active):
+            active_count += 1
+            if active_count >= limit:
+                return False
+    return True
+
 _PRIORITY_ORDER = Case(
     When(priority=Task.Priority.CRITICAL, then=Value(0)),
     When(priority=Task.Priority.HIGH, then=Value(1)),
@@ -813,6 +877,8 @@ def _claim_next_resumable_run_once(
                 continue
             if task.engagement.status != "ACTIVE":
                 continue
+            if getattr(task.engagement, "execution_stopped_at", None) is not None:
+                continue
             pending = (run.metadata or {}).get("pending_approval")
             if not isinstance(pending, dict):
                 continue
@@ -848,6 +914,10 @@ def _claim_next_resumable_run_once(
                 )
                 if agent_active >= max_per_agent:
                     continue
+            if not _target_concurrency_allows(
+                task, _target_concurrency_limit(task.engagement)
+            ):
+                continue
             lease = lease_seconds or float(task.timeout_seconds or 300) + 60.0
             expires = stamp + timedelta(seconds=lease)
             updated = AgentRun.objects.filter(
@@ -911,7 +981,11 @@ def _claim_next_task_once(
 
         candidates = (
             Task.objects.select_related("engagement")
-            .filter(status=Task.Status.QUEUED, engagement__status="ACTIVE")
+            .filter(
+                status=Task.Status.QUEUED,
+                engagement__status="ACTIVE",
+                engagement__execution_stopped_at__isnull=True,
+            )
             .annotate(priority_rank=_PRIORITY_ORDER)
             .order_by("priority_rank", "created_at", "id")[:200]
         )
@@ -931,6 +1005,10 @@ def _claim_next_task_once(
                 ).count()
                 if agent_active >= max_per_agent:
                     continue
+            if not _target_concurrency_allows(
+                candidate, _target_concurrency_limit(candidate.engagement)
+            ):
+                continue
 
             lease = lease_seconds or float(candidate.timeout_seconds or 300) + 60.0
             updated = Task.objects.filter(
@@ -1104,6 +1182,26 @@ def _finish_run(
             task = Task.objects.select_for_update().get(pk=run.task_id)
             correlation_id = str(run.correlation_id)
             error_text = sanitize_text(error_message or "", max_length=4000)
+
+            if run.status not in ACTIVE_RUN_STATUSES:
+                # The operator stop path (or another terminal transition) already
+                # settled this run; never overwrite it or re-run work (#53).
+                return run
+            if engagement_execution_stopped(task.engagement_id) or task.status == Task.Status.PAUSED:
+                # Preserve the explicit PAUSED task state; restarting the run
+                # must wait for a controlled resume that requeues the task.
+                run.status = AgentRun.Status.INTERRUPTED
+                run.finished_at = stamp
+                run.error_message = error_text or "Engagement execution stopped."
+                run.save(
+                    update_fields=[
+                        "status",
+                        "finished_at",
+                        "error_message",
+                        "updated_at",
+                    ]
+                )
+                return run
 
             run.status = run_status
             run.finished_at = stamp

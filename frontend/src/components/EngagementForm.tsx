@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 
-import type { EngagementStatus } from "../types/api";
+import type { BlackoutWindow, EngagementStatus } from "../types/api";
 import { getErrorMessage } from "../lib/errors";
 import { Button } from "./ui/Button";
 import { buttonClassName } from "./ui/buttonStyles";
@@ -14,6 +14,12 @@ export interface EngagementFormValues {
   status: EngagementStatus;
   allowedTools: string[];
   requireIsolation: boolean;
+  maxRequestsPerSecond: number;
+  maxRequestsPerMinute: number;
+  minTargetIntervalMs: number;
+  maxConcurrentToolCalls: number;
+  maxConcurrentAgentRuns: number;
+  blackoutWindows: BlackoutWindow[];
   requireScopeExpansionApproval: boolean;
   requireIntrusiveActionApproval: boolean;
   requireReportReleaseApproval: boolean;
@@ -63,6 +69,24 @@ export function EngagementForm({
   const [requireIsolation, setRequireIsolation] = useState(
     initialValues?.requireIsolation ?? false,
   );
+  const [maxRequestsPerSecond, setMaxRequestsPerSecond] = useState(
+    String(initialValues?.maxRequestsPerSecond ?? 0),
+  );
+  const [maxRequestsPerMinute, setMaxRequestsPerMinute] = useState(
+    String(initialValues?.maxRequestsPerMinute ?? 0),
+  );
+  const [minTargetIntervalMs, setMinTargetIntervalMs] = useState(
+    String(initialValues?.minTargetIntervalMs ?? 0),
+  );
+  const [maxConcurrentToolCalls, setMaxConcurrentToolCalls] = useState(
+    String(initialValues?.maxConcurrentToolCalls ?? 0),
+  );
+  const [maxConcurrentAgentRuns, setMaxConcurrentAgentRuns] = useState(
+    String(initialValues?.maxConcurrentAgentRuns ?? 0),
+  );
+  const [blackoutWindows, setBlackoutWindows] = useState(
+    JSON.stringify(initialValues?.blackoutWindows ?? [], null, 2),
+  );
   const [requireScopeExpansionApproval, setRequireScopeExpansionApproval] =
     useState(initialValues?.requireScopeExpansionApproval ?? true);
   const [requireIntrusiveActionApproval, setRequireIntrusiveActionApproval] =
@@ -80,6 +104,37 @@ export function EngagementForm({
       setError("Slug and name are required.");
       return;
     }
+    const numericFields: Array<[string, string]> = [
+      ["Max requests per second", maxRequestsPerSecond],
+      ["Max requests per minute", maxRequestsPerMinute],
+      ["Minimum target interval (ms)", minTargetIntervalMs],
+      ["Max concurrent tool calls", maxConcurrentToolCalls],
+      ["Max concurrent agent runs", maxConcurrentAgentRuns],
+    ];
+    const parsedNumbers: number[] = [];
+    for (const [label, raw] of numericFields) {
+      const value = Number(raw.trim() || "0");
+      if (!Number.isInteger(value) || value < 0) {
+        setError(`${label} must be a non-negative integer.`);
+        return;
+      }
+      parsedNumbers.push(value);
+    }
+    let parsedWindows: BlackoutWindow[];
+    try {
+      const candidate: unknown = JSON.parse(blackoutWindows.trim() || "[]");
+      if (!Array.isArray(candidate)) {
+        throw new Error("Blackout windows must be a JSON array.");
+      }
+      parsedWindows = candidate as BlackoutWindow[];
+    } catch (parseError) {
+      setError(
+        parseError instanceof Error
+          ? `Invalid blackout windows: ${parseError.message}`
+          : "Invalid blackout windows JSON.",
+      );
+      return;
+    }
     try {
       await onSubmit({
         slug: trimmedSlug,
@@ -88,6 +143,12 @@ export function EngagementForm({
         status,
         allowedTools: parseTools(allowedTools),
         requireIsolation,
+        maxRequestsPerSecond: parsedNumbers[0],
+        maxRequestsPerMinute: parsedNumbers[1],
+        minTargetIntervalMs: parsedNumbers[2],
+        maxConcurrentToolCalls: parsedNumbers[3],
+        maxConcurrentAgentRuns: parsedNumbers[4],
+        blackoutWindows: parsedWindows,
         requireScopeExpansionApproval,
         requireIntrusiveActionApproval,
         requireReportReleaseApproval,
@@ -242,6 +303,137 @@ export function EngagementForm({
           </p>
         </div>
       </div>
+
+      <fieldset className="space-y-4 rounded-md border border-slate-200 p-4">
+        <legend className="text-sm font-medium text-slate-900">
+          Per-target safety limits
+        </legend>
+        <p className="text-xs text-slate-500">
+          Zero disables a limit. Limits are enforced centrally in the runtime
+          tool executor and task-claim path; model output cannot override them.
+        </p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="engagement-max-rps"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Max requests per second per target
+            </label>
+            <input
+              id="engagement-max-rps"
+              name="max_requests_per_second_per_target"
+              type="number"
+              min={0}
+              value={maxRequestsPerSecond}
+              onChange={(event) =>
+                setMaxRequestsPerSecond(event.target.value)
+              }
+              className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="engagement-max-rpm"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Max requests per minute per target
+            </label>
+            <input
+              id="engagement-max-rpm"
+              name="max_requests_per_minute_per_target"
+              type="number"
+              min={0}
+              value={maxRequestsPerMinute}
+              onChange={(event) =>
+                setMaxRequestsPerMinute(event.target.value)
+              }
+              className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="engagement-min-interval"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Minimum interval per target (ms)
+            </label>
+            <input
+              id="engagement-min-interval"
+              name="min_target_interval_ms"
+              type="number"
+              min={0}
+              value={minTargetIntervalMs}
+              onChange={(event) =>
+                setMinTargetIntervalMs(event.target.value)
+              }
+              className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="engagement-max-tool-concurrency"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Max concurrent tool calls per target
+            </label>
+            <input
+              id="engagement-max-tool-concurrency"
+              name="max_concurrent_tool_calls_per_target"
+              type="number"
+              min={0}
+              value={maxConcurrentToolCalls}
+              onChange={(event) =>
+                setMaxConcurrentToolCalls(event.target.value)
+              }
+              className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="engagement-max-agent-concurrency"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Max concurrent agent runs per target
+            </label>
+            <input
+              id="engagement-max-agent-concurrency"
+              name="max_concurrent_agent_runs_per_target"
+              type="number"
+              min={0}
+              value={maxConcurrentAgentRuns}
+              onChange={(event) =>
+                setMaxConcurrentAgentRuns(event.target.value)
+              }
+              className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+        </div>
+        <div>
+          <label
+            htmlFor="engagement-blackout-windows"
+            className="block text-xs font-medium text-slate-700"
+          >
+            Blackout windows (JSON)
+          </label>
+          <textarea
+            id="engagement-blackout-windows"
+            name="blackout_windows"
+            rows={4}
+            value={blackoutWindows}
+            onChange={(event) => setBlackoutWindows(event.target.value)}
+            aria-describedby="engagement-blackout-windows-help"
+            className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+          />
+          <p
+            id="engagement-blackout-windows-help"
+            className="mt-1 text-xs text-slate-500"
+          >
+            Optional list of {"{"}start: &quot;HH:MM&quot;, end: &quot;HH:MM&quot;,
+            timezone: &quot;IANA&quot;, days: [&quot;MON&quot;]{"}"} entries.
+          </p>
+        </div>
+      </fieldset>
 
       <fieldset className="space-y-3 rounded-md border border-slate-200 p-4">
         <legend className="text-sm font-medium text-slate-900">

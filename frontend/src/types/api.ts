@@ -39,6 +39,13 @@ export type EngagementStatus =
 
 export type ExecutionKind = "cli" | "mcp_stdio" | "mcp_http";
 
+export interface BlackoutWindow {
+  start: string;
+  end: string;
+  timezone: string;
+  days?: string[];
+}
+
 export interface ExecutionPolicy {
   allowed_kinds?: ExecutionKind[];
   max_timeout_seconds?: number;
@@ -48,6 +55,51 @@ export interface ExecutionPolicy {
   max_memory_mb?: number;
   max_cpus?: number;
   require_isolation?: boolean;
+  max_requests_per_second_per_target?: number;
+  max_requests_per_minute_per_target?: number;
+  min_target_interval_ms?: number;
+  max_concurrent_tool_calls_per_target?: number;
+  max_concurrent_agent_runs_per_target?: number;
+  blackout_windows?: BlackoutWindow[];
+}
+
+export interface ExecutionStatus {
+  engagement_id: string;
+  slug: string;
+  status: EngagementStatus;
+  stopped: boolean;
+  stopped_at: string | null;
+  stopped_by: string | null;
+  stop_reason: string;
+  limits: {
+    allowed_kinds: ExecutionKind[];
+    max_timeout_seconds: number | null;
+    max_output_bytes: number | null;
+    max_arguments: number | null;
+    max_targets: number | null;
+    max_memory_mb: number | null;
+    max_cpus: number | null;
+    require_isolation: boolean;
+    max_requests_per_second_per_target: number;
+    max_requests_per_minute_per_target: number;
+    min_target_interval_ms: number;
+    max_concurrent_tool_calls_per_target: number;
+    max_concurrent_agent_runs_per_target: number;
+    blackout_windows: BlackoutWindow[];
+  };
+  throttling: {
+    enabled: boolean;
+    active: boolean;
+    active_blackout_window: BlackoutWindow | null;
+    recent_blocked_count: number;
+    last_blocked_at: string | null;
+    last_blocked_reason: string;
+  };
+  active: {
+    agent_runs: number;
+    paused_tasks: number;
+    running_tool_invocations: number;
+  };
 }
 
 export interface AutonomyPolicy {
@@ -83,6 +135,9 @@ export interface Engagement {
   status: EngagementStatus;
   allowed_tools: string[];
   execution_policy: ExecutionPolicy;
+  execution_stopped_at?: string | null;
+  execution_stop_reason?: string;
+  execution_stopped_by?: string | null;
   autonomy_policy: AutonomyPolicy;
   model_policy: ModelPolicy;
   evidence_policy?: EvidencePolicy;
@@ -365,6 +420,7 @@ export type TaskStatus =
   | "RUNNING"
   | "WAITING_FOR_INPUT"
   | "WAITING_FOR_APPROVAL"
+  | "PAUSED"
   | "COMPLETED"
   | "FAILED"
   | "CANCELLED";

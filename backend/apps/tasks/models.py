@@ -13,6 +13,7 @@ class Task(models.Model):
         RUNNING = "RUNNING", "Running"
         WAITING_FOR_INPUT = "WAITING_FOR_INPUT", "Waiting for input"
         WAITING_FOR_APPROVAL = "WAITING_FOR_APPROVAL", "Waiting for approval"
+        PAUSED = "PAUSED", "Paused (execution stopped)"
         COMPLETED = "COMPLETED", "Completed"
         FAILED = "FAILED", "Failed"
         CANCELLED = "CANCELLED", "Cancelled"

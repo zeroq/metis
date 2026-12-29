@@ -6,6 +6,12 @@ from urllib.parse import urlparse
 
 from rest_framework.exceptions import ValidationError
 
+from .execution_policy import (
+    INTEGER_RANGES,
+    POLICY_KEYS,
+    TRUSTED_KINDS,
+    validate_blackout_windows,
+)
 from .models import ScopeRule
 
 _DOMAIN_RE = re.compile(
@@ -14,28 +20,9 @@ _DOMAIN_RE = re.compile(
 )
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
-_POLICY_INT_RANGES = {
-    "max_timeout_seconds": (1, 3600),
-    "max_output_bytes": (1024, 10_485_760),
-    "max_arguments": (0, 100),
-    "max_targets": (1, 500),
-    "max_memory_mb": (64, 65_536),
-    "max_requests_per_minute_per_target": (0, 6000),
-    "min_target_interval_ms": (0, 600000),
-}
-_ALLOWED_KINDS = {"cli", "mcp_stdio", "mcp_http"}
-_POLICY_KEYS = {
-    "allowed_kinds",
-    "max_timeout_seconds",
-    "max_output_bytes",
-    "max_arguments",
-    "max_targets",
-    "max_memory_mb",
-    "max_cpus",
-    "require_isolation",
-    "max_requests_per_minute_per_target",
-    "min_target_interval_ms",
-}
+_POLICY_INT_RANGES = INTEGER_RANGES
+_ALLOWED_KINDS = set(TRUSTED_KINDS)
+_POLICY_KEYS = set(POLICY_KEYS)
 
 _AUTONOMY_KEYS = {
     "mode",
@@ -139,6 +126,19 @@ def validate_execution_policy(policy) -> dict:
 
     if "require_isolation" in policy and not isinstance(policy["require_isolation"], bool):
         raise ValidationError({"execution_policy": "'require_isolation' must be a boolean."})
+
+    if "blackout_windows" in policy:
+        try:
+            policy = {
+                **policy,
+                "blackout_windows": validate_blackout_windows(
+                    policy["blackout_windows"]
+                ),
+            }
+        except ValueError as exc:
+            raise ValidationError(
+                {"execution_policy": f"'blackout_windows' is invalid: {exc}"}
+            ) from exc
 
     return policy
 

@@ -17,6 +17,9 @@ from apps.agents.views import (
 from apps.approvals.views import ApprovalRequestViewSet
 from apps.engagements.views import (
     AuditEventViewSet,
+    EngagementExecutionView,
+    EngagementResumeView,
+    EngagementStopView,
     EngagementViewSet,
     ReconCoverageView,
     ReconExpansionView,
@@ -166,6 +169,21 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/scope-rules/<uuid:pk>/",
         scope_detail,
         name="engagement-scope-rule-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/execution/",
+        EngagementExecutionView.as_view(),
+        name="engagement-execution",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/execution/stop/",
+        EngagementStopView.as_view(),
+        name="engagement-execution-stop",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/execution/resume/",
+        EngagementResumeView.as_view(),
+        name="engagement-execution-resume",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/recon/expansion/",

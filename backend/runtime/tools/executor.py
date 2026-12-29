@@ -14,6 +14,7 @@ from apps.evidence.storage import LocalEvidenceStorage
 from apps.executions.models import ToolInvocation
 from apps.gitstore.catalog import CatalogRegistry, LoadedArtifact
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 from .exceptions import (
@@ -24,6 +25,7 @@ from .exceptions import (
 from .mcp import call_mcp_tool
 from .network_policy import extract_target_host, safety_block_reason
 from .policy import (
+    enforce_blackout,
     extract_scope_values,
     resolve_execution_limits,
     validate_cli_args,
@@ -122,6 +124,9 @@ class ToolExecutor:
             global_require_isolation=self.global_require_isolation,
         )
 
+        # 0. Explicit operator emergency stop blocks all tool execution (#53).
+        self._assert_execution_not_stopped()
+
         # 1. Engagement-level tool allowlist (Section 8.3)
         if not self.scope_validator.is_tool_allowed(request.tool_id):
             raise ToolPolicyViolation(
@@ -172,7 +177,10 @@ class ToolExecutor:
             )
         self._validate_scope(request, spec)
 
-        # 5. Isolation policy (Section 8.3)
+        # 5. Blackout windows are deterministic policy, never model-controlled (#53).
+        enforce_blackout(limits)
+
+        # 6. Isolation policy (Section 8.3)
         isolation = execution_cfg.get("isolation", "local")
         if limits.require_isolation and isolation != "docker":
             raise ToolPolicyViolation(
@@ -242,6 +250,30 @@ class ToolExecutor:
                     f"Target address blocked ({blocked})."
                 )
 
+    def _assert_execution_not_stopped(self) -> None:
+        stop = (
+            Engagement.objects.filter(pk=self.engagement.pk)
+            .values("execution_stopped_at", "execution_stop_reason")
+            .first()
+        )
+        if stop is not None and stop["execution_stopped_at"] is not None:
+            reason = (stop.get("execution_stop_reason") or "").strip()
+            detail = f" ({reason})" if reason else ""
+            raise ToolPolicyViolation(
+                f"Engagement '{self.engagement.slug}' execution is stopped{detail}."
+            )
+
+    @staticmethod
+    def _request_hosts(targets) -> set[str]:
+        hosts: set[str] = set()
+        for target in targets or []:
+            if not isinstance(target, str):
+                continue
+            host = extract_target_host(target)
+            if host:
+                hosts.add(host)
+        return hosts
+
     def _enforce_target_throttle(
         self,
         request: ToolInvocationRequest,
@@ -254,40 +286,49 @@ class ToolExecutor:
         target when policy limits are configured (#53/#57). Zero disables the
         corresponding check. Model-supplied rate flags cannot override this.
         """
+        max_per_second = limits.max_requests_per_second_per_target
         max_per_minute = limits.max_requests_per_minute_per_target
         min_interval_ms = limits.min_target_interval_ms
-        if max_per_minute <= 0 and min_interval_ms <= 0:
+        if max_per_second <= 0 and max_per_minute <= 0 and min_interval_ms <= 0:
             return
-        hosts = {
-            extract_target_host(target)
-            for target in (request.targets or [])
-            if extract_target_host(target)
-        }
+        hosts = self._request_hosts(request.targets)
         if not hosts:
             return
         now = timezone.now()
+        second_start = now - timedelta(seconds=1) if max_per_second > 0 else None
         window_start = now - timedelta(seconds=60) if max_per_minute > 0 else None
         lookback_seconds = max(
             1.0,
             60.0 if max_per_minute > 0 else 0.0,
             min_interval_ms / 1000.0 if min_interval_ms > 0 else 0.0,
         )
-        recent = ToolInvocation.objects.filter(
-            engagement=self.engagement,
-            started_at__gte=now - timedelta(seconds=lookback_seconds),
-        ).exclude(status=ToolInvocation.Status.BLOCKED)
+        recent = (
+            ToolInvocation.objects.filter(
+                engagement=self.engagement,
+                started_at__gte=now - timedelta(seconds=lookback_seconds),
+                admitted_at__isnull=False,
+            )
+            .exclude(status=ToolInvocation.Status.BLOCKED)
+        )
         if invocation is not None:
             recent = recent.exclude(pk=invocation.pk)
+        items = list(recent.order_by("-started_at")[:500])
         for host in sorted(hosts):
-            matching = []
-            for item in recent.order_by("-started_at")[:500]:
-                item_hosts = {
-                    extract_target_host(target)
-                    for target in (item.targets or [])
-                    if isinstance(target, str)
-                }
-                if host in item_hosts:
-                    matching.append(item)
+            matching = [
+                item for item in items if host in self._request_hosts(item.targets)
+            ]
+            if max_per_second > 0:
+                in_second = [
+                    item
+                    for item in matching
+                    if item.started_at >= second_start
+                ]
+                if len(in_second) >= max_per_second:
+                    raise ToolPolicyViolation(
+                        f"Per-target rate limit exceeded for '{host}': "
+                        f"{len(in_second)} call(s) in the last second "
+                        f"(policy max {max_per_second})."
+                    )
             if max_per_minute > 0:
                 in_window = [
                     item
@@ -307,6 +348,48 @@ class ToolExecutor:
                         f"Per-target minimum interval not met for '{host}': "
                         f"wait {int(min_interval_ms - max(0, elapsed))}ms."
                     )
+
+    def _admit_target_concurrency(
+        self,
+        request: ToolInvocationRequest,
+        limits,
+        invocation: ToolInvocation | None,
+    ) -> None:
+        """Admit an invocation under the per-target concurrency lease (#53).
+
+        ``transaction.atomic`` uses the configured SQLite IMMEDIATE transaction
+        mode, serializing admission across worker threads/processes. Only
+        admitted, unfinished rows count toward the limit, so blocked attempts
+        never consume a slot.
+        """
+        limit = limits.max_concurrent_tool_calls_per_target
+        hosts = self._request_hosts(request.targets)
+        with transaction.atomic():
+            now = timezone.now()
+            if limit > 0 and hosts:
+                stale_cutoff = now - timedelta(
+                    seconds=max(300, int(limits.timeout_seconds) + 60)
+                )
+                active = ToolInvocation.objects.filter(
+                    engagement=self.engagement,
+                    status=ToolInvocation.Status.RUNNING,
+                    admitted_at__isnull=False,
+                    finished_at__isnull=True,
+                    admitted_at__gte=stale_cutoff,
+                )
+                if invocation is not None:
+                    active = active.exclude(pk=invocation.pk)
+                for item in active.order_by("admitted_at")[:500]:
+                    overlap = hosts & self._request_hosts(item.targets)
+                    if overlap:
+                        target = sorted(overlap)[0]
+                        raise ToolPolicyViolation(
+                            f"Per-target concurrency limit reached for '{target}': "
+                            f"policy max {limit} concurrent tool call(s)."
+                        )
+            if invocation is not None:
+                invocation.admitted_at = now
+                invocation.save(update_fields=["admitted_at"])
 
     def validate_request(self, request: ToolInvocationRequest) -> LoadedArtifact:
         """Validate a request without executing it (used by planning code/tests)."""
@@ -446,13 +529,19 @@ class ToolExecutor:
             tool = self._load_tool(request)
             self._record_tool_metadata(invocation, tool, request)
             limits, approval_request = self._validate_request(request, tool)
-            self._enforce_target_throttle(request, limits, invocation)
+            # Throttle and concurrency admission share one IMMEDIATE
+            # transaction so parallel workers cannot both pass a per-target
+            # rate check or consume the same concurrency slot (#53).
+            with transaction.atomic():
+                self._enforce_target_throttle(request, limits, invocation)
+                self._admit_target_concurrency(request, limits, invocation)
             if invocation is not None and approval_request is not None:
                 invocation.approval_request = approval_request
                 invocation.approved = True
                 self._save_invocation(
                     invocation, ["approval_request", "approved"]
                 )
+            self._assert_execution_not_stopped()
             result = self._run(request, tool, limits, invocation)
         except ToolPolicyViolation as exc:
             self._finish_invocation(invocation, status=ToolInvocation.Status.BLOCKED, error_message=str(exc))

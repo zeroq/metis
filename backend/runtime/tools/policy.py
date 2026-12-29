@@ -8,38 +8,20 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .exceptions import ToolPolicyViolation
+from apps.engagements.execution_policy import (
+    DEFAULT_EXECUTION_POLICY,
+    POLICY_KEYS,
+    TRUSTED_KINDS,
+    active_blackout_window,
+    validate_blackout_windows,
+)
 
-TRUSTED_KINDS = ("cli", "mcp_stdio", "mcp_http")
+from .exceptions import ToolPolicyViolation
 
 # Keys accepted in Engagement.execution_policy. Unknown keys are rejected so a
 # typo can never silently weaken a limit.
-_ALLOWED_POLICY_KEYS = {
-    "allowed_kinds",
-    "max_timeout_seconds",
-    "max_output_bytes",
-    "max_arguments",
-    "max_targets",
-    "max_memory_mb",
-    "max_cpus",
-    "require_isolation",
-    "max_requests_per_minute_per_target",
-    "min_target_interval_ms",
-}
-
-_DEFAULT_LIMITS = {
-    "allowed_kinds": list(TRUSTED_KINDS),
-    "max_timeout_seconds": 300,
-    "max_output_bytes": 2_097_152,
-    "max_arguments": 20,
-    "max_targets": 50,
-    "max_memory_mb": 1024,
-    "max_cpus": 2.0,
-    "require_isolation": False,
-    # 0 disables the optional per-target throttle until configured (#53/#57).
-    "max_requests_per_minute_per_target": 0,
-    "min_target_interval_ms": 0,
-}
+_ALLOWED_POLICY_KEYS = set(POLICY_KEYS)
+_DEFAULT_LIMITS = dict(DEFAULT_EXECUTION_POLICY)
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -56,8 +38,12 @@ class ExecutionLimits:
     max_memory_mb: int
     max_cpus: float
     require_isolation: bool
+    max_requests_per_second_per_target: int = 0
     max_requests_per_minute_per_target: int = 0
     min_target_interval_ms: int = 0
+    max_concurrent_tool_calls_per_target: int = 0
+    max_concurrent_agent_runs_per_target: int = 0
+    blackout_windows: tuple[dict, ...] = ()
 
 
 def _require_float(policy: dict, key: str, minimum: float, maximum: float) -> float:
@@ -126,6 +112,13 @@ def resolve_execution_limits(
             f"Transport '{kind}' is disabled by the engagement execution policy."
         )
 
+    try:
+        blackout_windows = tuple(
+            validate_blackout_windows(policy.get("blackout_windows") or [])
+        )
+    except ValueError as exc:
+        raise ToolPolicyViolation(f"Invalid execution policy: {exc}") from exc
+
     execution_cfg = tool_spec["execution"]
     tool_timeout = execution_cfg["timeout_seconds"]
     tool_output = execution_cfg["max_output_bytes"]
@@ -141,13 +134,33 @@ def resolve_execution_limits(
         max_memory_mb=_require_int(policy, "max_memory_mb", 64, 65_536),
         max_cpus=_require_float(policy, "max_cpus", 0.1, 64.0),
         require_isolation=require_isolation or global_require_isolation,
+        max_requests_per_second_per_target=_require_int(
+            policy, "max_requests_per_second_per_target", 0, 6000
+        ),
         max_requests_per_minute_per_target=_require_int(
             policy, "max_requests_per_minute_per_target", 0, 6000
         ),
         min_target_interval_ms=_require_int(
             policy, "min_target_interval_ms", 0, 600000
         ),
+        max_concurrent_tool_calls_per_target=_require_int(
+            policy, "max_concurrent_tool_calls_per_target", 0, 100
+        ),
+        max_concurrent_agent_runs_per_target=_require_int(
+            policy, "max_concurrent_agent_runs_per_target", 0, 100
+        ),
+        blackout_windows=blackout_windows,
     )
+
+
+def enforce_blackout(limits: ExecutionLimits, *, now=None) -> None:
+    """Fail closed when an engagement blackout window is active (#53)."""
+    window = active_blackout_window(list(limits.blackout_windows), now=now)
+    if window is not None:
+        raise ToolPolicyViolation(
+            "Tool execution is blocked by an active blackout window "
+            f"({window['start']}-{window['end']} {window['timezone']})."
+        )
 
 
 def _reject_unsafe_token(value: str, label: str) -> None:

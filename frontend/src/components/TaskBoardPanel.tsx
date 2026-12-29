@@ -26,6 +26,7 @@ const statusColumns: Array<{ status: TaskStatus; label: string }> = [
   { status: "RUNNING", label: "Running" },
   { status: "WAITING_FOR_INPUT", label: "Waiting for input" },
   { status: "WAITING_FOR_APPROVAL", label: "Waiting for approval" },
+  { status: "PAUSED", label: "Paused" },
   { status: "COMPLETED", label: "Completed" },
   { status: "FAILED", label: "Failed" },
   { status: "CANCELLED", label: "Cancelled" },

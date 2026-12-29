@@ -21,6 +21,7 @@ const statuses: TaskStatus[] = [
   "RUNNING",
   "WAITING_FOR_INPUT",
   "WAITING_FOR_APPROVAL",
+  "PAUSED",
   "COMPLETED",
   "FAILED",
   "CANCELLED",

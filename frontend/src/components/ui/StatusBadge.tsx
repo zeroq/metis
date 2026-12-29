@@ -24,6 +24,7 @@ const statusTones: Record<string, BadgeTone> = {
   RUNNING: "info",
   WAITING_FOR_INPUT: "warning",
   WAITING_FOR_APPROVAL: "warning",
+  INTERRUPTED: "warning",
   FAILED: "danger",
   CANCELLED: "neutral",
   LOW: "neutral",

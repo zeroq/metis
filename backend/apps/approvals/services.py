@@ -909,7 +909,17 @@ def decide_approval_request(
 
             task = request.task
             run = request.agent_run
-            if task is not None and task.status == Task.Status.WAITING_FOR_APPROVAL:
+            engagement_stopped = (
+                request.engagement.execution_stopped_at is not None
+            )
+            if (
+                task is not None
+                and task.status == Task.Status.WAITING_FOR_APPROVAL
+                and not (
+                    decision == ApprovalDecision.Decision.APPROVED
+                    and engagement_stopped
+                )
+            ):
                 next_task_status = (
                     Task.Status.RUNNING
                     if decision == ApprovalDecision.Decision.APPROVED
@@ -928,7 +938,14 @@ def decide_approval_request(
                     correlation_id=correlation_id,
                     extra={"approval_request_id": str(request.id), "decision": decision},
                 )
-            if run is not None and run.status == AgentRun.Status.WAITING_FOR_APPROVAL:
+            if (
+                run is not None
+                and run.status == AgentRun.Status.WAITING_FOR_APPROVAL
+                and not (
+                    decision == ApprovalDecision.Decision.APPROVED
+                    and engagement_stopped
+                )
+            ):
                 run.status = (
                     AgentRun.Status.RUNNING
                     if decision == ApprovalDecision.Decision.APPROVED

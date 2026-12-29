@@ -616,8 +616,18 @@ def execute_agent_run(
         return agent_services.fail_run(
             run_id=run.id, error_message="Agent run is not linked to a task."
         )
+    if run.status not in agent_services.ACTIVE_RUN_STATUSES:
+        # Stale worker delivery after an operator stop or terminal transition.
+        return run
     if task.status == Task.Status.CANCELLED:
         return agent_services.cancel_run(run_id=run.id)
+    if task.status == Task.Status.PAUSED or agent_services.engagement_execution_stopped(
+        run.engagement_id
+    ):
+        return agent_services.interrupt_run(
+            run_id=run.id,
+            reason="Engagement execution stopped before the run started.",
+        )
 
     run_started_monotonic = time.monotonic()
     metric_totals = {
@@ -1050,10 +1060,23 @@ def execute_agent_run(
     except Exception:
         logger.exception("Failed to record run progress message.")
 
+    def execution_paused() -> bool:
+        task_status = (
+            Task.objects.filter(pk=task.id)
+            .values_list("status", flat=True)
+            .first()
+        )
+        if task_status == Task.Status.PAUSED:
+            return True
+        return agent_services.engagement_execution_stopped(run.engagement_id)
+
     def should_cancel() -> bool:
         return (
             Task.objects.filter(pk=task.id, status=Task.Status.CANCELLED).exists()
         )
+
+    def should_stop_or_cancel() -> bool:
+        return execution_paused() or should_cancel()
 
     provider_role = (
         getattr(cfg, "provider_id", ProviderRole.OPENAI_COMPATIBLE)
@@ -1263,6 +1286,11 @@ def execute_agent_run(
         """Execute a model round's tool calls; return run if paused for approval."""
         overrides = approval_overrides or {}
         for index, call in enumerate(calls):
+            if execution_paused():
+                return agent_services.interrupt_run(
+                    run_id=run.id,
+                    reason="Engagement execution stopped before a tool call.",
+                )
             if should_cancel():
                 return agent_services.cancel_run(run_id=run.id)
             if shutdown_event is not None and shutdown_event.is_set():
@@ -1873,7 +1901,7 @@ def execute_agent_run(
                             timeout_seconds=task.timeout_seconds,
                             poll_interval=poll_interval
                             or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
-                            should_cancel=should_cancel,
+                            should_cancel=should_stop_or_cancel,
                             shutdown_event=shutdown_event,
                             on_delta=lambda delta: handle_stream_delta(
                                 delta, round_index
@@ -1898,7 +1926,7 @@ def execute_agent_run(
                             timeout_seconds=task.timeout_seconds,
                             poll_interval=poll_interval
                             or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
-                            should_cancel=should_cancel,
+                            should_cancel=should_stop_or_cancel,
                             shutdown_event=shutdown_event,
                         )
                 else:
@@ -1908,13 +1936,21 @@ def execute_agent_run(
                         timeout_seconds=task.timeout_seconds,
                         poll_interval=poll_interval
                         or settings.METIS_WORKER_CANCEL_POLL_INTERVAL,
-                        should_cancel=should_cancel,
+                        should_cancel=should_stop_or_cancel,
                         shutdown_event=shutdown_event,
                     )
             except AgentRunCancelled:
                 metric_totals["provider_calls"] += 1
                 metric_totals["provider_failed"] += 1
                 metric_totals["errors"] += 1
+                if execution_paused():
+                    return agent_services.interrupt_run(
+                        run_id=run.id,
+                        reason="Engagement execution stopped while the run was active.",
+                        usage=usage_totals,
+                        metrics=metrics_snapshot(),
+                        latency_ms=total_latency_ms(),
+                    )
                 return agent_services.cancel_run(
                     run_id=run.id,
                     usage=usage_totals,

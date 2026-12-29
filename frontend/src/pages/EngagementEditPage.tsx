@@ -31,15 +31,55 @@ export function EngagementEditPage() {
     if (!engagementQuery.data) {
       return;
     }
+    const existingPolicy = engagementQuery.data.execution_policy;
+    const executionPolicy = {
+      ...existingPolicy,
+      require_isolation: values.requireIsolation,
+    };
+    const safetyFields: Array<{
+      key:
+        | "max_requests_per_second_per_target"
+        | "max_requests_per_minute_per_target"
+        | "min_target_interval_ms"
+        | "max_concurrent_tool_calls_per_target"
+        | "max_concurrent_agent_runs_per_target";
+      value: number;
+    }> = [
+      {
+        key: "max_requests_per_second_per_target",
+        value: values.maxRequestsPerSecond,
+      },
+      {
+        key: "max_requests_per_minute_per_target",
+        value: values.maxRequestsPerMinute,
+      },
+      { key: "min_target_interval_ms", value: values.minTargetIntervalMs },
+      {
+        key: "max_concurrent_tool_calls_per_target",
+        value: values.maxConcurrentToolCalls,
+      },
+      {
+        key: "max_concurrent_agent_runs_per_target",
+        value: values.maxConcurrentAgentRuns,
+      },
+    ];
+    for (const field of safetyFields) {
+      if (existingPolicy[field.key] !== undefined || field.value !== 0) {
+        executionPolicy[field.key] = field.value;
+      }
+    }
+    if (
+      existingPolicy.blackout_windows !== undefined ||
+      values.blackoutWindows.length > 0
+    ) {
+      executionPolicy.blackout_windows = values.blackoutWindows;
+    }
     await updateEngagement.mutateAsync({
       name: values.name,
       description: values.description,
       status: values.status,
       allowed_tools: values.allowedTools,
-      execution_policy: {
-        ...engagementQuery.data.execution_policy,
-        require_isolation: values.requireIsolation,
-      },
+      execution_policy: executionPolicy,
       autonomy_policy: {
         ...engagementQuery.data.autonomy_policy,
         require_scope_expansion_approval:
@@ -89,6 +129,22 @@ export function EngagementEditPage() {
             requireIsolation: Boolean(
               engagementQuery.data.execution_policy.require_isolation,
             ),
+            maxRequestsPerSecond:
+              engagementQuery.data.execution_policy
+                .max_requests_per_second_per_target ?? 0,
+            maxRequestsPerMinute:
+              engagementQuery.data.execution_policy
+                .max_requests_per_minute_per_target ?? 0,
+            minTargetIntervalMs:
+              engagementQuery.data.execution_policy.min_target_interval_ms ?? 0,
+            maxConcurrentToolCalls:
+              engagementQuery.data.execution_policy
+                .max_concurrent_tool_calls_per_target ?? 0,
+            maxConcurrentAgentRuns:
+              engagementQuery.data.execution_policy
+                .max_concurrent_agent_runs_per_target ?? 0,
+            blackoutWindows:
+              engagementQuery.data.execution_policy.blackout_windows ?? [],
             requireScopeExpansionApproval:
               engagementQuery.data.autonomy_policy
                 ?.require_scope_expansion_approval ?? true,

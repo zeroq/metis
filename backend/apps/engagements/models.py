@@ -7,16 +7,9 @@ from django.utils import timezone
 
 def default_execution_policy() -> dict:
     """Safe defaults for engagement-level tool execution (AGENTS.md §8.3)."""
-    return {
-        "allowed_kinds": ["cli", "mcp_stdio", "mcp_http"],
-        "max_timeout_seconds": 300,
-        "max_output_bytes": 2_097_152,
-        "max_arguments": 20,
-        "max_targets": 50,
-        "max_memory_mb": 1024,
-        "max_cpus": 2.0,
-        "require_isolation": False,
-    }
+    from .execution_policy import default_execution_policy as _defaults
+
+    return _defaults()
 
 
 def default_autonomy_policy() -> dict:
@@ -84,6 +77,16 @@ class Engagement(models.Model):
     allowed_tools = models.JSONField(default=list, blank=True)
     # Engagement-level execution limits and isolation requirements (Section 8.3)
     execution_policy = models.JSONField(default=default_execution_policy, blank=True)
+    # Explicit operator emergency stop state; distinct from scope/policy (#53).
+    execution_stopped_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    execution_stop_reason = models.TextField(blank=True, default="")
+    execution_stopped_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="stopped_engagements",
+    )
     # Policy-defined human-decision gates; autonomy is the default (#46).
     autonomy_policy = models.JSONField(default=default_autonomy_policy, blank=True)
     # Explicit per-engagement provider/model routing and model policy (#28).
@@ -368,6 +371,9 @@ class EngagementAuditEvent(models.Model):
         ENGAGEMENT_UPDATED = "ENGAGEMENT_UPDATED", "Engagement updated"
         ENGAGEMENT_STATUS_CHANGED = "ENGAGEMENT_STATUS_CHANGED", "Engagement status changed"
         ENGAGEMENT_ARCHIVED = "ENGAGEMENT_ARCHIVED", "Engagement archived"
+        ENGAGEMENT_EXECUTION_STOPPED = "ENGAGEMENT_EXECUTION_STOPPED", "Engagement execution stopped"
+        ENGAGEMENT_EXECUTION_RESUMED = "ENGAGEMENT_EXECUTION_RESUMED", "Engagement execution resumed"
+        AGENT_RUN_INTERRUPTED = "AGENT_RUN_INTERRUPTED", "Agent run interrupted"
         SCOPE_RULE_ADDED = "SCOPE_RULE_ADDED", "Scope rule added"
         SCOPE_RULE_UPDATED = "SCOPE_RULE_UPDATED", "Scope rule updated"
         SCOPE_RULE_DELETED = "SCOPE_RULE_DELETED", "Scope rule deleted"

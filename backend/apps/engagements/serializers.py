@@ -17,6 +17,9 @@ class EngagementSerializer(serializers.ModelSerializer):
     autonomy_policy = serializers.JSONField(required=False)
     model_policy = serializers.JSONField(required=False)
     evidence_policy = serializers.JSONField(required=False)
+    execution_stopped_by = serializers.SlugRelatedField(
+        slug_field="username", read_only=True
+    )
 
     class Meta:
         model = Engagement
@@ -28,6 +31,9 @@ class EngagementSerializer(serializers.ModelSerializer):
             "status",
             "allowed_tools",
             "execution_policy",
+            "execution_stopped_at",
+            "execution_stop_reason",
+            "execution_stopped_by",
             "autonomy_policy",
             "model_policy",
             "evidence_policy",
@@ -42,6 +48,9 @@ class EngagementSerializer(serializers.ModelSerializer):
             "created_by",
             "created_at",
             "updated_at",
+            "execution_stopped_at",
+            "execution_stop_reason",
+            "execution_stopped_by",
         ]
 
     def validate_slug(self, value):

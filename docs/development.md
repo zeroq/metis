@@ -562,6 +562,33 @@ missing follow-up tasks without changes. `--normalize-only` only backfills
 derived target/endpoint metadata; the default command also creates or refreshes
 deduplicated follow-up tasks and prints a verification summary.
 
+### Execution safety, throttling, and emergency stop
+
+Engagement `execution_policy` supports zero-disabled per-target safety limits
+enforced in the runtime policy path (model output cannot override them):
+
+- `max_requests_per_second_per_target`, `max_requests_per_minute_per_target`,
+  `min_target_interval_ms`
+- `max_concurrent_tool_calls_per_target`, `max_concurrent_agent_runs_per_target`
+- `blackout_windows`: optional list of
+  `{"start": "HH:MM", "end": "HH:MM", "timezone": "IANA", "days": ["MON"]}`.
+  Empty `days` means every day; `end` earlier than `start` spans midnight.
+
+Operators (engagement leads) can emergency-stop an engagement without modifying
+scope, execution policy, or approval decisions:
+
+```text
+GET  /api/engagements/<slug>/execution/          limits, active throttling, stop state, active work
+POST /api/engagements/<slug>/execution/stop/     {"reason": "..."}
+POST /api/engagements/<slug>/execution/resume/   {"rationale": "..."}
+```
+
+Stopping blocks new task claims and tool calls, pauses affected tasks to
+`PAUSED`, interrupts active runs with an explicit reason, and records audit and
+durable events. Resume clears the stop and requeues paused tasks idempotently;
+approvals still must be decided separately, and other engagements continue
+normally. See `docs/decisions/0011-execution-safety-throttling-emergency-stop.md`.
+
 ### Backup and restore management commands
 
 ```bash
