@@ -51,6 +51,12 @@ export const queryKeys = {
   evidence: (slug: string) => ["engagements", slug, "evidence"] as const,
   evidenceContent: (slug: string, evidenceId: string) =>
     ["engagements", slug, "evidence", evidenceId, "content"] as const,
+  evidenceFindings: (slug: string) =>
+    ["engagements", slug, "evidence", "findings"] as const,
+  evidenceRetention: (slug: string) =>
+    ["engagements", slug, "evidence", "retention"] as const,
+  evidenceLegalHolds: (slug: string) =>
+    ["engagements", slug, "evidence", "legal-holds"] as const,
   events: (slug: string, after?: string) =>
     ["engagements", slug, "events", { after: after ?? null }] as const,
   tasks: (slug: string, status?: string) =>
@@ -246,7 +252,14 @@ export function useTask(slug: string, taskId: string) {
 
 export function useEvidence(
   slug: string,
-  options: { target_id?: string; finding_id?: string; classification?: string } = {},
+  options: {
+    target_id?: string;
+    finding_id?: string;
+    classification?: string;
+    redaction_status?: string;
+    scan_status?: string;
+    requires_review?: boolean;
+  } = {},
 ) {
   return useQuery({
     queryKey: [
@@ -255,6 +268,9 @@ export function useEvidence(
         target_id: options.target_id ?? null,
         finding_id: options.finding_id ?? null,
         classification: options.classification ?? null,
+        redaction_status: options.redaction_status ?? null,
+        scan_status: options.scan_status ?? null,
+        requires_review: options.requires_review ?? null,
       },
     ],
     queryFn: () => metisApi.listEvidence(slug, options),
@@ -262,11 +278,18 @@ export function useEvidence(
   });
 }
 
-export function useEvidenceContent(slug: string, evidenceId: string) {
+export function useEvidenceContent(
+  slug: string,
+  evidenceId: string,
+  options: { original?: boolean; reason?: string } = {},
+) {
   return useQuery({
-    queryKey: queryKeys.evidenceContent(slug, evidenceId),
-    queryFn: () => metisApi.getEvidenceContent(slug, evidenceId),
-    enabled: Boolean(slug && evidenceId),
+    queryKey: [
+      ...queryKeys.evidenceContent(slug, evidenceId),
+      { original: options.original ?? false, reason: options.reason ?? "" },
+    ],
+    queryFn: () => metisApi.getEvidenceContent(slug, evidenceId, options),
+    enabled: Boolean(slug && evidenceId) && (!options.original || Boolean(options.reason)),
   });
 }
 
@@ -404,6 +427,122 @@ export function useVerifyEvidence(slug: string) {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: queryKeys.evidence(slug) });
     },
+  });
+}
+
+function invalidateEvidenceQueries(
+  client: ReturnType<typeof useQueryClient>,
+  slug: string,
+) {
+  void client.invalidateQueries({ queryKey: queryKeys.evidence(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.evidenceFindings(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.evidenceRetention(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.evidenceLegalHolds(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+  void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+}
+
+export function useRedactEvidence(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ evidenceId, reason }: { evidenceId: string; reason?: string }) =>
+      metisApi.redactEvidence(slug, evidenceId, reason),
+    onSuccess: () => invalidateEvidenceQueries(client, slug),
+  });
+}
+
+export function useReviewEvidence(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      evidenceId,
+      input,
+    }: {
+      evidenceId: string;
+      input: { decision: string; rationale?: string };
+    }) => metisApi.reviewEvidence(slug, evidenceId, input),
+    onSuccess: () => invalidateEvidenceQueries(client, slug),
+  });
+}
+
+export function useEvidenceFindings(
+  slug: string,
+  options: { status?: string; open?: boolean } = {},
+) {
+  return useQuery({
+    queryKey: [...queryKeys.evidenceFindings(slug), options],
+    queryFn: () => metisApi.listEvidenceFindings(slug, options),
+    enabled: Boolean(slug) && Boolean(options.open || options.status),
+  });
+}
+
+export function useReviewEvidenceFinding(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      findingId,
+      input,
+    }: {
+      findingId: string;
+      input: { decision: string; rationale?: string };
+    }) => metisApi.reviewEvidenceFinding(slug, findingId, input),
+    onSuccess: () => invalidateEvidenceQueries(client, slug),
+  });
+}
+
+export function usePurgeEvidence(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      evidenceId,
+      input,
+    }: {
+      evidenceId: string;
+      input: { reason?: string; force?: boolean };
+    }) => metisApi.purgeEvidence(slug, evidenceId, input),
+    onSuccess: () => invalidateEvidenceQueries(client, slug),
+  });
+}
+
+export function useEvidenceRetention(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.evidenceRetention(slug),
+    queryFn: () => metisApi.getEvidenceRetention(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useRunEvidenceRetention(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (dryRun: boolean) => metisApi.runEvidenceRetention(slug, dryRun),
+    onSuccess: () => invalidateEvidenceQueries(client, slug),
+  });
+}
+
+export function useEvidenceLegalHolds(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.evidenceLegalHolds(slug),
+    queryFn: () => metisApi.listEvidenceLegalHolds(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function usePlaceEvidenceLegalHold(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { artifact_id?: string; reason: string; reference?: string }) =>
+      metisApi.placeEvidenceLegalHold(slug, input),
+    onSuccess: () => invalidateEvidenceQueries(client, slug),
+  });
+}
+
+export function useReleaseEvidenceLegalHold(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ holdId, reason }: { holdId: string; reason?: string }) =>
+      metisApi.releaseEvidenceLegalHold(slug, holdId, reason),
+    onSuccess: () => invalidateEvidenceQueries(client, slug),
   });
 }
 

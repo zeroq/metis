@@ -80,6 +80,23 @@ def canonical_report_action(*, report_id: str) -> dict:
     }
 
 
+def canonical_report_export_override_action(*, report_id: str) -> dict:
+    return {
+        "action_type": ApprovalRequest.ActionType.REPORT_EXPORT_OVERRIDE,
+        "report_id": str(report_id or ""),
+    }
+
+
+def canonical_evidence_purge_action(
+    *, artifact_id: str, artifact_sha256: str
+) -> dict:
+    return {
+        "action_type": ApprovalRequest.ActionType.EVIDENCE_PURGE,
+        "artifact_id": str(artifact_id or ""),
+        "artifact_sha256": str(artifact_sha256 or ""),
+    }
+
+
 def canonical_attention_action(
     *, reason: str, proposed_action: dict | None = None
 ) -> dict:
@@ -249,8 +266,8 @@ def create_approval_request(
             mcp_arguments=mcp_arguments,
         )
     elif action_type == ApprovalRequest.ActionType.SCOPE_CHANGE:
-        from apps.engagements.validators import validate_scope_pattern
         from apps.engagements.models import ScopeRule
+        from apps.engagements.validators import validate_scope_pattern
 
         raw_scope = _safe_object(data.get("scope_change"), "scope_change")
         rule_type = raw_scope.get("rule_type") or ScopeRule.RuleType.ALLOW
@@ -325,6 +342,25 @@ def create_approval_request(
         tool_id = (data.get("tool_id") or "report-release").strip()[:64]
         targets = []
         action = canonical_report_action(report_id=report_id)
+    elif action_type == ApprovalRequest.ActionType.REPORT_EXPORT_OVERRIDE:
+        report_id = str(data.get("report_id") or "").strip()
+        if not report_id:
+            raise ValidationError({"report_id": "A report ID is required."})
+        tool_id = (data.get("tool_id") or "report-export-override").strip()[:64]
+        targets = []
+        action = canonical_report_export_override_action(report_id=report_id)
+    elif action_type == ApprovalRequest.ActionType.EVIDENCE_PURGE:
+        artifact_id = str(data.get("artifact_id") or "").strip()
+        artifact_sha256 = str(data.get("artifact_sha256") or "").strip()
+        if not artifact_id or not artifact_sha256:
+            raise ValidationError(
+                {"artifact_id": "artifact_id and artifact_sha256 are required."}
+            )
+        tool_id = (data.get("tool_id") or "evidence-purge").strip()[:64]
+        targets = []
+        action = canonical_evidence_purge_action(
+            artifact_id=artifact_id, artifact_sha256=artifact_sha256
+        )
     else:  # HUMAN_ATTENTION
         reason = str(data.get("reason") or data.get("rationale") or "").strip()
         if not reason:
@@ -428,6 +464,16 @@ def create_approval_request(
         elif action_type == ApprovalRequest.ActionType.REPORT_RELEASE:
             summary = f"Requested sign-off to release report {report_id}."
             action_label = f"report release {report_id}"
+        elif action_type == ApprovalRequest.ActionType.REPORT_EXPORT_OVERRIDE:
+            summary = (
+                f"Requested restricted-evidence export override for report {report_id}."
+            )
+            action_label = f"report export override {report_id}"
+        elif action_type == ApprovalRequest.ActionType.EVIDENCE_PURGE:
+            summary = (
+                f"Requested approval to purge evidence {action.get('artifact_id')}."
+            )
+            action_label = f"evidence purge {action.get('artifact_id')}"
         else:
             summary = "Requested human attention for blocked or ambiguous work."
             action_label = action.get("reason") or "human attention"
@@ -612,6 +658,109 @@ def ensure_report_release_approval(*, engagement, report, actor) -> ApprovalRequ
                 "report_id": str(report.id),
                 "git_commit_hash": report.git_commit_hash,
                 "sha256": report.sha256,
+            },
+        },
+    )
+
+
+def ensure_report_export_override_approval(
+    *, engagement, report, actor, rationale: str = ""
+) -> ApprovalRequest:
+    action = canonical_report_export_override_action(report_id=str(report.id))
+    fingerprint = action_fingerprint(action)
+    existing = (
+        ApprovalRequest.objects.filter(
+            engagement=engagement,
+            action_type=ApprovalRequest.ActionType.REPORT_EXPORT_OVERRIDE,
+            action_fingerprint=fingerprint,
+            status=ApprovalRequest.Status.APPROVED,
+            expires_at__gt=timezone.now(),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if existing is not None:
+        return existing
+    pending = (
+        ApprovalRequest.objects.filter(
+            engagement=engagement,
+            action_type=ApprovalRequest.ActionType.REPORT_EXPORT_OVERRIDE,
+            action_fingerprint=fingerprint,
+            status=ApprovalRequest.Status.PENDING,
+            expires_at__gt=timezone.now(),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if pending is not None:
+        return pending
+    return create_approval_request(
+        engagement=engagement,
+        actor=actor,
+        data={
+            "action_type": ApprovalRequest.ActionType.REPORT_EXPORT_OVERRIDE,
+            "report_id": str(report.id),
+            "rationale": (
+                rationale
+                or f"Report '{report.title or report.id}' contains restricted or unredacted evidence and requires explicit override approval to export."
+            ),
+            "expected_impact": "Allows export of a report containing restricted or unredacted evidence.",
+            "provenance": {
+                "report_id": str(report.id),
+                "source_hash": report.source_hash,
+                "git_commit_hash": report.git_commit_hash,
+            },
+        },
+    )
+
+
+def ensure_evidence_purge_approval(
+    *, engagement, artifact, actor, rationale: str = ""
+) -> ApprovalRequest:
+    action = canonical_evidence_purge_action(
+        artifact_id=str(artifact.id), artifact_sha256=artifact.sha256
+    )
+    fingerprint = action_fingerprint(action)
+    existing = (
+        ApprovalRequest.objects.filter(
+            engagement=engagement,
+            action_type=ApprovalRequest.ActionType.EVIDENCE_PURGE,
+            action_fingerprint=fingerprint,
+            status=ApprovalRequest.Status.APPROVED,
+            expires_at__gt=timezone.now(),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if existing is not None:
+        return existing
+    pending = (
+        ApprovalRequest.objects.filter(
+            engagement=engagement,
+            action_type=ApprovalRequest.ActionType.EVIDENCE_PURGE,
+            action_fingerprint=fingerprint,
+            status=ApprovalRequest.Status.PENDING,
+            expires_at__gt=timezone.now(),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if pending is not None:
+        return pending
+    return create_approval_request(
+        engagement=engagement,
+        actor=actor,
+        data={
+            "action_type": ApprovalRequest.ActionType.EVIDENCE_PURGE,
+            "artifact_id": str(artifact.id),
+            "artifact_sha256": artifact.sha256,
+            "rationale": rationale
+            or f"Purge evidence {artifact.id} after integrity verification.",
+            "expected_impact": "Permanently removes evidence bytes from the evidence store; metadata tombstone remains.",
+            "provenance": {
+                "artifact_id": str(artifact.id),
+                "artifact_sha256": artifact.sha256,
+                "classification": artifact.classification,
             },
         },
     )
@@ -873,6 +1022,53 @@ def decide_approval_request(
                 task_id=resolved.task_id,
                 agent_run_id=resolved.agent_run_id,
             )
+    if (
+        resolved.action_type == ApprovalRequest.ActionType.EVIDENCE_PURGE
+        and decision == ApprovalDecision.Decision.APPROVED
+    ):
+        from apps.evidence import services as evidence_services
+        from apps.evidence.models import EvidenceArtifact
+
+        try:
+            artifact = EvidenceArtifact.objects.get(
+                pk=(resolved.action or {}).get("artifact_id"),
+                engagement=resolved.engagement,
+            )
+            evidence_services.request_or_execute_purge(
+                artifact=artifact,
+                actor=actor,
+                reason=f"Approved purge via approval {resolved.id}.",
+                approval=resolved,
+            )
+        except Exception as exc:  # noqa: BLE001 - decision remains recorded
+            record_event(
+                engagement=resolved.engagement,
+                event_type="approval.gate_failed",
+                actor=actor,
+                payload={
+                    "approval_id": str(resolved.id),
+                    "action_type": resolved.action_type,
+                    "error": f"{type(exc).__name__}: {exc}"[:500],
+                    "summary": (
+                        f"Approved evidence purge {resolved.id} could not be "
+                        "executed; the artifact was not modified."
+                    ),
+                },
+            )
+    if (
+        resolved.action_type == ApprovalRequest.ActionType.EVIDENCE_PURGE
+        and decision == ApprovalDecision.Decision.DENIED
+    ):
+        from apps.evidence.models import EvidencePurgeRequest
+
+        EvidencePurgeRequest.objects.filter(
+            approval=resolved,
+            status=EvidencePurgeRequest.Status.PENDING_APPROVAL,
+        ).update(
+            status=EvidencePurgeRequest.Status.DENIED,
+            failure_reason=rationale_text or "Purge approval denied.",
+            updated_at=timezone.now(),
+        )
     # Plan checkpoints and conflict escalations are bound to specific durable
     # records via provenance; resolve only that affected branch.
     provenance = resolved.provenance if isinstance(resolved.provenance, dict) else {}

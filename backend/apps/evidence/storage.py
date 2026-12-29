@@ -106,6 +106,31 @@ class LocalEvidenceStorage:
             evidence_id=evidence_id,
         )
 
+    def delete_bytes(self, storage_ref: str, expected_sha256: str | None = None) -> None:
+        """Delete a controlled-purge artifact after optional integrity check.
+
+        Normal evidence operations are append-only; this method is only
+        called by the owner-guarded retention/purge service after integrity
+        verification and approval checks (AGENTS.md §7.3).
+        """
+        target_path = self._resolve_ref(storage_ref)
+        if not target_path.is_file():
+            raise FileNotFoundError(f"Evidence artifact not found: {storage_ref}")
+        if expected_sha256 is not None:
+            content = target_path.read_bytes()
+            actual_sha256 = hashlib.sha256(content).hexdigest()
+            if actual_sha256 != expected_sha256:
+                raise EvidenceIntegrityError(
+                    f"SHA-256 mismatch for {storage_ref}: expected "
+                    f"{expected_sha256}, got {actual_sha256}"
+                )
+        try:
+            target_path.unlink()
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(
+                f"Evidence artifact not found: {storage_ref}"
+            ) from exc
+
     def read_bytes(self, storage_ref: str, expected_sha256: str | None = None) -> bytes:
         """Read stored evidence and optionally verify its SHA-256 integrity."""
         target_path = self._resolve_ref(storage_ref)

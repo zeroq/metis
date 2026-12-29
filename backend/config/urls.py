@@ -50,6 +50,18 @@ evidence_detail = EvidenceViewSet.as_view({"get": "retrieve"})
 evidence_verify = EvidenceViewSet.as_view({"get": "verify"})
 evidence_content = EvidenceViewSet.as_view({"get": "content"})
 evidence_derive = EvidenceViewSet.as_view({"post": "derive"})
+evidence_findings = EvidenceViewSet.as_view({"get": "findings"})
+evidence_review_finding = EvidenceViewSet.as_view({"post": "review_finding"})
+evidence_redact = EvidenceViewSet.as_view({"post": "redact"})
+evidence_review = EvidenceViewSet.as_view({"post": "review"})
+evidence_rescan = EvidenceViewSet.as_view({"post": "rescan"})
+evidence_purge = EvidenceViewSet.as_view({"post": "purge"})
+evidence_retention = EvidenceViewSet.as_view({"get": "retention"})
+evidence_retention_run = EvidenceViewSet.as_view({"post": "retention_run"})
+evidence_legal_hold = EvidenceViewSet.as_view({"post": "legal_hold"})
+evidence_legal_holds = EvidenceViewSet.as_view({"get": "legal_holds", "post": "legal_holds"})
+evidence_release_legal_hold = EvidenceViewSet.as_view({"post": "release_legal_hold"})
+evidence_purge_requests = EvidenceViewSet.as_view({"get": "purge_requests"})
 target_list = TargetViewSet.as_view({"get": "list", "post": "create"})
 target_detail = TargetViewSet.as_view(
     {"get": "retrieve", "put": "update", "patch": "partial_update"}
@@ -186,9 +198,69 @@ urlpatterns = [
         name="engagement-evidence-derive",
     ),
     path(
+        "api/engagements/<slug:engagement_slug>/evidence/findings/",
+        evidence_findings,
+        name="engagement-evidence-findings",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/findings/<uuid:finding_id>/review/",
+        evidence_review_finding,
+        name="engagement-evidence-finding-review",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/retention/",
+        evidence_retention,
+        name="engagement-evidence-retention",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/retention/run/",
+        evidence_retention_run,
+        name="engagement-evidence-retention-run",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/legal-holds/",
+        evidence_legal_holds,
+        name="engagement-evidence-legal-holds",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/legal-holds/<uuid:hold_id>/release/",
+        evidence_release_legal_hold,
+        name="engagement-evidence-legal-hold-release",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/purge-requests/",
+        evidence_purge_requests,
+        name="engagement-evidence-purge-requests",
+    ),
+    path(
         "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/",
         evidence_detail,
         name="engagement-evidence-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/redact/",
+        evidence_redact,
+        name="engagement-evidence-redact",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/review/",
+        evidence_review,
+        name="engagement-evidence-review",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/rescan/",
+        evidence_rescan,
+        name="engagement-evidence-rescan",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/purge/",
+        evidence_purge,
+        name="engagement-evidence-purge",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/legal-hold/",
+        evidence_legal_hold,
+        name="engagement-evidence-legal-hold",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/evidence/<uuid:pk>/verify/",

@@ -234,7 +234,14 @@ see it. Mutations also require the appropriate engagement capability.
 | `/api/engagements/<slug>/evidence/<uuid>/` | GET | Evidence metadata |
 | `/api/engagements/<slug>/evidence/derive/` | POST | Create derived/redacted artifact |
 | `/api/engagements/<slug>/evidence/<uuid>/verify/` | GET | Integrity verification |
-| `/api/engagements/<slug>/evidence/<uuid>/content/` | GET | Verified content download |
+| `/api/engagements/<slug>/evidence/<uuid>/content/` | GET | Verified content download (redacted derivative/dynamic redaction by default; `?original=true&reason=...` requires approver permission and is audited) |
+| `/api/engagements/<slug>/evidence/<uuid>/redact/` | POST | Create redacted derivative with lineage and integrity metadata |
+| `/api/engagements/<slug>/evidence/<uuid>/rescan/`, `.../review/` | POST | Rescan sensitive data or review flagged scan findings |
+| `/api/engagements/<slug>/evidence/findings/`, `.../findings/<uuid>/review/` | GET, POST | List and review sensitive-data scan findings (masked previews only) |
+| `/api/engagements/<slug>/evidence/<uuid>/purge/` | POST | Request/execute approval-gated controlled purge; fails closed on legal hold or integrity anomaly |
+| `/api/engagements/<slug>/evidence/retention/`, `.../retention/run/` | GET, POST | Retention summary and controlled batch purge |
+| `/api/engagements/<slug>/evidence/legal-holds/`, `.../legal-holds/<id>/release/` | GET, POST | Place/list/release artifact or engagement legal holds |
+| `/api/engagements/<slug>/evidence/purge-requests/` | GET | Purge request/job status history |
 | `/api/engagements/<slug>/events/` | GET | Paginated durable events; `?after=<event uuid>` returns newer events ascending for reconnect recovery |
 | `/api/engagements/<slug>/events/<uuid>/` | GET | Event detail |
 | `/api/engagements/<slug>/tasks/` | GET, POST | List (`?status=`) and create tasks |
@@ -262,6 +269,34 @@ and engagement lifecycle changes append `EngagementAuditEvent` rows and commit
 `engagements/<slug>/engagement.yaml` through `GitStoreService`. Task and
 evidence changes append audit rows and durable outbox `Event` rows in the same
 transaction.
+
+### Evidence redaction, retention, and safe export (#55)
+
+- `Engagement.evidence_policy` is validated on create/update and stored in the
+  Git engagement document: `scan_on_capture`, `require_redaction_by_default`,
+  `purge_requires_approval`, `retention_days_by_classification` (defaults
+  365/365/180/90 days for PUBLIC/INTERNAL/SENSITIVE/RESTRICTED),
+  `pii_patterns` (`EMAIL`, `PHONE`, `SSN`, `CREDIT_CARD`, `IPV4`), and
+  `custom_patterns` (`name`, `pattern`, optional `case_insensitive`).
+- Captures are scanned for secrets and PII; only masked previews and match
+  hashes are stored on `EvidenceScanFinding`. Flagged artifacts appear in the
+  review queue (`?requires_review=true`). Originals stay immutable; redacted
+  derivatives are separate `EvidenceArtifact` rows with `derived_from`, source
+  digest, derivation reason, matched rules, and their own SHA-256.
+- Content previews/downloads default to a verified redacted derivative or
+  in-memory dynamic redaction when policy requires it. Original access requires
+  approver permission plus an explicit reason and is audited. Purged artifacts
+  return `410 Gone`.
+- Legal holds block purge until explicitly released. Purge verifies integrity
+  and manifest consistency before deleting bytes, records
+  `EvidencePurgeRequest`/`EvidencePurgeJob` rows plus audit/outbox events, and
+  fails closed on anomalies. Approval-gated purges create an action-bound
+  `EVIDENCE_PURGE` approval bound to the artifact SHA-256; denial leaves bytes
+  untouched.
+- Report generation excludes restricted, flagged/unreviewed, or unredacted
+  original evidence from embedded report metadata. Export of a released report
+  with unsafe evidence is blocked with `409` until an explicit action-bound
+  `REPORT_EXPORT_OVERRIDE` approval is granted; override usage is audited.
 
 ### Events, WebSockets, and tasks
 

@@ -8,6 +8,10 @@ import type {
   Engagement,
   EvidenceArtifact,
   EvidenceCreateInput,
+  EvidenceLegalHold,
+  EvidencePurgeRequest,
+  EvidenceRetentionSummary,
+  EvidenceScanFinding,
   Endpoint,
   EndpointCreateInput,
   EvidenceVerification,
@@ -207,6 +211,9 @@ export const metisApi = {
       target_id?: string;
       classification?: string;
       capture_source?: string;
+      redaction_status?: string;
+      scan_status?: string;
+      requires_review?: boolean;
     } = {},
   ) =>
     apiRequest<PaginatedResponse<EvidenceArtifact>>(
@@ -235,16 +242,103 @@ export const metisApi = {
       `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/verify/`,
     ),
 
-  getEvidenceContent: (slug: string, evidenceId: string) =>
+  getEvidenceContent: (
+    slug: string,
+    evidenceId: string,
+    options: { original?: boolean; reason?: string } = {},
+  ) =>
     apiRequest<string>(
-      `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/content/`,
+      `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/content/${buildQuery(options)}`,
       { responseType: "text" },
     ),
 
-  downloadEvidenceContent: (slug: string, evidenceId: string) =>
+  downloadEvidenceContent: (
+    slug: string,
+    evidenceId: string,
+    options: { original?: boolean; reason?: string } = {},
+  ) =>
     apiRequest<Blob>(
-      `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/content/`,
+      `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/content/${buildQuery(options)}`,
       { responseType: "blob" },
+    ),
+
+  redactEvidence: (slug: string, evidenceId: string, derivationReason = "") =>
+    apiRequest<EvidenceArtifact>(
+      `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/redact/`,
+      { method: "POST", body: { derivation_reason: derivationReason } },
+    ),
+
+  reviewEvidence: (
+    slug: string,
+    evidenceId: string,
+    input: { decision: string; rationale?: string },
+  ) =>
+    apiRequest<EvidenceArtifact>(
+      `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/review/`,
+      { method: "POST", body: input },
+    ),
+
+  listEvidenceFindings: (
+    slug: string,
+    options: { status?: string; category?: string; artifact_id?: string; open?: boolean } = {},
+  ) =>
+    apiRequest<EvidenceScanFinding[]>(
+      `${engagementPath(slug)}/evidence/findings/${buildQuery(options)}`,
+    ),
+
+  reviewEvidenceFinding: (
+    slug: string,
+    findingId: string,
+    input: { decision: string; rationale?: string },
+  ) =>
+    apiRequest<EvidenceScanFinding>(
+      `${engagementPath(slug)}/evidence/findings/${encodeURIComponent(findingId)}/review/`,
+      { method: "POST", body: input },
+    ),
+
+  purgeEvidence: (slug: string, evidenceId: string, input: { reason?: string; force?: boolean } = {}) =>
+    apiRequest<{
+      artifact?: EvidenceArtifact;
+      purge_request?: EvidencePurgeRequest;
+      detail?: string;
+      approval_id?: string;
+      approval_status?: string;
+      action_type?: string;
+      expires_at?: string;
+    }>(
+      `${engagementPath(slug)}/evidence/${encodeURIComponent(evidenceId)}/purge/`,
+      { method: "POST", body: input },
+    ),
+
+  getEvidenceRetention: (slug: string) =>
+    apiRequest<EvidenceRetentionSummary>(
+      `${engagementPath(slug)}/evidence/retention/`,
+    ),
+
+  runEvidenceRetention: (slug: string, dryRun = false) =>
+    apiRequest<EvidenceRetentionSummary>(
+      `${engagementPath(slug)}/evidence/retention/run/`,
+      { method: "POST", body: { dry_run: dryRun } },
+    ),
+
+  listEvidenceLegalHolds: (slug: string) =>
+    apiRequest<EvidenceLegalHold[]>(
+      `${engagementPath(slug)}/evidence/legal-holds/`,
+    ),
+
+  placeEvidenceLegalHold: (
+    slug: string,
+    input: { artifact_id?: string; reason: string; reference?: string },
+  ) =>
+    apiRequest<EvidenceLegalHold>(
+      `${engagementPath(slug)}/evidence/legal-holds/`,
+      { method: "POST", body: input },
+    ),
+
+  releaseEvidenceLegalHold: (slug: string, holdId: string, reason = "") =>
+    apiRequest<EvidenceLegalHold>(
+      `${engagementPath(slug)}/evidence/legal-holds/${encodeURIComponent(holdId)}/release/`,
+      { method: "POST", body: { reason } },
     ),
 
   listTargets: (slug: string) =>

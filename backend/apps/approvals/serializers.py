@@ -85,6 +85,12 @@ class ApprovalRequestCreateSerializer(serializers.Serializer):
     report_id = serializers.CharField(
         max_length=64, required=False, allow_blank=True, default=""
     )
+    artifact_id = serializers.CharField(
+        max_length=64, required=False, allow_blank=True, default=""
+    )
+    artifact_sha256 = serializers.CharField(
+        max_length=64, required=False, allow_blank=True, default=""
+    )
     reason = serializers.CharField(
         max_length=500, required=False, allow_blank=True, default=""
     )

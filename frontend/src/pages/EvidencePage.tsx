@@ -14,6 +14,10 @@ import { PageHeader, StatusBadge } from "../components/ui/StatusBadge";
 import {
   useCreateEvidence,
   useEvidence,
+  usePlaceEvidenceLegalHold,
+  usePurgeEvidence,
+  useRedactEvidence,
+  useReviewEvidence,
   useTargets,
   useVerifyEvidence,
 } from "../hooks/useMetisQueries";
@@ -46,12 +50,18 @@ export function EvidencePage() {
   const targetsQuery = useTargets(slug);
   const [filterTarget, setFilterTarget] = useState("");
   const [filterClassification, setFilterClassification] = useState("");
+  const [filterNeedsReview, setFilterNeedsReview] = useState(false);
   const evidenceQuery = useEvidence(slug, {
     target_id: filterTarget || undefined,
     classification: filterClassification || undefined,
+    requires_review: filterNeedsReview ? true : undefined,
   });
   const verifyEvidence = useVerifyEvidence(slug);
   const createEvidence = useCreateEvidence(slug);
+  const redactEvidence = useRedactEvidence(slug);
+  const reviewEvidence = useReviewEvidence(slug);
+  const purgeEvidence = usePurgeEvidence(slug);
+  const placeLegalHold = usePlaceEvidenceLegalHold(slug);
 
   const [text, setText] = useState("");
   const [artifactType, setArtifactType] =
@@ -62,6 +72,10 @@ export function EvidencePage() {
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [verification, setVerification] = useState<Record<string, string>>({});
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [workflowMessage, setWorkflowMessage] = useState<string | null>(null);
+  const [purgeReason, setPurgeReason] = useState("Retention period elapsed.");
+  const [holdReason, setHoldReason] = useState("Evidence preservation hold");
+  const [originalReason, setOriginalReason] = useState("");
   const [viewingArtifact, setViewingArtifact] =
     useState<EvidenceArtifact | null>(null);
 
@@ -109,6 +123,88 @@ export function EvidencePage() {
         ...previous,
         [evidenceId]: getErrorMessage(error),
       }));
+    }
+  }
+
+  async function handleRedact(evidenceId: string) {
+    setWorkflowMessage(null);
+    try {
+      const derivative = await redactEvidence.mutateAsync({
+        evidenceId,
+        reason: "Generated redacted derivative from evidence browser.",
+      });
+      setWorkflowMessage(`Created redacted derivative ${derivative.id}.`);
+    } catch (error) {
+      setWorkflowMessage(getErrorMessage(error));
+    }
+  }
+
+  async function handleReview(evidenceId: string) {
+    setWorkflowMessage(null);
+    try {
+      await reviewEvidence.mutateAsync({
+        evidenceId,
+        input: {
+          decision: "ACKNOWLEDGED",
+          rationale: "Reviewed in evidence browser.",
+        },
+      });
+      setWorkflowMessage("Sensitive-data findings acknowledged.");
+    } catch (error) {
+      setWorkflowMessage(getErrorMessage(error));
+    }
+  }
+
+  async function handleLegalHold(evidenceId: string) {
+    setWorkflowMessage(null);
+    try {
+      const hold = await placeLegalHold.mutateAsync({
+        artifact_id: evidenceId,
+        reason: holdReason.trim() || "Evidence preservation hold",
+      });
+      setWorkflowMessage(`Legal hold ${hold.id} placed; purge is blocked.`);
+    } catch (error) {
+      setWorkflowMessage(getErrorMessage(error));
+    }
+  }
+
+  async function handlePurge(evidenceId: string) {
+    setWorkflowMessage(null);
+    try {
+      const result = await purgeEvidence.mutateAsync({
+        evidenceId,
+        input: { reason: purgeReason.trim() || "Retention period elapsed." },
+      });
+      setWorkflowMessage(
+        result.approval_id
+          ? `Purge requires approval ${result.approval_id}.`
+          : "Evidence purged after integrity verification.",
+      );
+    } catch (error) {
+      setWorkflowMessage(getErrorMessage(error));
+    }
+  }
+
+  async function handleOriginalAccess(evidenceId: string, filename: string) {
+    setWorkflowMessage(null);
+    if (!originalReason.trim()) {
+      setWorkflowMessage("Enter a reason before accessing original evidence.");
+      return;
+    }
+    try {
+      const blob = await metisApi.downloadEvidenceContent(slug, evidenceId, {
+        original: true,
+        reason: originalReason.trim(),
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setWorkflowMessage("Original evidence access recorded in the audit trail.");
+    } catch (error) {
+      setWorkflowMessage(getErrorMessage(error));
     }
   }
 
@@ -301,9 +397,68 @@ export function EvidencePage() {
               </select>
             </div>
           </div>
+          <div className="mt-3 space-y-2">
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={filterNeedsReview}
+                onChange={(event) => setFilterNeedsReview(event.target.checked)}
+              />
+              Needs sensitive-data review
+            </label>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="evidence-hold-reason"
+                  className="mb-1 block text-xs font-medium text-slate-600"
+                >
+                  Legal hold reason
+                </label>
+                <input
+                  id="evidence-hold-reason"
+                  value={holdReason}
+                  onChange={(event) => setHoldReason(event.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="evidence-purge-reason"
+                  className="mb-1 block text-xs font-medium text-slate-600"
+                >
+                  Purge reason
+                </label>
+                <input
+                  id="evidence-purge-reason"
+                  value={purgeReason}
+                  onChange={(event) => setPurgeReason(event.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="evidence-original-reason"
+                  className="mb-1 block text-xs font-medium text-slate-600"
+                >
+                  Original access reason
+                </label>
+                <input
+                  id="evidence-original-reason"
+                  value={originalReason}
+                  onChange={(event) => setOriginalReason(event.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs"
+                />
+              </div>
+            </div>
+          </div>
           {downloadError && (
             <div className="mt-3">
               <InlineAlert message={downloadError} />
+            </div>
+          )}
+          {workflowMessage && (
+            <div className="mt-3">
+              <InlineAlert message={workflowMessage} />
             </div>
           )}
         </Card>
@@ -363,6 +518,18 @@ export function EvidencePage() {
                     <StatusBadge value={artifact.classification} />
                     <StatusBadge value={artifact.redaction_status} />
                     <StatusBadge value={artifact.capture_source} />
+                    {artifact.scan_status && (
+                      <StatusBadge value={artifact.scan_status} />
+                    )}
+                    {artifact.requires_review && (
+                      <StatusBadge value="NEEDS_REVIEW" />
+                    )}
+                    {artifact.legal_hold && (
+                      <StatusBadge value="LEGAL_HOLD" />
+                    )}
+                    {artifact.purged_at && (
+                      <StatusBadge value="PURGED" />
+                    )}
                   </div>
                   <p className="mt-1 text-xs text-slate-500">
                     {artifact.media_type} · {artifact.size_bytes} bytes · sha256{" "}
@@ -382,6 +549,12 @@ export function EvidencePage() {
                       : ""}
                     {artifact.agent_run_id
                       ? ` · agent run ${artifact.agent_run_id}`
+                      : ""}
+                    {artifact.retention_expires_at
+                      ? ` · retention until ${formatDateTime(artifact.retention_expires_at)}`
+                      : ""}
+                    {artifact.export_safe === false
+                      ? " · export blocked pending safe-export review"
                       : ""}
                   </p>
                   {verification[artifact.id] && (
@@ -413,6 +586,55 @@ export function EvidencePage() {
                       }
                     >
                       Download
+                    </Button>
+                    {!artifact.purged_at &&
+                      (artifact.redaction_status === "ORIGINAL" ||
+                        artifact.redaction_status === "PENDING") && (
+                        <Button
+                          variant="secondary"
+                          onClick={() => void handleRedact(artifact.id)}
+                          disabled={redactEvidence.isPending}
+                        >
+                          Create redacted derivative
+                        </Button>
+                      )}
+                    {!artifact.purged_at && artifact.requires_review && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => void handleReview(artifact.id)}
+                        disabled={reviewEvidence.isPending}
+                      >
+                        Acknowledge findings
+                      </Button>
+                    )}
+                    {!artifact.purged_at && !artifact.legal_hold && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => void handleLegalHold(artifact.id)}
+                        disabled={placeLegalHold.isPending}
+                      >
+                        Place legal hold
+                      </Button>
+                    )}
+                    {!artifact.purged_at && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => void handlePurge(artifact.id)}
+                        disabled={purgeEvidence.isPending}
+                      >
+                        Request purge
+                      </Button>
+                    )}
+                    <Button
+                      variant="secondary"
+                      onClick={() =>
+                        void handleOriginalAccess(
+                          artifact.id,
+                          `${artifact.id}.original.bin`,
+                        )
+                      }
+                    >
+                      Access original
                     </Button>
                   </div>
                 </li>

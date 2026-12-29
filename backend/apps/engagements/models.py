@@ -45,6 +45,23 @@ def default_model_policy() -> dict:
     return {}
 
 
+def default_evidence_policy() -> dict:
+    """Policy-driven evidence scanning, redaction, retention, and purge (#55)."""
+    return {
+        "scan_on_capture": True,
+        "require_redaction_by_default": True,
+        "purge_requires_approval": True,
+        "retention_days_by_classification": {
+            "PUBLIC": 365,
+            "INTERNAL": 365,
+            "SENSITIVE": 180,
+            "RESTRICTED": 90,
+        },
+        "pii_patterns": ["EMAIL", "SSN", "CREDIT_CARD", "PHONE"],
+        "custom_patterns": [],
+    }
+
+
 class Engagement(models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -71,6 +88,8 @@ class Engagement(models.Model):
     autonomy_policy = models.JSONField(default=default_autonomy_policy, blank=True)
     # Explicit per-engagement provider/model routing and model policy (#28).
     model_policy = models.JSONField(default=default_model_policy, blank=True)
+    # Evidence scanning, redaction, retention, legal hold, and purge policy (#55).
+    evidence_policy = models.JSONField(default=default_evidence_policy, blank=True)
     git_commit_hash = models.CharField(max_length=40, blank=True)
 
     created_by = models.ForeignKey(
@@ -360,6 +379,16 @@ class EngagementAuditEvent(models.Model):
         TASK_INTERRUPTED = "TASK_INTERRUPTED", "Task interrupted"
         EVIDENCE_CAPTURED = "EVIDENCE_CAPTURED", "Evidence captured"
         EVIDENCE_DERIVED = "EVIDENCE_DERIVED", "Evidence derived"
+        EVIDENCE_REDACTED = "EVIDENCE_REDACTED", "Evidence redacted"
+        EVIDENCE_REVIEWED = "EVIDENCE_REVIEWED", "Evidence sensitivity reviewed"
+        EVIDENCE_ORIGINAL_ACCESSED = "EVIDENCE_ORIGINAL_ACCESSED", "Original evidence accessed"
+        EVIDENCE_LEGAL_HOLD_PLACED = "EVIDENCE_LEGAL_HOLD_PLACED", "Evidence legal hold placed"
+        EVIDENCE_LEGAL_HOLD_RELEASED = "EVIDENCE_LEGAL_HOLD_RELEASED", "Evidence legal hold released"
+        EVIDENCE_PURGE_REQUESTED = "EVIDENCE_PURGE_REQUESTED", "Evidence purge requested"
+        EVIDENCE_PURGED = "EVIDENCE_PURGED", "Evidence purged"
+        EVIDENCE_PURGE_FAILED = "EVIDENCE_PURGE_FAILED", "Evidence purge failed closed"
+        EVIDENCE_PURGE_CANCELLED = "EVIDENCE_PURGE_CANCELLED", "Evidence purge cancelled"
+        REPORT_EXPORT_OVERRIDE_USED = "REPORT_EXPORT_OVERRIDE_USED", "Restricted report export override used"
         TARGET_DISCOVERED = "TARGET_DISCOVERED", "Target discovered"
         TARGET_UPDATED = "TARGET_UPDATED", "Target updated"
         ENDPOINT_DISCOVERED = "ENDPOINT_DISCOVERED", "Endpoint discovered"

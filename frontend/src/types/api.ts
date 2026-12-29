@@ -62,6 +62,19 @@ export interface AutonomyPolicy {
   attention_ttl_seconds?: number;
 }
 
+export interface EvidencePolicy {
+  scan_on_capture?: boolean;
+  require_redaction_by_default?: boolean;
+  purge_requires_approval?: boolean;
+  retention_days_by_classification?: Partial<Record<Classification, number>>;
+  pii_patterns?: Array<"EMAIL" | "PHONE" | "SSN" | "CREDIT_CARD" | "IPV4">;
+  custom_patterns?: Array<{
+    name: string;
+    pattern: string;
+    case_insensitive?: boolean;
+  }>;
+}
+
 export interface Engagement {
   id: string;
   slug: string;
@@ -72,6 +85,7 @@ export interface Engagement {
   execution_policy: ExecutionPolicy;
   autonomy_policy: AutonomyPolicy;
   model_policy: ModelPolicy;
+  evidence_policy?: EvidencePolicy;
   git_commit_hash: string;
   created_by: string;
   created_at: string;
@@ -87,6 +101,7 @@ export interface CreateEngagementInput {
   execution_policy?: ExecutionPolicy;
   autonomy_policy?: AutonomyPolicy;
   model_policy?: ModelPolicy;
+  evidence_policy?: EvidencePolicy;
 }
 
 export type UpdateEngagementInput = Partial<
@@ -99,6 +114,7 @@ export type UpdateEngagementInput = Partial<
     | "execution_policy"
     | "autonomy_policy"
     | "model_policy"
+    | "evidence_policy"
   >
 >;
 
@@ -197,6 +213,86 @@ export type RedactionStatus =
 
 export type CaptureSource = "HUMAN" | "TOOL" | "AGENT" | "SYSTEM";
 
+export type EvidenceScanStatus = "NOT_SCANNED" | "CLEAN" | "FLAGGED";
+
+export interface EvidenceScanFinding {
+  id: string;
+  artifact: string;
+  category: "SECRET" | "PII" | "CUSTOM";
+  rule_name: string;
+  severity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  status: "OPEN" | "ACKNOWLEDGED" | "REDACTED" | "FALSE_POSITIVE" | "ACCEPTED" | "RESOLVED";
+  preview: string;
+  match_sha256: string;
+  suggested_replacement: string;
+  line_number: number | null;
+  review_note: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvidenceLegalHold {
+  id: string;
+  engagement: string;
+  artifact: string | null;
+  reason: string;
+  reference: string;
+  active: boolean;
+  placed_by: string | null;
+  placed_by_name: string;
+  placed_at: string;
+  released_by: string | null;
+  released_by_name: string;
+  released_at: string | null;
+  release_reason: string;
+}
+
+export interface EvidencePurgeRequest {
+  id: string;
+  engagement: string;
+  artifact: string;
+  status:
+    | "PENDING_APPROVAL"
+    | "APPROVED"
+    | "DENIED"
+    | "RUNNING"
+    | "COMPLETED"
+    | "FAILED"
+    | "CANCELLED";
+  reason: string;
+  requested_by: string | null;
+  requested_by_name: string;
+  approval_id: string | null;
+  artifact_sha256: string;
+  failure_reason: string;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface EvidenceRetentionSummary {
+  engagement_id: string;
+  policy: {
+    retention_days_by_classification: Partial<Record<Classification, number>>;
+    purge_requires_approval: boolean;
+  };
+  checked_at: string;
+  expired_count: number;
+  legal_hold_blocked_count: number;
+  expired_artifact_ids: string[];
+  legal_hold_blocked_artifact_ids: string[];
+  dry_run?: boolean;
+  results?: Array<{
+    artifact_id: string;
+    action: string;
+    reason?: string;
+    purge_request_id?: string;
+    approval_id?: string;
+  }>;
+}
+
 export interface EvidenceArtifact {
   id: string;
   artifact_type: ArtifactType;
@@ -207,6 +303,16 @@ export interface EvidenceArtifact {
   classification: Classification;
   redaction_status: RedactionStatus;
   provenance: Record<string, unknown>;
+  scan_status?: EvidenceScanStatus;
+  requires_review?: boolean;
+  purged_at?: string | null;
+  purged_by_name?: string;
+  purge_reason?: string;
+  scan_findings?: EvidenceScanFinding[];
+  open_finding_count?: number;
+  legal_hold?: boolean;
+  retention_expires_at?: string | null;
+  export_safe?: boolean;
   captured_by: string | null;
   capture_source: CaptureSource;
   tool_invocation: string | null;

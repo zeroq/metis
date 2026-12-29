@@ -197,6 +197,39 @@ class ReportViewSet(viewsets.GenericViewSet):
                 },
                 status=status.HTTP_409_CONFLICT,
             )
+        safe_export, unsafe_items = services.report_export_safety(report)
+        override_approval = None
+        if not safe_export:
+            override_approval = approval_services.ensure_report_export_override_approval(
+                engagement=self.engagement,
+                report=report,
+                actor=request.user,
+                rationale=(
+                    "Report export requested for report containing restricted or "
+                    "unredacted evidence: "
+                    + ", ".join(
+                        f"{item.get('id')} ({item.get('reason')})"
+                        for item in unsafe_items
+                    )
+                ),
+            )
+            from apps.approvals.models import ApprovalRequest
+
+            if override_approval.status != ApprovalRequest.Status.APPROVED:
+                return JsonResponse(
+                    {
+                        "detail": (
+                            "Safe-export check blocked report export: restricted or "
+                            "unredacted evidence requires explicit human authorization."
+                        ),
+                        "approval_id": str(override_approval.id),
+                        "approval_status": override_approval.status,
+                        "action_type": override_approval.action_type,
+                        "expires_at": override_approval.expires_at.isoformat(),
+                        "unsafe_evidence": unsafe_items,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
         export_format = request.query_params.get("format", "markdown").lower()
         if export_format not in ("markdown", "json", "html", "pdf"):
             return JsonResponse(
@@ -243,6 +276,7 @@ class ReportViewSet(viewsets.GenericViewSet):
         response = HttpResponse(content_bytes, content_type=content_type)
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
         response["X-Content-SHA256"] = actual_hash
+        correlation_id = str(uuid.uuid4())
         record_audit_event(
             engagement=self.engagement,
             actor=request.user,
@@ -255,8 +289,31 @@ class ReportViewSet(viewsets.GenericViewSet):
                 "format": export_format,
                 "sha256": actual_hash,
                 "git_commit_hash": report.git_commit_hash,
+                "export_override_approval_id": (
+                    str(override_approval.id) if override_approval is not None else None
+                ),
+                "unsafe_evidence_count": len(unsafe_items),
             },
             rationale="Exported a verified released report artifact.",
-            correlation_id=str(uuid.uuid4()),
+            correlation_id=correlation_id,
         )
+        if override_approval is not None:
+            record_audit_event(
+                engagement=self.engagement,
+                actor=request.user,
+                action=EngagementAuditEvent.Action.REPORT_EXPORT_OVERRIDE_USED,
+                target_type="report",
+                target_id=str(report.id),
+                summary=(
+                    f"Restricted-evidence export override used for report {report.id}."
+                ),
+                details={
+                    "report_id": str(report.id),
+                    "format": export_format,
+                    "approval_id": str(override_approval.id),
+                    "unsafe_evidence": unsafe_items,
+                },
+                rationale="Exported report after explicit authorized override approval.",
+                correlation_id=correlation_id,
+            )
         return response

@@ -28,6 +28,7 @@ from apps.accounts.permissions import (
 from apps.engagements.audit import record_audit_event
 from apps.engagements.models import EngagementAuditEvent
 from apps.events.services import record_event
+from apps.evidence import services as evidence_services
 from apps.evidence.models import EvidenceArtifact
 from apps.findings.models import Finding
 from apps.gitstore.service import GitStoreService
@@ -97,7 +98,9 @@ def _evidence_provenance(evidence: EvidenceArtifact) -> dict:
     }
 
 
-def _collect_source(engagement) -> tuple[list[dict], list[dict], str]:
+def _collect_source(
+    engagement,
+) -> tuple[list[dict], list[dict], str, list[dict]]:
     findings = list(
         engagement.findings.filter(status=Finding.Status.CONFIRMED)
         .select_related("target", "endpoint", "reviewed_by")
@@ -107,25 +110,74 @@ def _collect_source(engagement) -> tuple[list[dict], list[dict], str]:
     finding_ids = [finding.id for finding in findings]
     evidence = list(
         EvidenceArtifact.objects.filter(
-            engagement=engagement, finding_id__in=finding_ids
+            engagement=engagement,
+            finding_id__in=finding_ids,
+            purged_at__isnull=True,
         )
         .select_related("captured_by", "tool_invocation")
         .order_by("id")
     )
     finding_items = [_finding_provenance(finding) for finding in findings]
-    evidence_items = [_evidence_provenance(item) for item in evidence]
+    evidence_items: list[dict] = []
+    excluded_evidence: list[dict] = []
+    for item in evidence:
+        safe, reason = evidence_services.artifact_export_safe(item)
+        if safe:
+            evidence_items.append(_evidence_provenance(item))
+        else:
+            # Never embed restricted/unredacted metadata in report artifacts
+            # until an explicit export override is approved (#55).
+            excluded_evidence.append({"id": str(item.id), "reason": reason})
     source_payload = {
         "engagement_id": str(engagement.id),
         "engagement_slug": engagement.slug,
         "findings": finding_items,
         "evidence": evidence_items,
+        "excluded_unsafe_evidence": excluded_evidence,
     }
     source_hash = hashlib.sha256(
         json.dumps(source_payload, sort_keys=True, separators=(",", ":"), default=str).encode(
             "utf-8"
         )
     ).hexdigest()
-    return finding_items, evidence_items, source_hash
+    return finding_items, evidence_items, source_hash, excluded_evidence
+
+
+def report_export_safety(report: Report) -> tuple[bool, list[dict]]:
+    """Return (safe, unsafe_items) for a report snapshot against current policy."""
+    metadata = report.metadata or {}
+    unsafe: list[dict] = list(metadata.get("excluded_unsafe_evidence") or [])
+    evidence_items = list(metadata.get("evidence") or [])
+    evidence_ids = [item.get("id") for item in evidence_items if item.get("id")]
+    current = {
+        str(artifact.id): artifact
+        for artifact in EvidenceArtifact.objects.filter(
+            engagement=report.engagement, id__in=evidence_ids
+        ).select_related("engagement")
+    }
+    policy = evidence_services.evidence_policy_for(report.engagement)
+    requires_redaction = bool(policy.get("require_redaction_by_default", True))
+    for item in evidence_items:
+        item_id = str(item.get("id"))
+        classification = item.get("classification")
+        redaction_status = item.get("redaction_status")
+        if classification == EvidenceArtifact.Classification.RESTRICTED:
+            unsafe.append({"id": item_id, "reason": "restricted classification"})
+        elif requires_redaction and redaction_status in (
+            EvidenceArtifact.RedactionStatus.ORIGINAL,
+            EvidenceArtifact.RedactionStatus.PENDING,
+        ):
+            unsafe.append({"id": item_id, "reason": "unredacted original"})
+        artifact = current.get(item_id)
+        if artifact is not None:
+            safe, reason = evidence_services.artifact_export_safe(artifact)
+            if not safe:
+                unsafe.append({"id": item_id, "reason": reason})
+    # Deduplicate by id/reason.
+    deduped: dict[tuple[str, str], dict] = {}
+    for item in unsafe:
+        deduped[(str(item.get("id") or ""), str(item.get("reason") or ""))] = item
+    return (len(deduped) == 0), list(deduped.values())
 
 
 def _render_findings(findings: list[dict]) -> str:
@@ -459,7 +511,7 @@ def _generate_report_snapshot(
     regenerated_from: Report | None = None,
 ) -> Report:
     template_data, template_provenance = _load_report_template(git_service, template)
-    finding_items, evidence_items, source_hash = _collect_source(engagement)
+    finding_items, evidence_items, source_hash, excluded_evidence = _collect_source(engagement)
 
     report_id = uuid.uuid4()
     now = timezone.now()
@@ -486,6 +538,7 @@ def _generate_report_snapshot(
         "source_hash": source_hash,
         "finding_count": len(finding_items),
         "evidence_count": len(evidence_items),
+        "excluded_evidence_count": len(excluded_evidence),
         "findings": finding_items,
         "evidence": evidence_items,
         "report_path": report_path,
@@ -563,6 +616,7 @@ def _generate_report_snapshot(
 
     metadata = {
         **base_metadata,
+        "excluded_unsafe_evidence": excluded_evidence,
         "manifest_sha256": manifest_sha256,
         "report_sha256": report_md_sha256,
         "html_sha256": html_sha256,
@@ -621,6 +675,7 @@ def _generate_report_snapshot(
                 "template_path": template_provenance["path"],
                 "finding_count": len(finding_items),
                 "evidence_count": len(evidence_items),
+                "excluded_evidence_count": len(excluded_evidence),
                 "source_hash": source_hash,
                 "sha256": report_md_sha256,
                 "manifest_sha256": manifest_sha256,
@@ -653,6 +708,7 @@ def _generate_report_snapshot(
                 "template_version": template_provenance["version"],
                 "finding_count": len(finding_items),
                 "evidence_count": len(evidence_items),
+                "excluded_evidence_count": len(excluded_evidence),
                 "source_hash": source_hash,
                 "git_commit_hash": git_result.commit_hash,
                 "regenerated_from": str(regenerated_from.id) if regenerated_from else None,
@@ -758,7 +814,7 @@ def _diff_sources(
 
 def report_source_diff(report: Report) -> dict:
     """Compare a report's snapshot against current confirmed findings/evidence."""
-    current_findings, current_evidence, current_source_hash = _collect_source(
+    current_findings, current_evidence, current_source_hash, _excluded = _collect_source(
         report.engagement
     )
     return _diff_sources(

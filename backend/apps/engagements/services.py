@@ -22,6 +22,7 @@ from .models import (
 )
 from .validators import (
     validate_autonomy_policy,
+    validate_evidence_policy,
     validate_execution_policy,
     validate_model_policy,
     validate_scope_pattern,
@@ -72,6 +73,7 @@ def build_engagement_document(
         "execution_policy": engagement.execution_policy or {},
         "autonomy_policy": engagement.autonomy_policy or {},
         "model_policy": engagement.model_policy or {},
+        "evidence_policy": engagement.evidence_policy or {},
         "created_by": _username(engagement.created_by),
         "memberships": [
             {
@@ -150,6 +152,8 @@ def create_engagement(*, actor, data: dict) -> Engagement:
         validate_autonomy_policy(data["autonomy_policy"])
     if "model_policy" in data:
         validate_model_policy(data["model_policy"])
+    if "evidence_policy" in data:
+        validate_evidence_policy(data["evidence_policy"])
 
     engagement = Engagement(
         id=uuid.uuid4(),
@@ -161,6 +165,7 @@ def create_engagement(*, actor, data: dict) -> Engagement:
         execution_policy=data.get("execution_policy") or _default_policy(),
         autonomy_policy=data.get("autonomy_policy") or _default_autonomy_policy(),
         model_policy=data.get("model_policy") or _default_model_policy(),
+        evidence_policy=data.get("evidence_policy") or _default_evidence_policy(),
         created_by=actor,
     )
     membership = EngagementMembership(engagement=engagement, user=actor, role="LEAD")
@@ -226,6 +231,12 @@ def _default_model_policy() -> dict:
     return default_model_policy()
 
 
+def _default_evidence_policy() -> dict:
+    from .models import default_evidence_policy
+
+    return default_evidence_policy()
+
+
 def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engagement:
     updates = {key: value for key, value in changes.items() if key in {
         "name",
@@ -235,6 +246,7 @@ def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engage
         "execution_policy",
         "autonomy_policy",
         "model_policy",
+        "evidence_policy",
     }}
     if "execution_policy" in updates:
         validate_execution_policy(updates["execution_policy"])
@@ -242,6 +254,8 @@ def update_engagement(*, engagement: Engagement, actor, changes: dict) -> Engage
         validate_autonomy_policy(updates["autonomy_policy"])
     if "model_policy" in updates:
         validate_model_policy(updates["model_policy"])
+    if "evidence_policy" in updates:
+        validate_evidence_policy(updates["evidence_policy"])
 
     before = {key: getattr(engagement, key) for key in updates}
     changed = {key: value for key, value in updates.items() if before[key] != value}

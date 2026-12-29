@@ -353,6 +353,219 @@ describe("Phase 4 operator workflows", () => {
     fetchMock.mockRestore();
   });
 
+  it("supports evidence review, redaction, legal hold, purge, and audited original access", async () => {
+    const redactedArtifact = {
+      ...artifact,
+      scan_status: "FLAGGED",
+      requires_review: true,
+      open_finding_count: 1,
+      legal_hold: false,
+      retention_expires_at: "2027-01-01T00:00:00Z",
+      export_safe: false,
+      scan_findings: [
+        {
+          id: "finding-secret-1",
+          artifact: artifact.id,
+          category: "SECRET",
+          rule_name: "AUTHORIZATION_HEADER",
+          severity: "CRITICAL",
+          status: "OPEN",
+          preview: "[masked:30 chars]",
+          match_sha256: "d".repeat(64),
+          suggested_replacement: "[REDACTED:AUTHORIZATION]",
+          line_number: null,
+          review_note: "",
+          reviewed_by: null,
+          reviewed_at: null,
+          created_at: "2026-12-19T10:10:00Z",
+          updated_at: "2026-12-19T10:10:00Z",
+        },
+      ],
+    };
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const requestedUrls: string[] = [];
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        requestedUrls.push(url);
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (url === "/api/engagements/acme-web/targets/") {
+          return jsonResponse(page([target]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/evidence/")) {
+          if (url.startsWith("/api/engagements/acme-web/evidence/?")) {
+            return jsonResponse(page([redactedArtifact]));
+          }
+          if (url.endsWith(`/evidence/${artifact.id}/redact/`) && method === "POST") {
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            posted.push({ url, body });
+            return jsonResponse(
+              {
+                ...redactedArtifact,
+                id: "derivative-1",
+                redaction_status: "REDACTED",
+                derived_from: artifact.id,
+                scan_status: "CLEAN",
+                requires_review: false,
+              },
+              201,
+            );
+          }
+          if (url.endsWith(`/evidence/${artifact.id}/review/`) && method === "POST") {
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            posted.push({ url, body });
+            return jsonResponse({ ...redactedArtifact, requires_review: false });
+          }
+          if (url.endsWith("/evidence/legal-holds/") && method === "POST") {
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            posted.push({ url, body });
+            return jsonResponse(
+              {
+                id: "hold-1",
+                engagement: "engagement-1",
+                artifact: artifact.id,
+                reason: body.reason,
+                reference: "",
+                active: true,
+                placed_by: "lead",
+                placed_by_name: "lead",
+                placed_at: "2026-12-19T10:15:00Z",
+                released_by: null,
+                released_by_name: "",
+                released_at: null,
+                release_reason: "",
+              },
+              201,
+            );
+          }
+          if (url.endsWith(`/evidence/${artifact.id}/purge/`) && method === "POST") {
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            posted.push({ url, body });
+            return jsonResponse({ approval_id: "approval-purge-1" });
+          }
+          if (
+            url.includes(`/evidence/${artifact.id}/content/`) &&
+            method === "GET"
+          ) {
+            return new Response(
+              url.includes("original=true") ? "raw-original-secret" : "redacted preview",
+              { status: 200, headers: { "Content-Type": "text/plain" } },
+            );
+          }
+          if (url === "/api/engagements/acme-web/evidence/" && method === "GET") {
+            return jsonResponse(page([redactedArtifact]));
+          }
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    const createObjectURL = vi.fn(() => "blob:evidence");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      value: revokeObjectURL,
+    });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    renderWithProviders(<AppRoutes />, {
+      route: "/engagements/acme-web/evidence",
+    });
+
+    expect(await screen.findByText(redactedArtifact.sha256)).toBeInTheDocument();
+    const currentItem = () =>
+      screen.getByText(redactedArtifact.sha256).closest("li") as HTMLElement;
+    expect(within(currentItem()).getByText("NEEDS_REVIEW")).toBeInTheDocument();
+    expect(within(currentItem()).getByText("FLAGGED")).toBeInTheDocument();
+    expect(screen.queryByText("raw-original-secret")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Needs sensitive-data review/i }));
+    await waitFor(() =>
+      expect(
+        requestedUrls.some((url) =>
+          url.includes("/evidence/?requires_review=true"),
+        ),
+      ).toBe(true),
+    );
+
+    await screen.findByText(redactedArtifact.sha256);
+    fireEvent.click(
+      within(currentItem()).getByRole("button", {
+        name: "Create redacted derivative",
+      }),
+    );
+    expect(
+      await screen.findByText("Created redacted derivative derivative-1."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      within(currentItem()).getByRole("button", { name: "Acknowledge findings" }),
+    );
+    expect(
+      await screen.findByText("Sensitive-data findings acknowledged."),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Legal hold reason"), {
+      target: { value: "Matter preservation hold" },
+    });
+    fireEvent.click(
+      within(currentItem()).getByRole("button", { name: "Place legal hold" }),
+    );
+    expect(
+      await screen.findByText("Legal hold hold-1 placed; purge is blocked."),
+    ).toBeInTheDocument();
+    expect(posted.find((call) => call.url.endsWith("/legal-holds/"))?.body).toMatchObject({
+      artifact_id: artifact.id,
+      reason: "Matter preservation hold",
+    });
+
+    fireEvent.change(screen.getByLabelText("Purge reason"), {
+      target: { value: "Retention elapsed for sensitive data." },
+    });
+    fireEvent.click(
+      within(currentItem()).getByRole("button", { name: "Request purge" }),
+    );
+    expect(
+      await screen.findByText("Purge requires approval approval-purge-1."),
+    ).toBeInTheDocument();
+
+    // Original access requires an explicit reason before any request is sent.
+    const requestCountBefore = requestedUrls.length;
+    fireEvent.click(
+      within(currentItem()).getByRole("button", { name: "Access original" }),
+    );
+    expect(
+      await screen.findByText("Enter a reason before accessing original evidence."),
+    ).toBeInTheDocument();
+    expect(requestedUrls.length).toBe(requestCountBefore);
+
+    fireEvent.change(screen.getByLabelText("Original access reason"), {
+      target: { value: "Incident response review" },
+    });
+    fireEvent.click(
+      within(currentItem()).getByRole("button", { name: "Access original" }),
+    );
+    expect(
+      await screen.findByText("Original evidence access recorded in the audit trail."),
+    ).toBeInTheDocument();
+    const originalRequest = requestedUrls.find((url) => url.includes("original=true"));
+    expect(originalRequest).toContain(artifact.id);
+    expect(originalRequest).toContain("reason=Incident");
+    expect(screen.queryByText("raw-original-secret")).not.toBeInTheDocument();
+
+    clickSpy.mockRestore();
+    fetchMock.mockRestore();
+  });
+
   it("names the tool that created a tool-output artifact next to its type", async () => {
     const toolArtifact = {
       ...artifact,

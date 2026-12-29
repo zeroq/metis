@@ -338,3 +338,157 @@ def validate_model_policy(policy) -> dict:
             for index, route in enumerate(fallbacks)
         ]
     return clean
+
+
+_EVIDENCE_POLICY_KEYS = {
+    "scan_on_capture",
+    "require_redaction_by_default",
+    "purge_requires_approval",
+    "retention_days_by_classification",
+    "pii_patterns",
+    "custom_patterns",
+}
+_EVIDENCE_CLASSIFICATIONS = {"PUBLIC", "INTERNAL", "SENSITIVE", "RESTRICTED"}
+_SUPPORTED_PII_PATTERNS = {"EMAIL", "PHONE", "SSN", "CREDIT_CARD", "IPV4"}
+_CUSTOM_PATTERN_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+
+
+def validate_evidence_policy(policy) -> dict:
+    """Validate engagement evidence scanning/retention policy (#55)."""
+    if not isinstance(policy, dict):
+        raise ValidationError({"evidence_policy": "Must be a JSON object."})
+    unknown = set(policy) - _EVIDENCE_POLICY_KEYS
+    if unknown:
+        raise ValidationError(
+            {"evidence_policy": f"Unknown policy keys: {sorted(unknown)}."}
+        )
+    for key in (
+        "scan_on_capture",
+        "require_redaction_by_default",
+        "purge_requires_approval",
+    ):
+        if key in policy and not isinstance(policy[key], bool):
+            raise ValidationError(
+                {"evidence_policy": f"'{key}' must be a boolean."}
+            )
+    retention = policy.get("retention_days_by_classification")
+    if retention is not None:
+        if not isinstance(retention, dict):
+            raise ValidationError(
+                {
+                    "evidence_policy": (
+                        "'retention_days_by_classification' must be an object."
+                    )
+                }
+            )
+        clean_retention = {}
+        for key, value in retention.items():
+            if key not in _EVIDENCE_CLASSIFICATIONS:
+                raise ValidationError(
+                    {
+                        "evidence_policy": (
+                            f"Unknown classification in retention policy: {key}."
+                        )
+                    }
+                )
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValidationError(
+                    {
+                        "evidence_policy": (
+                            f"Retention days for {key} must be an integer."
+                        )
+                    }
+                )
+            if not 1 <= value <= 3650:
+                raise ValidationError(
+                    {
+                        "evidence_policy": (
+                            f"Retention days for {key} must be between 1 and 3650."
+                        )
+                    }
+                )
+            clean_retention[key] = value
+    pii = policy.get("pii_patterns")
+    if pii is not None and (
+        not isinstance(pii, list)
+        or any(
+            not isinstance(item, str) or item not in _SUPPORTED_PII_PATTERNS
+            for item in pii
+        )
+    ):
+        raise ValidationError(
+            {
+                "evidence_policy": (
+                    "'pii_patterns' must be a list of supported PII patterns: "
+                    f"{sorted(_SUPPORTED_PII_PATTERNS)}."
+                )
+            }
+        )
+    custom = policy.get("custom_patterns")
+    if custom is not None:
+        if not isinstance(custom, list):
+            raise ValidationError(
+                {"evidence_policy": "'custom_patterns' must be a list."}
+            )
+        seen_names = set()
+        for index, item in enumerate(custom):
+            if not isinstance(item, dict):
+                raise ValidationError(
+                    {
+                        "evidence_policy": (
+                            f"custom_patterns[{index}] must be an object."
+                        )
+                    }
+                )
+            if set(item) - {"name", "pattern", "case_insensitive"}:
+                raise ValidationError(
+                    {
+                        "evidence_policy": (
+                            f"custom_patterns[{index}] has unknown keys."
+                        )
+                    }
+                )
+            name = item.get("name")
+            pattern = item.get("pattern")
+            if (
+                not isinstance(name, str)
+                or not _CUSTOM_PATTERN_NAME_RE.fullmatch(name)
+                or name.lower() in seen_names
+            ):
+                raise ValidationError(
+                    {
+                        "evidence_policy": (
+                            f"custom_patterns[{index}].name must be a unique short identifier."
+                        )
+                    }
+                )
+            seen_names.add(name.lower())
+            if not isinstance(pattern, str) or not 1 <= len(pattern) <= 200:
+                raise ValidationError(
+                    {
+                        "evidence_policy": (
+                            f"custom_patterns[{index}].pattern must be 1-200 characters."
+                        )
+                    }
+                )
+            if "case_insensitive" in item and not isinstance(
+                item["case_insensitive"], bool
+            ):
+                raise ValidationError(
+                    {
+                        "evidence_policy": (
+                            f"custom_patterns[{index}].case_insensitive must be a boolean."
+                        )
+                    }
+                )
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValidationError(
+                    {
+                        "evidence_policy": (
+                            f"custom_patterns[{index}].pattern is invalid: {exc}"
+                        )
+                    }
+                ) from exc
+    return policy

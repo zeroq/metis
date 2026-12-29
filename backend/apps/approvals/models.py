@@ -19,6 +19,8 @@ class ApprovalRequest(models.Model):
         SCOPE_CHANGE = "SCOPE_CHANGE", "Scope change"
         RECON_EXPANSION = "RECON_EXPANSION", "Recon expansion"
         REPORT_RELEASE = "REPORT_RELEASE", "Report release"
+        REPORT_EXPORT_OVERRIDE = "REPORT_EXPORT_OVERRIDE", "Restricted evidence export override"
+        EVIDENCE_PURGE = "EVIDENCE_PURGE", "Evidence purge"
         HUMAN_ATTENTION = "HUMAN_ATTENTION", "Human attention"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
