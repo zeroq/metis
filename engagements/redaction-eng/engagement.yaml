@@ -31,14 +31,20 @@ execution_policy:
   - cli
   - mcp_stdio
   - mcp_http
+  blackout_windows: []
   max_arguments: 20
+  max_concurrent_agent_runs_per_target: 0
+  max_concurrent_tool_calls_per_target: 0
   max_cpus: 2.0
   max_memory_mb: 1024
   max_output_bytes: 2097152
+  max_requests_per_minute_per_target: 0
+  max_requests_per_second_per_target: 0
   max_targets: 50
   max_timeout_seconds: 300
+  min_target_interval_ms: 0
   require_isolation: false
-id: 18827e61-7751-4490-a923-c48a62a5265d
+id: 91c257fc-32e6-42f3-a98c-df05215ef05a
 memberships:
 - role: OBSERVER
   user_id: '3'
