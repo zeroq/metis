@@ -1,0 +1,54 @@
+allowed_tools: []
+autonomy_policy:
+  approval_required_tools: []
+  approval_ttl_seconds: 86400
+  attention_required_for_questions: true
+  attention_ttl_seconds: 3600
+  mode: AUTONOMOUS
+  require_activation_approval: true
+  require_intrusive_action_approval: true
+  require_report_release_approval: false
+  require_scope_expansion_approval: true
+created_by: lead
+description: ''
+evidence_policy:
+  custom_patterns: []
+  pii_patterns:
+  - EMAIL
+  - SSN
+  - CREDIT_CARD
+  - PHONE
+  purge_requires_approval: true
+  require_redaction_by_default: true
+  retention_days_by_classification:
+    INTERNAL: 20
+    PUBLIC: 10
+    RESTRICTED: 5
+    SENSITIVE: 30
+  scan_on_capture: true
+execution_policy:
+  allowed_kinds:
+  - cli
+  - mcp_stdio
+  - mcp_http
+  max_arguments: 20
+  max_cpus: 2.0
+  max_memory_mb: 1024
+  max_output_bytes: 2097152
+  max_targets: 50
+  max_timeout_seconds: 300
+  require_isolation: false
+id: 8a87b1cf-ded3-4da2-93b0-f80e62c423df
+memberships:
+- role: OBSERVER
+  user_id: '3'
+  username: observer
+- role: OPERATOR
+  user_id: '2'
+  username: operator
+model_policy: {}
+name: Redaction Engagement
+schema_version: 1
+scope_rules: []
+slug: redaction-eng
+status: ACTIVE
