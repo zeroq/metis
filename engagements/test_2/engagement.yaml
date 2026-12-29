@@ -13,6 +13,21 @@ autonomy_policy:
   require_scope_expansion_approval: true
 created_by: admin
 description: Test 3
+evidence_policy:
+  custom_patterns: []
+  pii_patterns:
+  - EMAIL
+  - SSN
+  - CREDIT_CARD
+  - PHONE
+  purge_requires_approval: true
+  require_redaction_by_default: true
+  retention_days_by_classification:
+    INTERNAL: 365
+    PUBLIC: 365
+    RESTRICTED: 90
+    SENSITIVE: 180
+  scan_on_capture: true
 execution_policy:
   allowed_kinds:
   - cli
@@ -41,4 +56,4 @@ scope_rules:
   rule_type: ALLOW
   target_kind: CIDR
 slug: test_2
-status: ACTIVE
+status: ARCHIVED
