@@ -260,6 +260,136 @@ describe("Phase 2 collaboration UI", () => {
     fetchMock.mockRestore();
   });
 
+  it("re-runs a failed task from the task board and detail page", async () => {
+    const failedTask = {
+      ...queuedTask,
+      id: "dddddddd-dddd-dddd-dddd-dddddddddddd",
+      title: "Failing recon task",
+      status: "FAILED",
+      failure_reason: "Provider timeout.",
+      attempt_count: 2,
+    };
+    let boardStatus = "FAILED";
+    let detailStatus = "FAILED";
+    const rerunBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (url === "/api/engagements/acme-web/" && method === "GET") {
+          return jsonResponse(engagement);
+        }
+        if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
+          return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/recon/expansion/") {
+          return jsonResponse(emptyReconExpansion);
+        }
+        if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/tasks/" && method === "GET") {
+          return jsonResponse(
+            page([{ ...failedTask, status: boardStatus }]),
+          );
+        }
+        if (
+          url === `/api/engagements/acme-web/tasks/${failedTask.id}/` &&
+          method === "GET"
+        ) {
+          return jsonResponse({ ...failedTask, status: detailStatus });
+        }
+        if (
+          url === `/api/engagements/acme-web/tasks/${failedTask.id}/rerun/` &&
+          method === "POST"
+        ) {
+          const body = JSON.parse(String(init?.body)) as Record<
+            string,
+            unknown
+          >;
+          rerunBodies.push({ url, body });
+          boardStatus = "QUEUED";
+          detailStatus = "QUEUED";
+          return jsonResponse({ ...failedTask, status: "QUEUED" });
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, { route: "/engagements/acme-web" });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Re-run task Failing recon task",
+      }),
+    );
+    await waitFor(() => {
+      expect(rerunBodies).toEqual([
+        {
+          url: `/api/engagements/acme-web/tasks/${failedTask.id}/rerun/`,
+          body: { rationale: "Re-run requested from task board." },
+        },
+      ]);
+    });
+    fetchMock.mockRestore();
+  });
+
+  it("re-runs a failed task from the task detail page with rationale", async () => {
+    const failedTask = {
+      ...queuedTask,
+      status: "FAILED",
+      failure_reason: "Provider timeout.",
+    };
+    let status = "FAILED";
+    let rerunBody: Record<string, unknown> | null = null;
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (
+          url === `/api/engagements/acme-web/tasks/${queuedTask.id}/` &&
+          method === "GET"
+        ) {
+          return jsonResponse({ ...failedTask, status });
+        }
+        if (
+          url === `/api/engagements/acme-web/tasks/${queuedTask.id}/rerun/` &&
+          method === "POST"
+        ) {
+          rerunBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          status = "QUEUED";
+          return jsonResponse({ ...failedTask, status: "QUEUED" });
+        }
+        if (url === "/api/engagements/acme-web/tasks/" && method === "GET") {
+          return jsonResponse(page([{ ...failedTask, status }]));
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, {
+      route: `/engagements/acme-web/tasks/${queuedTask.id}`,
+    });
+
+    fireEvent.change(
+      await screen.findByLabelText("Rationale (audit trail)"),
+      { target: { value: "Retry after provider recovered." } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Re-run task" }));
+    await waitFor(() => {
+      expect(rerunBody).toEqual({ rationale: "Retry after provider recovered." });
+    });
+    fetchMock.mockRestore();
+  });
+
   it("submits selected provider and model when creating a task", async () => {
     let posted: Record<string, unknown> | null = null;
     const fetchMock = vi

@@ -91,6 +91,7 @@ task_list = TaskViewSet.as_view({"get": "list", "post": "create"})
 task_detail = TaskViewSet.as_view(
     {"get": "retrieve", "put": "update", "patch": "partial_update"}
 )
+task_rerun = TaskViewSet.as_view({"post": "rerun"})
 message_list = AgentMessageViewSet.as_view({"get": "list", "post": "create"})
 message_detail = AgentMessageViewSet.as_view({"get": "retrieve"})
 message_inbox = AgentMessageViewSet.as_view({"get": "inbox"})
@@ -379,6 +380,11 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/tasks/<uuid:pk>/",
         task_detail,
         name="engagement-task-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/tasks/<uuid:pk>/rerun/",
+        task_rerun,
+        name="engagement-task-rerun",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/messages/",

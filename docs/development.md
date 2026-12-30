@@ -259,6 +259,7 @@ see it. Mutations also require the appropriate engagement capability.
 | `/api/engagements/<slug>/events/<uuid>/` | GET | Event detail |
 | `/api/engagements/<slug>/tasks/` | GET, POST | List (`?status=`) and create tasks |
 | `/api/engagements/<slug>/tasks/<uuid>/` | GET, PATCH, PUT | Task detail and explicit status/field transitions; includes attempts/claim metadata |
+| `/api/engagements/<slug>/tasks/<uuid>/rerun/` | POST | Lead/operator only; re-queues a `FAILED`, `CANCELLED`, or `COMPLETED` task for a new attempt with optional `rationale`; preserves attempt history |
 | `/api/engagements/<slug>/messages/` | GET, POST | Paginated structured agent messages (`?message_type=`, `?task=`, `?finding=`, `?thread_id=`, `?read=`); human-authored structured message create |
 | `/api/engagements/<slug>/messages/<uuid>/` | GET | Structured agent message detail with task/finding links, reply count, and per-user read state |
 | `/api/engagements/<slug>/messages/inbox/` | GET | Human inbox for `QUESTION`, `EVIDENCE_REQUEST`, `CHALLENGE`, `APPROVAL_REQUEST`; `?status=unread|read`; returns `unread_count` |

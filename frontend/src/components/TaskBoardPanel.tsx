@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
-import { useCreateTask, useTasks } from "../hooks/useMetisQueries";
+import {
+  useCreateTask,
+  useRerunTask,
+  useTasks,
+} from "../hooks/useMetisQueries";
 import { getErrorMessage } from "../lib/errors";
 import { openRouterModels, providerOptions } from "../lib/providers";
 import type { TaskPriority, TaskStatus } from "../types/api";
@@ -37,6 +41,7 @@ const priorities: TaskPriority[] = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 export function TaskBoardPanel({ slug, compact = false }: TaskBoardPanelProps) {
   const query = useTasks(slug);
   const createTask = useCreateTask(slug);
+  const rerunTask = useRerunTask(slug);
 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [title, setTitle] = useState("");
@@ -76,6 +81,18 @@ export function TaskBoardPanel({ slug, compact = false }: TaskBoardPanelProps) {
       });
       resetForm();
       setShowCreateForm(false);
+    } catch (error) {
+      setMutationError(getErrorMessage(error));
+    }
+  }
+
+  async function handleRerun(taskId: string) {
+    setMutationError(null);
+    try {
+      await rerunTask.mutateAsync({
+        taskId,
+        rationale: "Re-run requested from task board.",
+      });
     } catch (error) {
       setMutationError(getErrorMessage(error));
     }
@@ -358,6 +375,19 @@ export function TaskBoardPanel({ slug, compact = false }: TaskBoardPanelProps) {
                           <p className="mt-1 line-clamp-3 break-words text-[11px] text-red-700">
                             {task.failure_reason}
                           </p>
+                        )}
+                        {["FAILED", "CANCELLED", "COMPLETED"].includes(
+                          task.status,
+                        ) && (
+                          <Button
+                            variant="secondary"
+                            className="mt-1.5 px-2 py-1 text-[11px]"
+                            onClick={() => void handleRerun(task.id)}
+                            disabled={rerunTask.isPending}
+                            aria-label={`Re-run task ${task.title}`}
+                          >
+                            Re-run
+                          </Button>
                         )}
                       </li>
                     ))}

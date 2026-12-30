@@ -223,6 +223,12 @@ export const metisApi = {
       { method: "PATCH", body: input },
     ),
 
+  rerunTask: (slug: string, taskId: string, rationale = "") =>
+    apiRequest<Task>(
+      `${engagementPath(slug)}/tasks/${encodeURIComponent(taskId)}/rerun/`,
+      { method: "POST", body: { rationale } },
+    ),
+
   listEvidence: (
     slug: string,
     options: {

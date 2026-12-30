@@ -162,6 +162,12 @@ class TaskUpdateSerializer(serializers.Serializer):
         return value.strip()
 
 
+class TaskRerunSerializer(serializers.Serializer):
+    rationale = serializers.CharField(
+        required=False, allow_blank=True, max_length=2000, default=""
+    )
+
+
 class TaskDetailSerializer(TaskSerializer):
     """Read serializer retained as an alias for clarity in views."""
 
@@ -169,6 +175,7 @@ class TaskDetailSerializer(TaskSerializer):
 __all__ = [
     "TaskCreateSerializer",
     "TaskDetailSerializer",
+    "TaskRerunSerializer",
     "TaskSerializer",
     "TaskUpdateSerializer",
 ]

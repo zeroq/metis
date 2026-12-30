@@ -1,6 +1,7 @@
 from apps.accounts.permissions import can_manage_tasks
 from apps.engagements.views import EngagementChildMixin
 from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -9,6 +10,7 @@ from . import services
 from .models import Task
 from .serializers import (
     TaskCreateSerializer,
+    TaskRerunSerializer,
     TaskSerializer,
     TaskUpdateSerializer,
 )
@@ -62,6 +64,20 @@ class TaskViewSet(
         )
         output = TaskSerializer(task, context=self.get_serializer_context())
         return Response(output.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="rerun")
+    def rerun(self, request, *args, **kwargs):
+        """Queue a failed, cancelled, or completed task for a new attempt."""
+        task = self.get_object()
+        serializer = TaskRerunSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        updated = services.rerun_task(
+            task=task,
+            actor=request.user,
+            rationale=serializer.validated_data.get("rationale", ""),
+        )
+        output = TaskSerializer(updated, context=self.get_serializer_context())
+        return Response(output.data, status=status.HTTP_200_OK)
 
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)

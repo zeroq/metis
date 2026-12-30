@@ -466,6 +466,26 @@ export function useUpdateTask(slug: string, taskId: string) {
   });
 }
 
+export function useRerunTask(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      taskId,
+      rationale = "",
+    }: {
+      taskId: string;
+      rationale?: string;
+    }) => metisApi.rerunTask(slug, taskId, rationale),
+    onSuccess: (task, { taskId }) => {
+      client.setQueryData(queryKeys.task(slug, taskId), task);
+      void client.invalidateQueries({ queryKey: queryKeys.tasks(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.task(slug, taskId) });
+    },
+  });
+}
+
 export function useCreateEvidence(slug: string) {
   const client = useQueryClient();
   return useMutation({

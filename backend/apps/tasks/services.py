@@ -4,7 +4,7 @@ import uuid
 
 from apps.engagements.audit import record_audit_event
 from apps.engagements.models import EngagementAuditEvent
-from apps.events.sanitize import sanitize_data
+from apps.events.sanitize import sanitize_data, sanitize_text
 from apps.events.services import record_event
 from django.db import IntegrityError, transaction
 from rest_framework.exceptions import ValidationError
@@ -192,6 +192,115 @@ def create_task(*, engagement, actor, data: dict) -> Task:
             task_id=task.id,
         )
     return task
+
+
+RERUNNABLE_STATUSES = frozenset(
+    {
+        Task.Status.FAILED,
+        Task.Status.CANCELLED,
+        Task.Status.COMPLETED,
+    }
+)
+ACTIVE_AGENT_RUN_STATUSES = (
+    "CLAIMED",
+    "RUNNING",
+    "WAITING_FOR_INPUT",
+    "WAITING_FOR_APPROVAL",
+)
+
+
+def rerun_task(*, task: Task, actor, rationale: str = "") -> Task:
+    """Reset a terminal task to QUEUED for a fresh operator-requested attempt.
+
+    Failed, cancelled, and completed tasks may be re-run. Attempt numbering is
+    preserved so new AgentRun rows do not collide with prior attempt history
+    and the full provenance chain remains auditable.
+    """
+    rationale_text = sanitize_text((rationale or "").strip(), max_length=2000)
+
+    with transaction.atomic():
+        locked = (
+            Task.objects.select_for_update()
+            .select_related("engagement")
+            .get(pk=task.pk)
+        )
+        if locked.status not in RERUNNABLE_STATUSES:
+            raise ValidationError(
+                {
+                    "status": (
+                        f"Task is {locked.status}; only failed, cancelled, or "
+                        "completed tasks can be re-run."
+                    )
+                }
+            )
+        if locked.agent_runs.filter(status__in=ACTIVE_AGENT_RUN_STATUSES).exists():
+            raise ValidationError({"task": "Task already has an active agent run."})
+
+        before = task_snapshot(locked)
+        previous_status = locked.status
+        locked.status = Task.Status.QUEUED
+        locked.claimed_by = ""
+        locked.claimed_at = None
+        locked.lease_expires_at = None
+        locked.last_heartbeat_at = None
+        locked.save(
+            update_fields=[
+                "status",
+                "claimed_by",
+                "claimed_at",
+                "lease_expires_at",
+                "last_heartbeat_at",
+                "updated_at",
+            ]
+        )
+        after = task_snapshot(locked)
+        summary = (
+            f"Re-ran task '{locked.title}' from {previous_status}; "
+            "queued for a new attempt."
+        )
+        correlation_id = str(uuid.uuid4())
+        record_audit_event(
+            engagement=locked.engagement,
+            actor=actor,
+            action=EngagementAuditEvent.Action.TASK_RETRY_SCHEDULED,
+            target_type="task",
+            target_id=str(locked.id),
+            summary=summary,
+            details={
+                "before": before,
+                "after": after,
+                "changed_fields": [
+                    "status",
+                    "claimed_by",
+                    "claimed_at",
+                    "lease_expires_at",
+                    "last_heartbeat_at",
+                ],
+                "previous_status": previous_status,
+                "next_attempt": locked.attempt_count + 1,
+                "source": "operator_rerun",
+            },
+            rationale=rationale_text or "Operator requested a task re-run.",
+            correlation_id=correlation_id,
+        )
+        record_event(
+            engagement=locked.engagement,
+            event_type="task.rerun_requested",
+            actor=actor,
+            payload={
+                "task_id": str(locked.id),
+                "task": after,
+                "before": before,
+                "after": after,
+                "previous_status": previous_status,
+                "next_attempt": locked.attempt_count + 1,
+                "source": "operator_rerun",
+                "summary": summary,
+            },
+            correlation_id=correlation_id,
+            task_id=locked.id,
+        )
+    return locked
 
 
 def update_task(*, task: Task, actor, changes: dict, rationale: str = "") -> Task:

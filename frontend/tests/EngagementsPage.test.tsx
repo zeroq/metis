@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
@@ -47,6 +47,65 @@ describe("EngagementsPage", () => {
     expect(screen.getByText("ACTIVE")).toBeInTheDocument();
     expect(screen.getByText("httpx")).toBeInTheDocument();
     expect(screen.getByText("Yes")).toBeInTheDocument();
+    fetchMock.mockRestore();
+  });
+
+  it("permanently deletes an engagement after typed-slug confirmation", async () => {
+    let deleted = false;
+    let deleteBody: Record<string, unknown> | null = null;
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (
+          url === "/api/engagements/acme-web/permanent-delete/" &&
+          method === "DELETE"
+        ) {
+          deleteBody = JSON.parse(String(init?.body)) as Record<
+            string,
+            unknown
+          >;
+          deleted = true;
+          return new Response(null, { status: 204 });
+        }
+        if (url.startsWith("/api/engagements/") && method === "GET") {
+          return jsonResponse({
+            count: deleted ? 0 : 1,
+            next: null,
+            previous: null,
+            results: deleted ? [] : [engagement],
+          });
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/engagements" element={<EngagementsPage />} />
+      </Routes>,
+      { route: "/engagements" },
+    );
+
+    expect(await screen.findByRole("link", { name: "Acme Web" })).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete engagement Acme Web" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Permanently delete engagement",
+    });
+    const confirmButton = within(dialog).getByRole("button", {
+      name: "Delete permanently",
+    });
+    expect(confirmButton).toBeDisabled();
+    fireEvent.change(
+      within(dialog).getByLabelText(/Type .*acme-web.* to confirm/),
+      { target: { value: "acme-web" } },
+    );
+    fireEvent.click(confirmButton);
+
+    expect(await screen.findByText("No engagements yet")).toBeInTheDocument();
+    expect(deleteBody).toEqual({ confirmation_slug: "acme-web" });
     fetchMock.mockRestore();
   });
 

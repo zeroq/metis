@@ -1,21 +1,51 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Button } from "../components/ui/Button";
 import { buttonClassName } from "../components/ui/buttonStyles";
 import {
   EmptyState,
   ErrorState,
+  InlineAlert,
   LoadingState,
 } from "../components/ui/StatePanels";
 import { PageHeader, StatusBadge } from "../components/ui/StatusBadge";
-import { useEngagements } from "../hooks/useMetisQueries";
+import {
+  useEngagements,
+  usePermanentlyDeleteEngagement,
+} from "../hooks/useMetisQueries";
 import { getErrorMessage } from "../lib/errors";
 import { formatDateTime } from "../lib/format";
 
 export function EngagementsPage() {
   const [page, setPage] = useState(1);
   const query = useEngagements(page);
+  const permanentlyDelete = usePermanentlyDeleteEngagement();
+  const [deleteTarget, setDeleteTarget] = useState<{
+    slug: string;
+    name: string;
+  } | null>(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) {
+      return;
+    }
+    setDeleteError(null);
+    try {
+      await permanentlyDelete.mutateAsync({
+        slug: deleteTarget.slug,
+        confirmationSlug: deleteConfirmation,
+      });
+      setDeleteTarget(null);
+      setDeleteConfirmation("");
+    } catch (error) {
+      setDeleteTarget(null);
+      setDeleteError(getErrorMessage(error));
+    }
+  }
 
   return (
     <>
@@ -37,6 +67,12 @@ export function EngagementsPage() {
           </>
         }
       />
+
+      {deleteError && (
+        <div className="mb-4">
+          <InlineAlert message={deleteError} />
+        </div>
+      )}
 
       {query.isLoading && <LoadingState label="Loading engagements…" />}
       {query.isError && (
@@ -82,7 +118,23 @@ export function EngagementsPage() {
                         {engagement.slug}
                       </p>
                     </div>
-                    <StatusBadge value={engagement.status} />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge value={engagement.status} />
+                      <Button
+                        variant="danger"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteConfirmation("");
+                          setDeleteTarget({
+                            slug: engagement.slug,
+                            name: engagement.name,
+                          });
+                        }}
+                        aria-label={`Delete engagement ${engagement.name}`}
+                      >
+                        Delete permanently
+                      </Button>
+                    </div>
                   </div>
                   {engagement.description && (
                     <p className="mt-3 max-w-3xl text-sm text-slate-600">
@@ -149,6 +201,44 @@ export function EngagementsPage() {
           )}
         </>
       )}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="Permanently delete engagement"
+        description={
+          deleteTarget
+            ? `Permanently delete "${deleteTarget.name}"? This removes all findings, tasks, evidence files, audit history, and versioned engagement artifacts. This action cannot be undone. Active tasks, agent runs, pending approvals, and legal holds must be resolved first.`
+            : undefined
+        }
+        confirmLabel="Delete permanently"
+        isPending={permanentlyDelete.isPending}
+        confirmDisabled={deleteConfirmation !== (deleteTarget?.slug ?? "")}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => {
+          setDeleteTarget(null);
+          setDeleteConfirmation("");
+        }}
+      >
+        {deleteTarget && (
+          <>
+            <label
+              htmlFor="engagement-list-delete-confirmation"
+              className="block text-sm font-medium text-slate-700"
+            >
+              Type{" "}
+              <span className="font-mono">{deleteTarget.slug}</span> to confirm
+            </label>
+            <input
+              id="engagement-list-delete-confirmation"
+              type="text"
+              autoComplete="off"
+              value={deleteConfirmation}
+              onChange={(event) => setDeleteConfirmation(event.target.value)}
+              className="mt-1 w-full rounded border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-red-500 focus:outline-none"
+            />
+          </>
+        )}
+      </ConfirmDialog>
     </>
   );
 }

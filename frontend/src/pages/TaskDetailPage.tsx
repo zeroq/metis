@@ -9,7 +9,12 @@ import {
   LoadingState,
 } from "../components/ui/StatePanels";
 import { PageHeader, StatusBadge } from "../components/ui/StatusBadge";
-import { useTask, useTasks, useUpdateTask } from "../hooks/useMetisQueries";
+import {
+  useRerunTask,
+  useTask,
+  useTasks,
+  useUpdateTask,
+} from "../hooks/useMetisQueries";
 import { getErrorMessage } from "../lib/errors";
 import { openRouterModels, providerOptions } from "../lib/providers";
 import { formatDateTime } from "../lib/format";
@@ -29,9 +34,12 @@ const statuses: TaskStatus[] = [
 
 const priorities: TaskPriority[] = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 
+const rerunnableStatuses: TaskStatus[] = ["FAILED", "CANCELLED", "COMPLETED"];
+
 function TaskDetailForm({ slug, task }: { slug: string; task: Task }) {
   const allTasks = useTasks(slug);
   const updateTask = useUpdateTask(slug, task.id);
+  const rerunTask = useRerunTask(slug);
 
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description);
@@ -49,6 +57,16 @@ function TaskDetailForm({ slug, task }: { slug: string; task: Task }) {
   const dependencyOptions =
     allTasks.data?.results.filter((candidate) => candidate.id !== task.id) ??
     [];
+
+  async function handleRerun() {
+    setError(null);
+    try {
+      await rerunTask.mutateAsync({ taskId: task.id, rationale });
+      setRationale("");
+    } catch (rerunError) {
+      setError(getErrorMessage(rerunError));
+    }
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -86,7 +104,20 @@ function TaskDetailForm({ slug, task }: { slug: string; task: Task }) {
             </time>
           </>
         }
-        actions={<StatusBadge value={task.status} />}
+        actions={
+          <>
+            <StatusBadge value={task.status} />
+            {rerunnableStatuses.includes(task.status) && (
+              <Button
+                variant="secondary"
+                onClick={() => void handleRerun()}
+                disabled={rerunTask.isPending}
+              >
+                {rerunTask.isPending ? "Queueing…" : "Re-run task"}
+              </Button>
+            )}
+          </>
+        }
       />
 
       {task.failure_reason && (
