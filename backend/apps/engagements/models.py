@@ -363,6 +363,38 @@ class ReconCoverage(models.Model):
         return f"{self.stage}:{self.branch_key} ({self.status})"
 
 
+class EngagementDeletionAudit(models.Model):
+    """Sanitized platform audit record retained after permanent deletion.
+
+    Engagement-scoped rows cascade away with the engagement, so this record
+    intentionally stores only identifying metadata and aggregate deleted counts.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement_id = models.UUIDField(db_index=True)
+    engagement_slug = models.SlugField(max_length=80, db_index=True)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="engagement_deletion_audits",
+        null=True,
+        blank=True,
+    )
+    actor_username = models.CharField(max_length=160, blank=True, default="")
+    deleted_counts = models.JSONField(default=dict, blank=True)
+    git_commit_hash = models.CharField(max_length=40, blank=True, default="")
+    correlation_id = models.CharField(
+        max_length=64, blank=True, default="", db_index=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"Deleted engagement {self.engagement_slug} at {self.created_at}"
+
+
 class EngagementAuditEvent(models.Model):
     """Persisted audit trail for engagement and scope mutations (AGENTS.md §9)."""
 

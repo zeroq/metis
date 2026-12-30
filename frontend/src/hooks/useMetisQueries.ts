@@ -374,6 +374,23 @@ export function useArchiveEngagement() {
   });
 }
 
+export function usePermanentlyDeleteEngagement() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      slug,
+      confirmationSlug,
+    }: {
+      slug: string;
+      confirmationSlug: string;
+    }) => metisApi.permanentlyDeleteEngagement(slug, confirmationSlug),
+    onSuccess: (_result, { slug }) => {
+      client.removeQueries({ queryKey: queryKeys.engagement(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.engagements });
+    },
+  });
+}
+
 export function useCreateScopeRule(slug: string) {
   const client = useQueryClient();
   return useMutation({

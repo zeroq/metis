@@ -1,4 +1,5 @@
 import hashlib
+import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,6 +106,45 @@ class LocalEvidenceStorage:
             media_type=media_type,
             evidence_id=evidence_id,
         )
+
+    def delete_engagement_data(self, engagement_slug: str) -> bool:
+        """Remove every stored evidence file for a permanently deleted engagement.
+
+        This is a hard-delete operation used only after authorization,
+        confirmation, and legal-hold/active-work checks. Returns ``True`` when
+        an engagement directory was removed, ``False`` when none existed.
+        """
+        if (
+            not engagement_slug
+            or engagement_slug.strip() != engagement_slug
+            or "/" in engagement_slug
+            or "\\" in engagement_slug
+            or ".." in engagement_slug
+        ):
+            raise EvidenceStorageError(f"Invalid engagement slug: {engagement_slug}")
+
+        candidate = self.base_dir / engagement_slug
+        if candidate.is_symlink():
+            raise EvidenceStorageError(
+                f"Refusing to delete symlinked evidence path: {engagement_slug}"
+            )
+        resolved = candidate.resolve()
+        try:
+            rel = resolved.relative_to(self.base_dir)
+        except ValueError as exc:
+            raise EvidenceStorageError(
+                f"Engagement evidence path escapes evidence directory: {engagement_slug}"
+            ) from exc
+        if rel == Path("."):
+            raise EvidenceStorageError("Refusing to delete the evidence root directory.")
+        if not resolved.exists():
+            return False
+        if not resolved.is_dir():
+            raise EvidenceStorageError(
+                f"Engagement evidence path is not a directory: {engagement_slug}"
+            )
+        shutil.rmtree(resolved)
+        return True
 
     def delete_bytes(self, storage_ref: str, expected_sha256: str | None = None) -> None:
         """Delete a controlled-purge artifact after optional integrity check.

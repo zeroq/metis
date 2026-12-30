@@ -1,4 +1,5 @@
 import fcntl
+import shutil
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -115,6 +116,56 @@ class GitStoreService:
 
         with self._write_lock():
             target.unlink()
+            self._run_git(["add", "-A", "--", clean_rel_path])
+            diff_check = subprocess.run(
+                ["git", "diff", "--cached", "--quiet", "--", clean_rel_path],
+                cwd=self.repo_root,
+                shell=False,
+                check=False,
+            )
+            if diff_check.returncode == 1:
+                self._run_git(
+                    [
+                        "-c",
+                        f"user.name={author_name}",
+                        "-c",
+                        f"user.email={author_email}",
+                        "commit",
+                        "--only",
+                        "-m",
+                        commit_message,
+                        "--",
+                        clean_rel_path,
+                    ]
+                )
+            commit_hash = self._run_git(["rev-parse", "HEAD"])
+        return GitCommitResult(commit_hash=commit_hash, relative_path=clean_rel_path)
+
+    def delete_directory_and_commit(
+        self,
+        *,
+        relative_path: str,
+        commit_message: str,
+        author_name: str = "METIS System",
+        author_email: str = "metis@localhost",
+    ) -> GitCommitResult:
+        """Delete a validated repository directory and commit all removals."""
+        raw_candidate = self.repo_root / Path(relative_path)
+        if raw_candidate.is_symlink():
+            raise PathTraversalError(
+                f"Refusing to delete symlinked repository path: {relative_path}"
+            )
+        target = self.resolve_repo_path(relative_path)
+        clean_rel_path = target.relative_to(self.repo_root).as_posix()
+        if not target.exists():
+            raise FileNotFoundError(f"Artifact directory not found: {relative_path}")
+        if not target.is_dir():
+            raise NotADirectoryError(
+                f"Artifact path is not a directory: {relative_path}"
+            )
+
+        with self._write_lock():
+            shutil.rmtree(target)
             self._run_git(["add", "-A", "--", clean_rel_path])
             diff_check = subprocess.run(
                 ["git", "diff", "--cached", "--quiet", "--", clean_rel_path],

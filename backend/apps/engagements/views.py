@@ -2,13 +2,15 @@ from apps.accounts.permissions import (
     EngagementObjectPermission,
     EngagementScopedPermission,
     accessible_engagements,
+    can_delete_engagement,
     can_manage_engagement,
     can_manage_scope,
     can_manage_tasks,
     can_read_audit,
 )
 from django.shortcuts import get_object_or_404
-from rest_framework import viewsets
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
@@ -33,6 +35,33 @@ class EngagementViewSet(viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         services.archive_engagement(engagement=instance, actor=self.request.user)
+
+    @action(detail=True, methods=["delete"], url_path="permanent-delete")
+    def permanent_delete(self, request, slug=None):
+        """Permanently delete an engagement and all related data/artifacts."""
+        instance = self.get_object()
+        if not can_delete_engagement(request.user, instance):
+            raise PermissionDenied(
+                "Only engagement leads, creators, or staff may permanently "
+                "delete an engagement."
+            )
+        confirmation = request.data.get("confirmation_slug")
+        try:
+            services.permanently_delete_engagement(
+                engagement=instance,
+                actor=request.user,
+                confirmation_slug=confirmation,
+            )
+        except services.EngagementDeletionBlocked as exc:
+            return Response(
+                {
+                    "detail": str(exc),
+                    "blocked": True,
+                    "blocking": exc.blocking,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class EngagementChildMixin:

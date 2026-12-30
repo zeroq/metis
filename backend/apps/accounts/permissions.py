@@ -19,6 +19,7 @@ class EngagementRole:
 class Capability:
     VIEW_ENGAGEMENT = "engagement.view"
     MANAGE_ENGAGEMENT = "engagement.manage"
+    DELETE_ENGAGEMENT = "engagement.delete"
     MANAGE_SCOPE = "scope.manage"
     READ_AUDIT = "audit.read"
     READ_EVIDENCE = "evidence.read"
@@ -40,6 +41,7 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
         {
             Capability.VIEW_ENGAGEMENT,
             Capability.MANAGE_ENGAGEMENT,
+            Capability.DELETE_ENGAGEMENT,
             Capability.MANAGE_SCOPE,
             Capability.READ_AUDIT,
             Capability.READ_EVIDENCE,
@@ -156,6 +158,16 @@ def has_engagement_access(user, engagement) -> bool:
 def can_manage_engagement(user, engagement) -> bool:
     """Whether the user may mutate engagement metadata, status, and memberships."""
     return has_engagement_capability(user, engagement, Capability.MANAGE_ENGAGEMENT)
+
+
+def can_delete_engagement(user, engagement) -> bool:
+    """Whether the user may permanently delete an engagement.
+
+    Limited to engagement leads, the creator, and staff. This is distinct from
+    routine management because deletion removes all findings, evidence, and
+    versioned artifacts.
+    """
+    return has_engagement_capability(user, engagement, Capability.DELETE_ENGAGEMENT)
 
 
 def can_manage_scope(user, engagement) -> bool:

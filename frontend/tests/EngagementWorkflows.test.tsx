@@ -460,6 +460,157 @@ describe("engagement management workflows", () => {
     fetchMock.mockRestore();
   });
 
+  it("permanently deletes an engagement only after typed-slug confirmation", async () => {
+    let deleteBody: Record<string, unknown> | null = null;
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (url === "/api/engagements/acme-web/" && method === "GET") {
+          return jsonResponse(engagement);
+        }
+        if (
+          url === "/api/engagements/acme-web/permanent-delete/" &&
+          method === "DELETE"
+        ) {
+          deleteBody = JSON.parse(String(init?.body)) as Record<
+            string,
+            unknown
+          >;
+          return noContent();
+        }
+        if (url === "/api/engagements/" && method === "GET") {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
+          return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/recon/expansion/") {
+          return jsonResponse(emptyReconExpansion);
+        }
+        if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/tasks/")) {
+          return jsonResponse(page([]));
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, {
+      route: "/engagements/acme-web",
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Acme Web" }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete permanently" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Permanently delete engagement",
+    });
+    const confirmButton = within(dialog).getByRole("button", {
+      name: "Delete permanently",
+    });
+    expect(confirmButton).toBeDisabled();
+    fireEvent.change(
+      within(dialog).getByLabelText(/Type .*acme-web.* to confirm/),
+      { target: { value: "acme-web" } },
+    );
+    expect(confirmButton).toBeEnabled();
+    fireEvent.click(confirmButton);
+
+    expect(
+      await screen.findByRole("heading", { name: "Engagements" }),
+    ).toBeInTheDocument();
+    expect(deleteBody).toEqual({ confirmation_slug: "acme-web" });
+    expect(deleteBody).not.toEqual(
+      expect.objectContaining({ confirmation_slug: "wrong" }),
+    );
+    fetchMock.mockRestore();
+  });
+
+  it("shows blockers when permanent deletion is refused", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/auth/session/") {
+          return jsonResponse(authenticatedSession);
+        }
+        if (url === "/api/engagements/acme-web/" && method === "GET") {
+          return jsonResponse(engagement);
+        }
+        if (
+          url === "/api/engagements/acme-web/permanent-delete/" &&
+          method === "DELETE"
+        ) {
+          return jsonResponse(
+            {
+              detail:
+                "Cannot permanently delete engagement 'acme-web': 2 active task(s). Stop or cancel active work, resolve pending approvals, and release active legal holds first.",
+              blocked: true,
+              blocking: { active_tasks: 2 },
+            },
+            409,
+          );
+        }
+        if (url.startsWith("/api/engagements/acme-web/scope-rules/")) {
+          return jsonResponse(page([]));
+        }
+        if (url === "/api/engagements/acme-web/recon/expansion/") {
+          return jsonResponse(emptyReconExpansion);
+        }
+        if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/events/")) {
+          return jsonResponse(page([]));
+        }
+        if (url.startsWith("/api/engagements/acme-web/tasks/")) {
+          return jsonResponse(page([]));
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    renderWithProviders(<AppRoutes />, {
+      route: "/engagements/acme-web",
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Acme Web" }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete permanently" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Permanently delete engagement",
+    });
+    fireEvent.change(
+      within(dialog).getByLabelText(/Type .*acme-web.* to confirm/),
+      { target: { value: "acme-web" } },
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Delete permanently" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "2 active task(s)",
+    );
+    expect(
+      screen.getByRole("heading", { name: "Acme Web" }),
+    ).toBeInTheDocument();
+    fetchMock.mockRestore();
+  });
+
   it("shows audit events on a dedicated Audit tab", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")

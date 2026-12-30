@@ -6,9 +6,11 @@ interface ConfirmDialogProps {
   open: boolean;
   title: string;
   description?: ReactNode;
+  children?: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
   isPending?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -20,9 +22,11 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  children,
   confirmLabel,
   cancelLabel = "Cancel",
   isPending = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -92,6 +96,7 @@ export function ConfirmDialog({
             {description}
           </div>
         )}
+        {children && <div className="mt-4">{children}</div>}
         <div className="mt-6 flex justify-end gap-2">
           <Button
             variant="secondary"
@@ -101,7 +106,11 @@ export function ConfirmDialog({
           >
             {cancelLabel}
           </Button>
-          <Button variant="danger" onClick={onConfirm} disabled={isPending}>
+          <Button
+            variant="danger"
+            onClick={onConfirm}
+            disabled={isPending || confirmDisabled}
+          >
             {isPending ? "Working…" : confirmLabel}
           </Button>
         </div>

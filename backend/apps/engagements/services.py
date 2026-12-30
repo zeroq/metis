@@ -5,18 +5,20 @@ persist an audit event, and every state change writes the versioned engagement
 document through the dedicated Git service (AGENTS.md §6).
 """
 
+import logging
 import uuid
 
 import yaml
 from apps.events.services import record_event
 from apps.gitstore.service import GitStoreService
 from django.db import IntegrityError, transaction
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .audit import record_audit_event
 from .models import (
     Engagement,
     EngagementAuditEvent,
+    EngagementDeletionAudit,
     EngagementMembership,
     ScopeRule,
 )
@@ -27,6 +29,31 @@ from .validators import (
     validate_model_policy,
     validate_scope_pattern,
 )
+
+logger = logging.getLogger(__name__)
+
+_ACTIVE_TASK_STATUSES = (
+    "QUEUED",
+    "CLAIMED",
+    "RUNNING",
+    "WAITING_FOR_INPUT",
+    "WAITING_FOR_APPROVAL",
+    "PAUSED",
+)
+_ACTIVE_AGENT_RUN_STATUSES = (
+    "CLAIMED",
+    "RUNNING",
+    "WAITING_FOR_INPUT",
+    "WAITING_FOR_APPROVAL",
+)
+
+
+class EngagementDeletionBlocked(Exception):
+    """Raised when permanent deletion is blocked by active work or holds."""
+
+    def __init__(self, message: str, *, blocking: dict | None = None) -> None:
+        super().__init__(message)
+        self.blocking = blocking or {}
 
 
 def _username(user) -> str:
@@ -419,6 +446,159 @@ def archive_engagement(*, engagement: Engagement, actor) -> Engagement:
             correlation_id=correlation_id,
         )
     return engagement
+
+
+def _deletion_blockers(engagement: Engagement) -> dict:
+    from apps.agents.models import AgentRun
+    from apps.approvals.models import ApprovalRequest
+    from apps.evidence.models import EvidenceLegalHold
+    from apps.executions.models import ToolInvocation
+    from apps.tasks.models import Task
+
+    counts = {
+        "active_tasks": Task.objects.filter(
+            engagement=engagement, status__in=_ACTIVE_TASK_STATUSES
+        ).count(),
+        "active_agent_runs": AgentRun.objects.filter(
+            engagement=engagement, status__in=_ACTIVE_AGENT_RUN_STATUSES
+        ).count(),
+        "pending_approvals": ApprovalRequest.objects.filter(
+            engagement=engagement, status=ApprovalRequest.Status.PENDING
+        ).count(),
+        "active_tool_invocations": ToolInvocation.objects.filter(
+            engagement=engagement, status=ToolInvocation.Status.RUNNING
+        ).count(),
+        "active_legal_holds": EvidenceLegalHold.objects.filter(
+            engagement=engagement, active=True
+        ).count(),
+    }
+    return {key: value for key, value in counts.items() if value}
+
+
+def _deletion_blocked_error(engagement: Engagement, blocking: dict) -> EngagementDeletionBlocked:
+    labels = {
+        "active_tasks": "active task(s)",
+        "active_agent_runs": "active agent run(s)",
+        "pending_approvals": "pending approval(s)",
+        "active_tool_invocations": "running tool invocation(s)",
+        "active_legal_holds": "active legal hold(s)",
+    }
+    details = ", ".join(
+        f"{count} {labels.get(key, key)}" for key, count in blocking.items()
+    )
+    return EngagementDeletionBlocked(
+        (
+            f"Cannot permanently delete engagement '{engagement.slug}': {details}. "
+            "Stop or cancel active work, resolve pending approvals, and release "
+            "active legal holds first."
+        ),
+        blocking=blocking,
+    )
+
+
+def _deletion_counts(engagement: Engagement) -> dict:
+    """Count cascaded rows before deletion for the platform audit record."""
+    from django.db import models as django_models
+
+    counts: dict[str, int] = {"engagements.Engagement": 1}
+    for relation in engagement._meta.related_objects:
+        if not (getattr(relation, "one_to_many", False) or getattr(relation, "one_to_one", False)):
+            continue
+        if relation.field.remote_field.on_delete is not django_models.CASCADE:
+            continue
+        model = relation.related_model
+        count = model._default_manager.filter(
+            **{relation.field.name: engagement}
+        ).count()
+        if count:
+            counts[model._meta.label] = count
+    return counts
+
+
+def _delete_engagement_git_workspace(engagement: Engagement, actor):
+    git_service = GitStoreService()
+    relative_path = f"engagements/{engagement.slug}"
+    target = git_service.resolve_repo_path(relative_path)
+    if not target.exists():
+        return None
+    author_name, author_email = _author(actor)
+    return git_service.delete_directory_and_commit(
+        relative_path=relative_path,
+        commit_message=f"Permanently delete engagement {engagement.slug}",
+        author_name=author_name,
+        author_email=author_email,
+    )
+
+
+def permanently_delete_engagement(
+    *, engagement: Engagement, actor, confirmation_slug: str
+) -> EngagementDeletionAudit:
+    """Permanently delete an engagement, its records, and its stored artifacts.
+
+    Requires lead/creator/staff authorization and an exact typed-slug
+    confirmation. Refuses while active work, pending approvals, or legal holds
+    exist. Engagement-scoped rows cascade; evidence binaries and the versioned
+    engagement Git directory are removed before the database row is deleted.
+    A sanitized platform audit row is retained after deletion.
+    """
+    from apps.accounts.permissions import can_delete_engagement
+    from apps.evidence.storage import LocalEvidenceStorage
+
+    if not can_delete_engagement(actor, engagement):
+        raise PermissionDenied(
+            "Only engagement leads, creators, or staff may permanently delete "
+            "an engagement."
+        )
+    if not isinstance(confirmation_slug, str) or confirmation_slug != engagement.slug:
+        raise ValidationError(
+            {
+                "confirmation_slug": (
+                    "Type the engagement slug exactly to confirm permanent deletion."
+                )
+            }
+        )
+
+    blocking = _deletion_blockers(engagement)
+    if blocking:
+        raise _deletion_blocked_error(engagement, blocking)
+
+    # External side effects happen outside the database transaction
+    # (AGENTS.md §3.1); failures abort before any database rows are removed.
+    git_result = _delete_engagement_git_workspace(engagement, actor)
+    LocalEvidenceStorage().delete_engagement_data(engagement.slug)
+
+    correlation_id = str(uuid.uuid4())
+    with transaction.atomic():
+        locked = Engagement.objects.select_for_update().get(pk=engagement.pk)
+        blocking = _deletion_blockers(locked)
+        if blocking:
+            raise _deletion_blocked_error(locked, blocking)
+        counts = _deletion_counts(locked)
+        deletion_audit = EngagementDeletionAudit.objects.create(
+            engagement_id=locked.id,
+            engagement_slug=locked.slug,
+            actor=actor if getattr(actor, "is_authenticated", False) else None,
+            actor_username=_username(actor)[:160],
+            deleted_counts=counts,
+            git_commit_hash=git_result.commit_hash if git_result else "",
+            correlation_id=correlation_id,
+        )
+        locked.delete()
+    logger.info(
+        "Permanently deleted engagement %s (id=%s) by %s; counts=%s git_commit=%s",
+        deletion_audit.engagement_slug,
+        deletion_audit.engagement_id,
+        deletion_audit.actor_username,
+        deletion_audit.deleted_counts,
+        deletion_audit.git_commit_hash,
+        extra={
+            "engagement_id": str(deletion_audit.engagement_id),
+            "engagement_slug": deletion_audit.engagement_slug,
+            "actor": deletion_audit.actor_username,
+            "correlation_id": correlation_id,
+        },
+    )
+    return deletion_audit
 
 
 def _assert_unique_rule(

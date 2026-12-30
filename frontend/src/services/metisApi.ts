@@ -126,6 +126,12 @@ export const metisApi = {
   archiveEngagement: (slug: string) =>
     apiRequest<void>(`${engagementPath(slug)}/`, { method: "DELETE" }),
 
+  permanentlyDeleteEngagement: (slug: string, confirmationSlug: string) =>
+    apiRequest<void>(`${engagementPath(slug)}/permanent-delete/`, {
+      method: "DELETE",
+      body: { confirmation_slug: confirmationSlug },
+    }),
+
   getExecutionStatus: (slug: string) =>
     apiRequest<ExecutionStatus>(`${engagementPath(slug)}/execution/`),
 

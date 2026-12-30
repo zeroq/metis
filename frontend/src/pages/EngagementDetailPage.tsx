@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { ActivityStreamPanel } from "../components/ActivityStreamPanel";
 import { AgentStatusPanel } from "../components/AgentStatusPanel";
@@ -21,17 +21,23 @@ import { PageHeader, StatusBadge } from "../components/ui/StatusBadge";
 import {
   useArchiveEngagement,
   useEngagement,
+  usePermanentlyDeleteEngagement,
 } from "../hooks/useMetisQueries";
 import { getErrorMessage } from "../lib/errors";
 import { formatDateTime } from "../lib/format";
 
 export function EngagementDetailPage() {
   const { slug = "" } = useParams<{ slug: string }>();
+  const navigate = useNavigate();
   const engagementQuery = useEngagement(slug);
   const archiveEngagement = useArchiveEngagement();
+  const permanentlyDeleteEngagement = usePermanentlyDeleteEngagement();
 
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   if (!slug) {
     return (
@@ -53,6 +59,22 @@ export function EngagementDetailPage() {
     }
   }
 
+  async function handleConfirmPermanentDelete() {
+    setDeleteError(null);
+    try {
+      await permanentlyDeleteEngagement.mutateAsync({
+        slug,
+        confirmationSlug: deleteConfirmation,
+      });
+      setShowDeleteConfirm(false);
+      setDeleteConfirmation("");
+      navigate("/engagements");
+    } catch (error) {
+      setShowDeleteConfirm(false);
+      setDeleteError(getErrorMessage(error));
+    }
+  }
+
   return (
     <>
       <p className="mb-3 text-sm">
@@ -64,9 +86,9 @@ export function EngagementDetailPage() {
         </Link>
       </p>
 
-      {archiveError && (
+      {(archiveError || deleteError) && (
         <div className="mb-4">
-          <InlineAlert message={archiveError} />
+          <InlineAlert message={archiveError ?? deleteError ?? ""} />
         </div>
       )}
 
@@ -119,6 +141,16 @@ export function EngagementDetailPage() {
                     Archive
                   </Button>
                 )}
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeleteConfirmation("");
+                    setShowDeleteConfirm(true);
+                  }}
+                >
+                  Delete permanently
+                </Button>
               </>
             }
           />
@@ -236,6 +268,33 @@ export function EngagementDetailPage() {
             onConfirm={() => void handleConfirmArchive()}
             onCancel={() => setShowArchiveConfirm(false)}
           />
+          <ConfirmDialog
+            open={showDeleteConfirm}
+            title="Permanently delete engagement"
+            description={`Permanently delete "${engagementQuery.data.name}"? This removes all findings, tasks, evidence files, audit history, and versioned engagement artifacts. This action cannot be undone. Active tasks, agent runs, pending approvals, and legal holds must be resolved first.`}
+            confirmLabel="Delete permanently"
+            isPending={permanentlyDeleteEngagement.isPending}
+            confirmDisabled={deleteConfirmation !== engagementQuery.data.slug}
+            onConfirm={() => void handleConfirmPermanentDelete()}
+            onCancel={() => setShowDeleteConfirm(false)}
+          >
+            <label
+              htmlFor="permanent-delete-confirmation"
+              className="block text-sm font-medium text-slate-700"
+            >
+              Type{" "}
+              <span className="font-mono">{engagementQuery.data.slug}</span> to
+              confirm
+            </label>
+            <input
+              id="permanent-delete-confirmation"
+              type="text"
+              autoComplete="off"
+              value={deleteConfirmation}
+              onChange={(event) => setDeleteConfirmation(event.target.value)}
+              className="mt-1 w-full rounded border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-red-500 focus:outline-none"
+            />
+          </ConfirmDialog>
         </>
       )}
     </>

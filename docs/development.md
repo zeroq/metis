@@ -237,7 +237,8 @@ see it. Mutations also require the appropriate engagement capability.
 | `/api/auth/login/` | POST | Session login; CSRF-protected; returns session user |
 | `/api/auth/logout/` | POST | Flush session and rotate CSRF token |
 | `/api/engagements/` | GET, POST | List/create accessible engagements |
-| `/api/engagements/<slug>/` | GET, PATCH, PUT, DELETE | Detail/update/archive (DELETE archives) |
+| `/api/engagements/<slug>/` | GET, PATCH, PUT, DELETE | Detail/update/archive (DELETE soft-archives as `ARCHIVED`) |
+| `/api/engagements/<slug>/permanent-delete/` | DELETE | Lead/creator/staff only; requires `{"confirmation_slug": "<slug>"}`; blocked while active work, pending approvals, running tools, or legal holds exist; permanently removes records, evidence binaries, and Git workspace |
 | `/api/engagements/<slug>/scope-rules/` | GET, POST | List/create scope rules |
 | `/api/engagements/<slug>/scope-rules/<uuid>/` | GET, PATCH, PUT, DELETE | Rule detail/mutations |
 | `/api/engagements/<slug>/audit-events/` | GET | Read-only audit trail |
