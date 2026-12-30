@@ -56,4 +56,4 @@ scope_rules:
   rule_type: ALLOW
   target_kind: URL_PREFIX
 slug: shop
-status: DRAFT
+status: ACTIVE
