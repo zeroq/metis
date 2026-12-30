@@ -48,6 +48,12 @@ memberships:
 model_policy: {}
 name: Shop
 schema_version: 1
-scope_rules: []
+scope_rules:
+- added_by: admin
+  id: 5f00f78f-0c83-46ae-8e8a-d6ab55d56283
+  notes: ''
+  pattern: http://192.168.178.39:3000
+  rule_type: ALLOW
+  target_kind: URL_PREFIX
 slug: shop
 status: DRAFT
