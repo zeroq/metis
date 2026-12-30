@@ -9,6 +9,7 @@ from apps.approvals.services import ApprovalError
 from apps.engagements.autonomy import approval_required_tool
 from apps.engagements.models import Engagement
 from apps.engagements.scope import ScopeValidator
+from apps.events.services import record_event
 from apps.evidence.services import create_tool_output_artifact
 from apps.evidence.storage import LocalEvidenceStorage
 from apps.executions.models import ToolInvocation
@@ -23,7 +24,16 @@ from .exceptions import (
     ToolTimeoutError,
 )
 from .mcp import call_mcp_tool
-from .network_policy import extract_target_host, safety_block_reason
+from .network_policy import (
+    EgressAudit,
+    EgressBlocked,
+    EgressPolicy,
+    docker_egress_network,
+    egress_proxy_environment,
+    egress_proxy_required,
+    extract_target_host,
+    validate_proxy_configuration,
+)
 from .policy import (
     enforce_blackout,
     extract_scope_values,
@@ -115,13 +125,25 @@ class ToolExecutor:
             )
         return tools[request.tool_id]
 
-    def _validate_request(self, request: ToolInvocationRequest, tool: LoadedArtifact):
+    def _validate_request(
+        self,
+        request: ToolInvocationRequest,
+        tool: LoadedArtifact,
+        *,
+        egress: EgressAudit | None = None,
+    ):
         spec = tool.data
         execution_cfg = spec["execution"]
         limits = resolve_execution_limits(
             self.engagement,
             spec,
             global_require_isolation=self.global_require_isolation,
+        )
+        egress_audit = egress or EgressAudit()
+        egress_policy = EgressPolicy(
+            self.engagement,
+            scope_validator=self.scope_validator,
+            audit=egress_audit,
         )
 
         # 0. Explicit operator emergency stop blocks all tool execution (#53).
@@ -170,12 +192,13 @@ class ToolExecutor:
                     f"Tool '{request.tool_id}' requires explicit human approval before execution."
                 )
 
-        # 4. Deterministic scope check (Section 8.1)
+        # 4. Deterministic scope and network egress check (Sections 8.1, 8.3)
         if len(request.targets) > limits.max_targets:
             raise ToolPolicyViolation(
                 f"Too many targets ({len(request.targets)} > {limits.max_targets})."
             )
-        self._validate_scope(request, spec)
+        self._validate_scope(request, spec, egress_policy)
+        self._validate_egress_configuration(request, spec, egress_policy)
 
         # 5. Blackout windows are deterministic policy, never model-controlled (#53).
         enforce_blackout(limits)
@@ -195,7 +218,7 @@ class ToolExecutor:
                 f"Tool '{request.tool_id}' declares unsupported isolation '{isolation}'."
             )
 
-        return limits, approval_request
+        return limits, approval_request, egress_policy
 
     def _validate_mcp_request(
         self, request: ToolInvocationRequest, spec: dict
@@ -216,10 +239,23 @@ class ToolExecutor:
                 "scope_argument_paths."
             )
 
-    def _validate_scope(self, request: ToolInvocationRequest, spec: dict) -> None:
-        if not spec["requires_scope_check"]:
-            return
+    @staticmethod
+    def _unique_values(values) -> list[str]:
+        unique: list[str] = []
+        for value in values:
+            if not isinstance(value, str):
+                continue
+            clean = value.strip()
+            if clean and clean not in unique:
+                unique.append(clean)
+        return unique
 
+    def _validate_scope(
+        self,
+        request: ToolInvocationRequest,
+        spec: dict,
+        egress_policy: EgressPolicy,
+    ) -> None:
         kind = spec["kind"]
         scoped_values: list[str] = []
 
@@ -227,28 +263,68 @@ class ToolExecutor:
             arguments = request.mcp_arguments or {}
             for path in spec["execution"].get("scope_argument_paths", []):
                 scoped_values.extend(extract_scope_values(arguments, path))
-            if not scoped_values and not request.targets:
+            if (
+                spec["requires_scope_check"]
+                and not scoped_values
+                and not request.targets
+            ):
                 raise ToolPolicyViolation(
                     f"Tool '{request.tool_id}' requires at least one in-scope target or scope argument."
                 )
 
-        elif not request.targets:
+        elif spec["requires_scope_check"] and not request.targets:
             raise ToolPolicyViolation(
                 f"Tool '{request.tool_id}' requires at least one target for scope validation."
             )
 
-        for target in [*request.targets, *scoped_values]:
-            decision = self.scope_validator.evaluate_target(target)
-            if not decision.allowed:
-                raise ToolPolicyViolation(
-                    f"Scope check failed for target '{target}': {decision.reason}"
-                )
-            blocked = safety_block_reason(target)
-            if blocked:
-                raise ToolPolicyViolation(
-                    f"Scope check failed for target '{target}': "
-                    f"Target address blocked ({blocked})."
-                )
+        egress_values = [*request.targets, *scoped_values]
+        if kind == "mcp_http":
+            endpoint = spec["execution"].get("url")
+            if endpoint:
+                egress_values.append(endpoint)
+        if not egress_values:
+            return
+        if not spec["requires_scope_check"] and not request.targets and not scoped_values:
+            return
+
+        for target in self._unique_values(egress_values):
+            egress_policy.validate_or_raise(target, stage="preflight")
+
+    def _validate_egress_configuration(
+        self,
+        request: ToolInvocationRequest,
+        spec: dict,
+        egress_policy: EgressPolicy,
+    ) -> None:
+        """Enforce optional deployment egress proxy/network fail-closed policy."""
+        first_target = next(iter(request.targets or []), "")
+        proxy_url, proxy_error = validate_proxy_configuration()
+        if proxy_error:
+            decision = egress_policy.record_configuration_block(
+                reason=proxy_error, target=first_target
+            )
+            raise EgressBlocked(
+                f"Egress configuration blocked: {proxy_error}", decision=decision
+            )
+        if not egress_proxy_required() or proxy_url:
+            return
+
+        execution_cfg = spec["execution"]
+        isolation = execution_cfg.get("isolation", "local")
+        network = docker_egress_network(
+            execution_cfg.get("container_network", "none")
+        )
+        network_disabled = isolation == "docker" and network == "none"
+        if network_disabled:
+            return
+        reason = (
+            "Controlled egress proxy is required for network-capable tools; "
+            "configure METIS_EGRESS_PROXY_URL or use a network-none Docker sandbox."
+        )
+        decision = egress_policy.record_configuration_block(
+            reason=reason, target=first_target
+        )
+        raise EgressBlocked(f"Egress configuration blocked: {reason}", decision=decision)
 
     def _assert_execution_not_stopped(self) -> None:
         stop = (
@@ -422,6 +498,52 @@ class ToolExecutor:
             logger.exception("Failed to persist tool invocation audit record.")
             return None
 
+    def _persist_egress_audit(
+        self, invocation: ToolInvocation | None, egress: EgressAudit | None
+    ) -> None:
+        if invocation is None or egress is None:
+            return
+        if not egress.decisions and not invocation.egress_audit:
+            return
+        invocation.egress_audit = egress.to_dict()
+        self._save_invocation(invocation, ["egress_audit"])
+
+    def _record_blocked_egress_event(
+        self, invocation: ToolInvocation | None, request: ToolInvocationRequest
+    ) -> None:
+        if invocation is None:
+            return
+        try:
+            hosts = sorted(
+                {
+                    extract_target_host(target)
+                    for target in request.targets or []
+                    if extract_target_host(target)
+                }
+            )
+            record_event(
+                engagement=self.engagement,
+                event_type="tool.egress.blocked",
+                payload={
+                    "invocation_id": str(invocation.id),
+                    "tool_id": request.tool_id,
+                    "transport": invocation.transport,
+                    "target_hosts": hosts,
+                    "decisions": list(
+                        (invocation.egress_audit or {}).get("decisions", [])
+                    ),
+                    "summary": (
+                        f"Blocked network egress for tool '{request.tool_id}'."
+                    ),
+                },
+                correlation_id=str(invocation.correlation_id or "")[:64] or None,
+                task_id=invocation.task_id,
+                finding_id=invocation.finding_id,
+                agent_run_id=invocation.agent_run_id,
+            )
+        except Exception:
+            logger.exception("Failed to record blocked egress audit event.")
+
     def _record_tool_metadata(
         self,
         invocation: ToolInvocation | None,
@@ -525,10 +647,13 @@ class ToolExecutor:
 
     def execute(self, request: ToolInvocationRequest) -> ToolExecutionResult:
         invocation = self._begin_invocation(request)
+        egress = EgressAudit()
         try:
             tool = self._load_tool(request)
             self._record_tool_metadata(invocation, tool, request)
-            limits, approval_request = self._validate_request(request, tool)
+            limits, approval_request, egress_policy = self._validate_request(
+                request, tool, egress=egress
+            )
             # Throttle and concurrency admission share one IMMEDIATE
             # transaction so parallel workers cannot both pass a per-target
             # rate check or consume the same concurrency slot (#53).
@@ -542,17 +667,27 @@ class ToolExecutor:
                     invocation, ["approval_request", "approved"]
                 )
             self._assert_execution_not_stopped()
-            result = self._run(request, tool, limits, invocation)
+            result = self._run(
+                request, tool, limits, invocation, egress_policy
+            )
         except ToolPolicyViolation as exc:
+            self._persist_egress_audit(invocation, egress)
+            if egress.has_blocked():
+                self._record_blocked_egress_event(invocation, request)
             self._finish_invocation(invocation, status=ToolInvocation.Status.BLOCKED, error_message=str(exc))
             raise
         except ToolTimeoutError as exc:
+            self._persist_egress_audit(invocation, egress)
             self._finish_invocation(invocation, status=ToolInvocation.Status.TIMED_OUT, error_message=str(exc))
             raise
         except ToolExecutionError as exc:
+            self._persist_egress_audit(invocation, egress)
+            if egress.has_blocked():
+                self._record_blocked_egress_event(invocation, request)
             self._finish_invocation(invocation, status=ToolInvocation.Status.FAILED, error_message=str(exc))
             raise
         except Exception as exc:
+            self._persist_egress_audit(invocation, egress)
             self._finish_invocation(
                 invocation,
                 status=ToolInvocation.Status.FAILED,
@@ -560,6 +695,7 @@ class ToolExecutor:
             )
             raise
 
+        self._persist_egress_audit(invocation, egress)
         status = (
             ToolInvocation.Status.SUCCEEDED
             if result.exit_code == 0
@@ -580,11 +716,15 @@ class ToolExecutor:
         tool: LoadedArtifact,
         limits,
         invocation: ToolInvocation | None,
+        egress_policy: EgressPolicy,
     ) -> ToolExecutionResult:
         spec = tool.data
         execution_cfg = spec["execution"]
         kind = spec["kind"]
-        env = self._build_isolated_env(execution_cfg.get("env_allowlist", []))
+        env = {
+            **self._build_isolated_env(execution_cfg.get("env_allowlist", [])),
+            **egress_proxy_environment(),
+        }
 
         if kind == "cli":
             stdout, stderr, exit_code, truncated = self._run_cli(
@@ -600,6 +740,7 @@ class ToolExecutor:
                 timeout_seconds=limits.timeout_seconds,
                 max_output_bytes=limits.max_output_bytes,
                 protocol_version=execution_cfg.get("protocol_version"),
+                egress_policy=egress_policy,
             )
             if mcp_result.is_error:
                 stdout, stderr, exit_code = "", mcp_result.text, 1
@@ -641,7 +782,12 @@ class ToolExecutor:
         isolation = execution_cfg.get("isolation", "local")
         sandbox_spec = SandboxSpec(
             command=command,
-            env=self._build_isolated_env(execution_cfg.get("env_allowlist", [])),
+            env={
+                **self._build_isolated_env(
+                    execution_cfg.get("env_allowlist", [])
+                ),
+                **egress_proxy_environment(),
+            },
             timeout_seconds=limits.timeout_seconds,
             max_output_bytes=limits.max_output_bytes,
             memory_mb=min(
@@ -653,7 +799,9 @@ class ToolExecutor:
                 limits.max_cpus,
             ),
             container_image=execution_cfg.get("container_image"),
-            container_network=execution_cfg.get("container_network", "none"),
+            container_network=docker_egress_network(
+                execution_cfg.get("container_network", "none")
+            ),
         )
         sandbox = self.docker_sandbox if isolation == "docker" else self.local_sandbox
         result = sandbox.run(sandbox_spec)

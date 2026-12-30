@@ -5,17 +5,23 @@ notification, and tools/call. The transport endpoint and allowed tool names are
 always sourced from the trusted Git manifest, never from model output.
 """
 
+import http.client
 import json
 import os
 import select
+import socket
 import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
+from urllib.parse import urljoin, urlparse, urlunsplit
 
 from .exceptions import McpProtocolError, ToolExecutionError, ToolTimeoutError
+from .network_policy import (
+    EgressBlocked,
+    EgressPolicy,
+    max_redirect_hops,
+)
 
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 _CLIENT_INFO = {"name": "metis-runtime", "version": "0.1.0"}
@@ -194,8 +200,44 @@ class McpStdioClient:
         self._process = None
 
 
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection whose socket connects to a prevalidated IP address."""
+
+    def __init__(self, host, port, *, connect_host, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._connect_host = connect_host
+
+    def connect(self):
+        self.sock = socket.create_connection(
+            (self._connect_host, self.port),
+            self.timeout,
+            self.source_address,
+        )
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection pinned to an IP while preserving Host/SNI validation."""
+
+    def __init__(self, host, port, *, connect_host, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._connect_host = connect_host
+
+    def connect(self):
+        sock = socket.create_connection(
+            (self._connect_host, self.port),
+            self.timeout,
+            self.source_address,
+        )
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
 class McpHttpClient:
-    """Speaks Streamable HTTP JSON-RPC, including single-event SSE responses."""
+    """Speaks Streamable HTTP JSON-RPC, including single-event SSE responses.
+
+    Redirects are handled explicitly (never automatically) so every hop is
+    revalidated against engagement scope and DNS safety before connection, and
+    each validated request connects to the approved IP to prevent DNS rebinding.
+    """
 
     def __init__(
         self,
@@ -204,6 +246,8 @@ class McpHttpClient:
         timeout_seconds: int,
         max_output_bytes: int,
         protocol_version: str = DEFAULT_PROTOCOL_VERSION,
+        egress_policy: EgressPolicy | None = None,
+        max_redirects: int | None = None,
     ) -> None:
         if not url.startswith(("http://", "https://")):
             raise ToolExecutionError("MCP HTTP endpoint must be an http(s) URL.")
@@ -211,8 +255,25 @@ class McpHttpClient:
         self.timeout_seconds = timeout_seconds
         self.max_output_bytes = max_output_bytes
         self.protocol_version = protocol_version
+        self.egress_policy = egress_policy
+        self.max_redirects = (
+            max(0, int(max_redirects))
+            if max_redirects is not None
+            else max_redirect_hops()
+        )
         self._next_id = 1
         self._session_id: str | None = None
+        self._session_origin: tuple[str, str, int] | None = None
+
+    @staticmethod
+    def _origin(url: str) -> tuple[str, str, int]:
+        parsed = urlparse(url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return (
+            (parsed.scheme or "").lower(),
+            (parsed.hostname or "").lower(),
+            port,
+        )
 
     def _decode_body(self, content_type: str, body: bytes) -> dict:
         text = body.decode("utf-8", errors="replace")
@@ -234,35 +295,153 @@ class McpHttpClient:
             raise McpProtocolError("MCP server returned a non-object response.")
         return message
 
-    def _post(self, payload: dict) -> dict:
+    def _validate_request_target(
+        self, url: str, *, stage: str, hop: int | None
+    ) -> str | None:
+        """Validate URL scope/DNS and return the pinned IP (or None)."""
+        if self.egress_policy is None:
+            return None
+        decision = self.egress_policy.evaluate_target(url, stage=stage, hop=hop)
+        if not decision.allowed:
+            if stage == "redirect":
+                raise EgressBlocked(
+                    f"Redirect blocked at hop {hop} for host "
+                    f"'{decision.attempted_host}': {decision.reason}",
+                    decision=decision,
+                )
+            raise EgressBlocked(
+                f"Scope check failed for target host '{decision.attempted_host}': "
+                f"{decision.reason}",
+                decision=decision,
+            )
+        if decision.target_kind == "ip" and decision.attempted_ip:
+            return decision.attempted_ip
+        if decision.resolved_addresses:
+            return decision.resolved_addresses[0]
+        return None
+
+    def _send(
+        self,
+        url: str,
+        payload: dict,
+        *,
+        pinned_ip: str | None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        parsed = urlparse(url)
+        scheme = (parsed.scheme or "").lower()
+        host = parsed.hostname
+        if scheme not in ("http", "https") or not host:
+            raise ToolExecutionError("MCP HTTP endpoint must be an http(s) URL.")
+        try:
+            port = parsed.port or (443 if scheme == "https" else 80)
+        except ValueError as exc:
+            raise ToolExecutionError("MCP HTTP endpoint has an invalid port.") from exc
+        path = urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+        ascii_host = host.encode("idna").decode("ascii") if not _is_ascii(host) else host
+
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             "MCP-Protocol-Version": self.protocol_version,
         }
-        if self._session_id:
+        if self._session_id and (
+            self._session_origin is None
+            or self._session_origin == self._origin(url)
+        ):
             headers["Mcp-Session-Id"] = self._session_id
 
-        request = urllib.request.Request(
-            self.url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
+        body = json.dumps(payload).encode("utf-8")
+        connect_host = pinned_ip or ascii_host
+        connection = (
+            _PinnedHTTPSConnection(
+                ascii_host,
+                port,
+                connect_host=connect_host,
+                timeout=self.timeout_seconds,
+            )
+            if scheme == "https"
+            else _PinnedHTTPConnection(
+                ascii_host,
+                port,
+                connect_host=connect_host,
+                timeout=self.timeout_seconds,
+            )
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
-                body = response.read(self.max_output_bytes + 1)
-                session_id = response.headers.get("Mcp-Session-Id")
-                if session_id:
-                    self._session_id = session_id
-                return self._decode_body(response.headers.get("Content-Type", ""), body)
-        except urllib.error.HTTPError as exc:
-            body = exc.read(self.max_output_bytes + 1).decode("utf-8", errors="replace")
-            raise McpProtocolError(
-                f"MCP HTTP request failed with status {exc.code}: {body[:500]}"
-            ) from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
+            connection.request("POST", path, body=body, headers=headers)
+            response = connection.getresponse()
+            response_body = response.read(self.max_output_bytes + 1)
+            response_headers = {
+                key.lower(): value for key, value in response.getheaders()
+            }
+            return response.status, response_headers, response_body
+        except (OSError, http.client.HTTPException) as exc:
             raise ToolExecutionError(f"MCP HTTP transport failed: {exc}") from exc
+        finally:
+            connection.close()
+
+    def _blocked_redirect(self, target: str, reason: str, hop: int):
+        if self.egress_policy is not None:
+            decision = self.egress_policy.record_redirect_block(
+                target=target, reason=reason, hop=hop
+            )
+        else:
+            decision = None
+        return EgressBlocked(
+            f"Redirect blocked at hop {hop}: {reason}", decision=decision
+        )
+
+    def _request_following_redirects(
+        self, payload: dict
+    ) -> tuple[int, dict[str, str], bytes, str]:
+        url = self.url
+        hop = 0
+        while True:
+            stage = "request" if hop == 0 else "redirect"
+            pinned_ip = self._validate_request_target(
+                url, stage=stage, hop=hop if hop > 0 else None
+            )
+            status, headers, body = self._send(
+                url, payload, pinned_ip=pinned_ip
+            )
+            location = headers.get("location")
+            if status in (301, 302, 303, 307, 308) and location:
+                next_url = urljoin(url, location)
+                next_parsed = urlparse(next_url)
+                if (
+                    (next_parsed.scheme or "").lower() not in ("http", "https")
+                    or not next_parsed.hostname
+                ):
+                    raise self._blocked_redirect(
+                        next_url,
+                        "Redirect target is not an http(s) URL.",
+                        hop + 1,
+                    )
+                if hop >= self.max_redirects:
+                    raise self._blocked_redirect(
+                        next_url,
+                        f"Redirect hop limit exceeded (max {self.max_redirects}).",
+                        hop + 1,
+                    )
+                hop += 1
+                url = next_url
+                continue
+            return status, headers, body, url
+
+    def _post(self, payload: dict) -> dict:
+        status, headers, body, final_url = self._request_following_redirects(
+            payload
+        )
+        session_id = headers.get("mcp-session-id")
+        if session_id:
+            self._session_id = session_id
+            self._session_origin = self._origin(final_url)
+        if status >= 400:
+            text = body.decode("utf-8", errors="replace")
+            raise McpProtocolError(
+                f"MCP HTTP request failed with status {status}: {text[:500]}"
+            )
+        return self._decode_body(headers.get("content-type", ""), body)
 
     def _notify(self, method: str, params: dict) -> None:
         # Notifications have no id; servers commonly acknowledge with 202.
@@ -312,6 +491,14 @@ class McpHttpClient:
         )
 
 
+def _is_ascii(value: str) -> bool:
+    try:
+        value.encode("ascii")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def call_mcp_tool(
     *,
     kind: str,
@@ -322,6 +509,7 @@ def call_mcp_tool(
     timeout_seconds: int,
     max_output_bytes: int,
     protocol_version: str | None = None,
+    egress_policy: EgressPolicy | None = None,
 ) -> McpToolResult:
     """Dispatch to the correct MCP transport using trusted manifest config."""
     if kind == "mcp_stdio":
@@ -340,6 +528,7 @@ def call_mcp_tool(
             timeout_seconds=timeout_seconds,
             max_output_bytes=max_output_bytes,
             protocol_version=protocol_version or DEFAULT_PROTOCOL_VERSION,
+            egress_policy=egress_policy,
         )
         return client.call_tool(tool_name, arguments)
 

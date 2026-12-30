@@ -77,6 +77,11 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `AZURE_KEY_VAULT_URL`, `AZURE_ACCESS_TOKEN` | Azure Key Vault backend | Server-side only |
 | `METIS_TOOL_REQUIRE_ISOLATION` | Refuse non-Docker tools when `True` | Recommended `True` when Docker is available |
 | `METIS_TOOL_DOCKER_BIN` | Docker executable | Usually `docker` |
+| `METIS_EGRESS_MAX_REDIRECTS` | Maximum validated HTTP redirect hops for MCP HTTP | Default `3`; blocked hops are audited |
+| `METIS_EGRESS_MAX_RESOLVED_ADDRESSES` | Maximum DNS answers validated per target | Default `32` |
+| `METIS_EGRESS_PROXY_URL` | Controlled HTTP(S) egress proxy URL | Optional; injected into CLI/MCP child env and used as the deployment proxy boundary |
+| `METIS_EGRESS_PROXY_REQUIRED` | Fail closed for network-capable tools unless proxy is configured | Recommended `True` on hosts where arbitrary tool children must not egress directly; a Docker `network=none` sandbox is exempt |
+| `METIS_EGRESS_DOCKER_NETWORK` | Docker network override for isolated CLI tools | Empty preserves manifest network; set to a proxy-only bridge/firewalled network or `none` |
 | `METIS_CHANNEL_LAYER_BACKEND` | Channels layer class | Default in-memory is single-process only; use `channels_redis.core.RedisChannelLayer` for cross-process fan-out |
 | `METIS_REDIS_URL` | Redis URL for shared Channels layer | Only used with the Redis backend; install `channels-redis` in the deployment environment |
 
@@ -143,6 +148,55 @@ forward `/api` and `/admin` to Django. If the frontend is served from a
 different origin, set `VITE_API_BASE_URL` at build time and include the
 frontend origin in `CORS_ALLOWED_ORIGINS`. When served same-origin behind the
 proxy, leave `VITE_API_BASE_URL` empty.
+
+## Runtime network egress and redirect enforcement
+
+Tool execution enforces scope at the runtime network-egress boundary (#49,
+ADR 0012):
+
+- Before any CLI, Docker-sandboxed, or MCP request runs, the runtime validates
+  every supplied target and MCP scope argument against engagement ALLOW/EXCLUDE
+  rules, resolves hostnames, and checks **all** resolved IPv4/IPv6 addresses.
+  Loopback, link-local, cloud-metadata, multicast, unspecified, and reserved
+  addresses are always blocked. Private/non-global ranges are blocked unless
+  explicitly authorized by an engagement ALLOW CIDR rule (and still subject to
+  EXCLUDE rules and safety blocks). Resolution failures and too many answers
+  fail closed.
+- MCP HTTP handles redirects deterministically: it revalidates each redirect
+  hop before connecting, caps hops (`METIS_EGRESS_MAX_REDIRECTS`), audits
+  blocked redirects, and connects to the validated IP while preserving Host
+  and TLS SNI to prevent DNS rebinding.
+- Allowed and blocked DNS/redirect/egress decisions are stored as sanitized
+  JSON in `ToolInvocation.egress_audit` (attempted host/IP, resolved
+  addresses, stage/hop, and reason). Blocked decisions also emit a durable
+  `tool.egress.blocked` event. Error messages and audit records avoid full
+  query strings/credentials.
+
+**Local vs production guarantees.** In-process preflight and MCP HTTP
+enforcement are always active. CLI and MCP stdio child processes are validated
+before spawning, but an arbitrary child can still make its own DNS/redirect
+choices or ignore proxy environment variables. For host-level enforcement in
+production, configure a controlled egress proxy and a network boundary that
+only permits traffic to that proxy:
+
+```bash
+export METIS_EGRESS_PROXY_URL=http://127.0.0.1:3128
+export METIS_EGRESS_PROXY_REQUIRED=true
+# Optional Docker network override for isolated CLI tools:
+# export METIS_EGRESS_DOCKER_NETWORK=metis-egress-only
+# Or disable container networking entirely:
+# export METIS_EGRESS_DOCKER_NETWORK=none
+```
+
+Use a proxy/firewall network (for example, a dedicated Docker bridge whose
+only route is the egress proxy) for untrusted or arbitrary tools;
+`METIS_EGRESS_PROXY_REQUIRED=true` fails closed for network-capable tools when
+no proxy is configured (a Docker `network=none` sandbox is treated as no
+egress). Prefer the pinned recon adapter images for CLI recon because their
+behavior is reviewed and digest-locked. Local development without these
+optional settings gives deterministic scope/DNS preflight and MCP HTTP
+protection, but cannot stop a malicious local binary from bypassing DNS or
+proxy conventions.
 
 ## Recon adapter images, mirroring, and promotion
 

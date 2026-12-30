@@ -210,6 +210,24 @@ METIS_TOOL_REQUIRE_ISOLATION = (
     os.environ.get("METIS_TOOL_REQUIRE_ISOLATION", "False").lower() == "true"
 )
 
+# Runtime network egress enforcement (#49). Precise per-invocation DNS/scope
+# checks and MCP HTTP redirect validation are always active. These optional
+# settings add deployment-level controls for arbitrary CLI and MCP stdio child
+# processes. See docs/deployment.md for local-vs-production guarantees.
+METIS_EGRESS_MAX_REDIRECTS = int(
+    os.environ.get("METIS_EGRESS_MAX_REDIRECTS", "3")
+)
+METIS_EGRESS_MAX_RESOLVED_ADDRESSES = int(
+    os.environ.get("METIS_EGRESS_MAX_RESOLVED_ADDRESSES", "32")
+)
+METIS_EGRESS_PROXY_URL = os.environ.get("METIS_EGRESS_PROXY_URL", "").strip()
+METIS_EGRESS_PROXY_REQUIRED = (
+    os.environ.get("METIS_EGRESS_PROXY_REQUIRED", "False").lower() == "true"
+)
+METIS_EGRESS_DOCKER_NETWORK = os.environ.get(
+    "METIS_EGRESS_DOCKER_NETWORK", ""
+).strip()
+
 # UTC Storage Requirement (Section 9)
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"

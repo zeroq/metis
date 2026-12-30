@@ -138,6 +138,9 @@ variables (full list and deployment guidance in
 - `METIS_WORKER_POLL_INTERVAL`, `METIS_WORKER_MAX_CONCURRENCY`,
   `METIS_WORKER_HEARTBEAT_FILE`
 - `METIS_TOOL_REQUIRE_ISOLATION`, `METIS_TOOL_DOCKER_BIN`
+- `METIS_EGRESS_MAX_REDIRECTS`, `METIS_EGRESS_MAX_RESOLVED_ADDRESSES`,
+  `METIS_EGRESS_PROXY_URL`, `METIS_EGRESS_PROXY_REQUIRED`,
+  `METIS_EGRESS_DOCKER_NETWORK` (runtime egress/redirect scope enforcement)
 
 Never commit `.env`, secrets, real customer data, or unredacted evidence.
 `.env.example` contains placeholders only.

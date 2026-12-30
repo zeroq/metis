@@ -27,6 +27,7 @@ class ToolInvocationAdmin(admin.ModelAdmin):
         "mcp_tool_name",
         "targets",
         "arguments",
+        "egress_audit",
         "approved",
         "status",
         "error_message",

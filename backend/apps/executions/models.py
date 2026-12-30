@@ -38,6 +38,8 @@ class ToolInvocation(models.Model):
 
     targets = models.JSONField(default=list, blank=True)
     arguments = models.JSONField(default=dict, blank=True)
+    # Sanitized DNS/scope/redirect/egress decisions for this invocation (#49).
+    egress_audit = models.JSONField(default=dict, blank=True)
     approved = models.BooleanField(default=False)
     approval_request = models.ForeignKey(
         "approvals.ApprovalRequest",
