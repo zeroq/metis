@@ -32,6 +32,7 @@ import type {
 
 const artifactTypes: ArtifactType[] = [
   "TOOL_OUTPUT",
+  "HTTP_REQUEST",
   "HTTP_RESPONSE",
   "SCREENSHOT",
   "LOG",

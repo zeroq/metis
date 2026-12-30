@@ -252,6 +252,7 @@ export interface AuditEvent {
 
 export type ArtifactType =
   | "TOOL_OUTPUT"
+  | "HTTP_REQUEST"
   | "HTTP_RESPONSE"
   | "SCREENSHOT"
   | "LOG"
@@ -399,6 +400,79 @@ export interface EvidenceCreateInput {
   target_id?: string | null;
   derived_from?: string | null;
   derivation_reason?: string;
+}
+
+export type TrafficSource = "PROXY" | "TOOL" | "REPLAY" | "IMPORT";
+export type TrafficBindingRole = "PRIMARY" | "SUPPORTING" | "VALIDATION";
+
+export interface TrafficFindingBinding {
+  id: string;
+  exchange: string;
+  finding: string;
+  finding_title: string;
+  role: TrafficBindingRole;
+  note: string;
+  bound_by: string | null;
+  bound_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TrafficExchange {
+  id: string;
+  engagement: string;
+  source: TrafficSource;
+  method: string;
+  url: string;
+  scheme: string;
+  host: string;
+  port: number | null;
+  path: string;
+  query: string;
+  status_code: number | null;
+  reason_phrase: string;
+  request_headers: Record<string, string>;
+  response_headers: Record<string, string>;
+  request_media_type: string;
+  response_media_type: string;
+  request_size: number;
+  response_size: number;
+  duration_ms: number | null;
+  request_evidence: string | null;
+  response_evidence: string | null;
+  request_evidence_purged: boolean;
+  response_evidence_purged: boolean;
+  tool_invocation: string | null;
+  tool_id: string;
+  tool_version: string;
+  agent_run_id: string | null;
+  task_id: string | null;
+  target: string | null;
+  endpoint: string | null;
+  correlation_id: string;
+  metadata: Record<string, unknown>;
+  capture_error: string;
+  bindings: TrafficFindingBinding[];
+  captured_at: string;
+}
+
+export interface TrafficFilters {
+  page?: number;
+  search?: string;
+  method?: string;
+  status_code?: string;
+  host?: string;
+  source?: string;
+  task_id?: string;
+  target_id?: string;
+  endpoint_id?: string;
+  finding_id?: string;
+}
+
+export interface TrafficBindInput {
+  finding_id: string;
+  role?: TrafficBindingRole;
+  note?: string;
 }
 
 export interface CollaborationEvent {

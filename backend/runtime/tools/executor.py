@@ -1,7 +1,6 @@
 import logging
 import os
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any
 
 from apps.approvals import services as approval_services
@@ -31,6 +30,7 @@ from .network_policy import (
     docker_egress_network,
     egress_proxy_environment,
     egress_proxy_required,
+    egress_proxy_url,
     extract_target_host,
     validate_proxy_configuration,
 )
@@ -40,6 +40,11 @@ from .policy import (
     resolve_execution_limits,
     validate_cli_args,
     validate_mcp_arguments,
+)
+from .rate_limit import (
+    admit_target_concurrency,
+    enforce_target_throttle,
+    request_hosts,
 )
 from .recon_normalize import PARSER_VERSION, SUPPORTED_TOOL_IDS
 from .sandbox import DockerSandbox, LocalSandbox, SandboxSpec
@@ -341,14 +346,7 @@ class ToolExecutor:
 
     @staticmethod
     def _request_hosts(targets) -> set[str]:
-        hosts: set[str] = set()
-        for target in targets or []:
-            if not isinstance(target, str):
-                continue
-            host = extract_target_host(target)
-            if host:
-                hosts.add(host)
-        return hosts
+        return request_hosts(targets)
 
     def _enforce_target_throttle(
         self,
@@ -356,74 +354,9 @@ class ToolExecutor:
         limits,
         invocation: ToolInvocation | None = None,
     ) -> None:
-        """Deterministic per-target throttling backed by durable audit rows.
-
-        A safe rejection prevents autonomous retry storms from overloading a
-        target when policy limits are configured (#53/#57). Zero disables the
-        corresponding check. Model-supplied rate flags cannot override this.
-        """
-        max_per_second = limits.max_requests_per_second_per_target
-        max_per_minute = limits.max_requests_per_minute_per_target
-        min_interval_ms = limits.min_target_interval_ms
-        if max_per_second <= 0 and max_per_minute <= 0 and min_interval_ms <= 0:
-            return
-        hosts = self._request_hosts(request.targets)
-        if not hosts:
-            return
-        now = timezone.now()
-        second_start = now - timedelta(seconds=1) if max_per_second > 0 else None
-        window_start = now - timedelta(seconds=60) if max_per_minute > 0 else None
-        lookback_seconds = max(
-            1.0,
-            60.0 if max_per_minute > 0 else 0.0,
-            min_interval_ms / 1000.0 if min_interval_ms > 0 else 0.0,
+        enforce_target_throttle(
+            self.engagement, request.targets, limits, invocation
         )
-        recent = (
-            ToolInvocation.objects.filter(
-                engagement=self.engagement,
-                started_at__gte=now - timedelta(seconds=lookback_seconds),
-                admitted_at__isnull=False,
-            )
-            .exclude(status=ToolInvocation.Status.BLOCKED)
-        )
-        if invocation is not None:
-            recent = recent.exclude(pk=invocation.pk)
-        items = list(recent.order_by("-started_at")[:500])
-        for host in sorted(hosts):
-            matching = [
-                item for item in items if host in self._request_hosts(item.targets)
-            ]
-            if max_per_second > 0:
-                in_second = [
-                    item
-                    for item in matching
-                    if item.started_at >= second_start
-                ]
-                if len(in_second) >= max_per_second:
-                    raise ToolPolicyViolation(
-                        f"Per-target rate limit exceeded for '{host}': "
-                        f"{len(in_second)} call(s) in the last second "
-                        f"(policy max {max_per_second})."
-                    )
-            if max_per_minute > 0:
-                in_window = [
-                    item
-                    for item in matching
-                    if item.started_at >= window_start
-                ]
-                if len(in_window) >= max_per_minute:
-                    raise ToolPolicyViolation(
-                        f"Per-target rate limit exceeded for '{host}': "
-                        f"{len(in_window)} call(s) in the last minute "
-                        f"(policy max {max_per_minute})."
-                    )
-            if min_interval_ms > 0 and matching:
-                elapsed = (now - matching[0].started_at).total_seconds() * 1000
-                if elapsed < min_interval_ms:
-                    raise ToolPolicyViolation(
-                        f"Per-target minimum interval not met for '{host}': "
-                        f"wait {int(min_interval_ms - max(0, elapsed))}ms."
-                    )
 
     def _admit_target_concurrency(
         self,
@@ -431,41 +364,9 @@ class ToolExecutor:
         limits,
         invocation: ToolInvocation | None,
     ) -> None:
-        """Admit an invocation under the per-target concurrency lease (#53).
-
-        ``transaction.atomic`` uses the configured SQLite IMMEDIATE transaction
-        mode, serializing admission across worker threads/processes. Only
-        admitted, unfinished rows count toward the limit, so blocked attempts
-        never consume a slot.
-        """
-        limit = limits.max_concurrent_tool_calls_per_target
-        hosts = self._request_hosts(request.targets)
-        with transaction.atomic():
-            now = timezone.now()
-            if limit > 0 and hosts:
-                stale_cutoff = now - timedelta(
-                    seconds=max(300, int(limits.timeout_seconds) + 60)
-                )
-                active = ToolInvocation.objects.filter(
-                    engagement=self.engagement,
-                    status=ToolInvocation.Status.RUNNING,
-                    admitted_at__isnull=False,
-                    finished_at__isnull=True,
-                    admitted_at__gte=stale_cutoff,
-                )
-                if invocation is not None:
-                    active = active.exclude(pk=invocation.pk)
-                for item in active.order_by("admitted_at")[:500]:
-                    overlap = hosts & self._request_hosts(item.targets)
-                    if overlap:
-                        target = sorted(overlap)[0]
-                        raise ToolPolicyViolation(
-                            f"Per-target concurrency limit reached for '{target}': "
-                            f"policy max {limit} concurrent tool call(s)."
-                        )
-            if invocation is not None:
-                invocation.admitted_at = now
-                invocation.save(update_fields=["admitted_at"])
+        admit_target_concurrency(
+            self.engagement, request.targets, limits, invocation
+        )
 
     def validate_request(self, request: ToolInvocationRequest) -> LoadedArtifact:
         """Validate a request without executing it (used by planning code/tests)."""
@@ -710,6 +611,17 @@ class ToolExecutor:
         )
         return result
 
+    def _should_record_traffic(self, kind: str, execution_cfg: dict) -> bool:
+        if not self.audit:
+            return False
+        if not bool(getattr(settings, "METIS_TRAFFIC_RECORDING_ENABLED", False)):
+            return False
+        if kind not in ("cli", "mcp_stdio"):
+            return False
+        if execution_cfg.get("isolation", "local") == "docker":
+            return False
+        return not egress_proxy_url()
+
     def _run(
         self,
         request: ToolInvocationRequest,
@@ -721,34 +633,56 @@ class ToolExecutor:
         spec = tool.data
         execution_cfg = spec["execution"]
         kind = spec["kind"]
+        recording_proxy = None
+        extra_env: dict[str, str] = {}
+        if self._should_record_traffic(kind, execution_cfg):
+            from .traffic_proxy import RecordingProxyServer
+
+            recording_proxy = RecordingProxyServer(
+                self.engagement,
+                source="PROXY",
+                tool_invocation=invocation,
+                tool_id=request.tool_id,
+                tool_version=tool.version,
+                agent_run_id=request.agent_run_id,
+                task_id=request.task_id,
+                timeout_seconds=limits.timeout_seconds,
+            )
+            recording_proxy.start()
+            extra_env = recording_proxy.proxy_environment
         env = {
             **self._build_isolated_env(execution_cfg.get("env_allowlist", [])),
             **egress_proxy_environment(),
+            **extra_env,
         }
 
-        if kind == "cli":
-            stdout, stderr, exit_code, truncated = self._run_cli(
-                request, execution_cfg, limits
-            )
-        elif kind in ("mcp_stdio", "mcp_http"):
-            mcp_result = call_mcp_tool(
-                kind=kind,
-                execution_cfg=execution_cfg,
-                tool_name=request.mcp_tool_name or "",
-                arguments=request.mcp_arguments or {},
-                env=env,
-                timeout_seconds=limits.timeout_seconds,
-                max_output_bytes=limits.max_output_bytes,
-                protocol_version=execution_cfg.get("protocol_version"),
-                egress_policy=egress_policy,
-            )
-            if mcp_result.is_error:
-                stdout, stderr, exit_code = "", mcp_result.text, 1
+        try:
+            if kind == "cli":
+                stdout, stderr, exit_code, truncated = self._run_cli(
+                    request, execution_cfg, limits, extra_env=extra_env
+                )
+            elif kind in ("mcp_stdio", "mcp_http"):
+                mcp_result = call_mcp_tool(
+                    kind=kind,
+                    execution_cfg=execution_cfg,
+                    tool_name=request.mcp_tool_name or "",
+                    arguments=request.mcp_arguments or {},
+                    env=env,
+                    timeout_seconds=limits.timeout_seconds,
+                    max_output_bytes=limits.max_output_bytes,
+                    protocol_version=execution_cfg.get("protocol_version"),
+                    egress_policy=egress_policy,
+                )
+                if mcp_result.is_error:
+                    stdout, stderr, exit_code = "", mcp_result.text, 1
+                else:
+                    stdout, stderr, exit_code = mcp_result.text, "", 0
+                truncated = mcp_result.truncated
             else:
-                stdout, stderr, exit_code = mcp_result.text, "", 0
-            truncated = mcp_result.truncated
-        else:
-            raise ToolExecutionError(f"Unsupported transport '{kind}'.")
+                raise ToolExecutionError(f"Unsupported transport '{kind}'.")
+        finally:
+            if recording_proxy is not None:
+                recording_proxy.stop()
 
         self._capture_evidence(invocation, stdout, stderr)
         return ToolExecutionResult(
@@ -765,7 +699,12 @@ class ToolExecutor:
         )
 
     def _run_cli(
-        self, request: ToolInvocationRequest, execution_cfg: dict, limits
+        self,
+        request: ToolInvocationRequest,
+        execution_cfg: dict,
+        limits,
+        *,
+        extra_env: dict[str, str] | None = None,
     ) -> tuple[str, str, int, bool]:
         target_args: list[str] = []
         target_flag = execution_cfg.get("target_flag")
@@ -787,6 +726,7 @@ class ToolExecutor:
                     execution_cfg.get("env_allowlist", [])
                 ),
                 **egress_proxy_environment(),
+                **(extra_env or {}),
             },
             timeout_seconds=limits.timeout_seconds,
             max_output_bytes=limits.max_output_bytes,

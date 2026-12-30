@@ -475,6 +475,11 @@ class EngagementAuditEvent(models.Model):
         SECRET_CREDENTIAL_ROTATED = "SECRET_CREDENTIAL_ROTATED", "Secret credential rotated"
         SECRET_CREDENTIAL_REVOKED = "SECRET_CREDENTIAL_REVOKED", "Secret credential revoked"
         SECRET_ACCESSED = "SECRET_ACCESSED", "Secret accessed"
+        TRAFFIC_CAPTURED = "TRAFFIC_CAPTURED", "Traffic exchange captured"
+        TRAFFIC_REPLAYED = "TRAFFIC_REPLAYED", "Traffic exchange replayed"
+        TRAFFIC_REPLAY_BLOCKED = "TRAFFIC_REPLAY_BLOCKED", "Traffic replay blocked by policy"
+        TRAFFIC_BOUND = "TRAFFIC_BOUND", "Traffic evidence bound"
+        TRAFFIC_UNBOUND = "TRAFFIC_UNBOUND", "Traffic evidence unbound"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     engagement = models.ForeignKey(

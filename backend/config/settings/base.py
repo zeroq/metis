@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     "apps.reports",
     "apps.knowledge",
     "apps.operations",
+    "apps.traffic",
 ]
 
 MIDDLEWARE = [
@@ -113,6 +114,19 @@ METIS_GIT_REPO_PATH = _env_path("METIS_GIT_REPO_PATH", REPO_ROOT)
 METIS_DB_PATH = DB_PATH
 METIS_EVIDENCE_DIR = _env_path("METIS_EVIDENCE_DIR", REPO_ROOT / "var" / "evidence")
 METIS_EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+# Bounded HTTP traffic capture (#70). Bodies are stored as evidence artifacts;
+# larger payloads are truncated for capture while original sizes are retained.
+METIS_TRAFFIC_MAX_BODY_BYTES = int(
+    os.environ.get("METIS_TRAFFIC_MAX_BODY_BYTES", "1048576")
+)
+METIS_TRAFFIC_MAX_HEADER_BYTES = int(
+    os.environ.get("METIS_TRAFFIC_MAX_HEADER_BYTES", "65536")
+)
+# Optional runtime recording proxy for local CLI/MCP-stdio tool invocations.
+# Off by default; Docker-insulated tool runs are not proxied by this setting.
+METIS_TRAFFIC_RECORDING_ENABLED = (
+    os.environ.get("METIS_TRAFFIC_RECORDING_ENABLED", "False").lower() == "true"
+)
 
 # Agent Runtime Settings (Sections 4.1 & 9)
 METIS_WORKER_POLL_INTERVAL = float(os.environ.get("METIS_WORKER_POLL_INTERVAL", "2.0"))

@@ -33,6 +33,8 @@ import type {
   TaskCreateInput,
   TaskStatus,
   TaskUpdateInput,
+  TrafficBindInput,
+  TrafficFilters,
   UpdateEngagementInput,
 } from "../types/api";
 
@@ -68,6 +70,9 @@ export const queryKeys = {
   targets: (slug: string) => ["engagements", slug, "targets"] as const,
   endpoints: (slug: string) => ["engagements", slug, "endpoints"] as const,
   findings: (slug: string) => ["engagements", slug, "findings"] as const,
+  traffic: (slug: string) => ["engagements", slug, "traffic"] as const,
+  trafficExchange: (slug: string, exchangeId: string) =>
+    ["engagements", slug, "traffic", exchangeId] as const,
   approvals: (slug: string) => ["engagements", slug, "approvals"] as const,
   reports: (slug: string) => ["engagements", slug, "reports"] as const,
   knowledgeProposals: (slug: string) =>
@@ -673,6 +678,69 @@ export function useFindings(slug: string) {
     queryKey: queryKeys.findings(slug),
     queryFn: () => metisApi.listFindings(slug),
     enabled: Boolean(slug),
+  });
+}
+
+export function useTraffic(
+  slug: string,
+  filters: TrafficFilters = {},
+) {
+  return useQuery({
+    queryKey: [...queryKeys.traffic(slug), filters],
+    queryFn: () => metisApi.listTraffic(slug, filters),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useTrafficExchange(slug: string, exchangeId: string) {
+  return useQuery({
+    queryKey: queryKeys.trafficExchange(slug, exchangeId),
+    queryFn: () => metisApi.getTrafficExchange(slug, exchangeId),
+    enabled: Boolean(slug && exchangeId),
+  });
+}
+
+export function useBindTrafficExchange(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      exchangeId,
+      input,
+    }: {
+      exchangeId: string;
+      input: TrafficBindInput;
+    }) => metisApi.bindTrafficExchange(slug, exchangeId, input),
+    onSuccess: (_binding, variables) => {
+      void client.invalidateQueries({ queryKey: queryKeys.traffic(slug) });
+      void client.invalidateQueries({
+        queryKey: queryKeys.trafficExchange(slug, variables.exchangeId),
+      });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.findings(slug) });
+    },
+  });
+}
+
+export function useUnbindTrafficExchange(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      exchangeId,
+      findingId,
+    }: {
+      exchangeId: string;
+      findingId: string;
+    }) => metisApi.unbindTrafficExchange(slug, exchangeId, findingId),
+    onSuccess: (_result, variables) => {
+      void client.invalidateQueries({ queryKey: queryKeys.traffic(slug) });
+      void client.invalidateQueries({
+        queryKey: queryKeys.trafficExchange(slug, variables.exchangeId),
+      });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.findings(slug) });
+    },
   });
 }
 

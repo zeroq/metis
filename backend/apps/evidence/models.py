@@ -14,6 +14,7 @@ class EvidenceArtifact(models.Model):
 
     class ArtifactType(models.TextChoices):
         TOOL_OUTPUT = "TOOL_OUTPUT", "Tool output"
+        HTTP_REQUEST = "HTTP_REQUEST", "HTTP request"
         HTTP_RESPONSE = "HTTP_RESPONSE", "HTTP response"
         SCREENSHOT = "SCREENSHOT", "Screenshot"
         LOG = "LOG", "Log"

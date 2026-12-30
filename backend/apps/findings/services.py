@@ -533,9 +533,14 @@ def transition_finding(
             "Only engagement leads and reviewers may record finding review outcomes."
         )
     if to_status == Finding.Status.CONFIRMED:
-        if not EvidenceArtifact.objects.filter(
-            engagement_id=finding.engagement_id, finding_id=finding.id
-        ).exists():
+        from apps.traffic.services import finding_has_bound_traffic_evidence
+
+        has_direct_evidence = EvidenceArtifact.objects.filter(
+            engagement_id=finding.engagement_id,
+            finding_id=finding.id,
+            purged_at__isnull=True,
+        ).exists()
+        if not has_direct_evidence and not finding_has_bound_traffic_evidence(finding):
             raise ValidationError(
                 {
                     "status": "A finding cannot be CONFIRMED without linked validation evidence."

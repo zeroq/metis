@@ -24,6 +24,7 @@ import { ReportsPage } from "../pages/ReportsPage";
 import { ScopeEntriesPage } from "../pages/ScopeEntriesPage";
 import { TargetsPage } from "../pages/TargetsPage";
 import { TaskDetailPage } from "../pages/TaskDetailPage";
+import { TrafficPage } from "../pages/TrafficPage";
 
 export function AppRoutes() {
   return (
@@ -48,6 +49,7 @@ export function AppRoutes() {
             <Route path="tasks/:taskId" element={<TaskDetailPage />} />
             <Route path="targets" element={<TargetsPage />} />
             <Route path="evidence" element={<EvidencePage />} />
+            <Route path="traffic" element={<TrafficPage />} />
             <Route path="findings" element={<FindingsPage />} />
             <Route path="reports" element={<ReportsPage />} />
             <Route path="knowledge" element={<KnowledgePage />} />

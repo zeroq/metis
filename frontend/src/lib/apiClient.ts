@@ -57,9 +57,7 @@ function isUnsafeMethod(method: string): boolean {
   return !["GET", "HEAD", "OPTIONS", "TRACE"].includes(method.toUpperCase());
 }
 
-export function buildQuery(
-  params: Record<string, string | number | boolean | null | undefined>,
-): string {
+export function buildQuery<T extends object>(params: T): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== "") {

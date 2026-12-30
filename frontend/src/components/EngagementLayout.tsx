@@ -9,6 +9,7 @@ const navItems: Array<{
   { path: "scope", label: "Scope entries" },
   { path: "targets", label: "Targets & endpoints" },
   { path: "evidence", label: "Evidence browser" },
+  { path: "traffic", label: "HTTP traffic" },
   { path: "findings", label: "Findings" },
   { path: "approvals", label: "Approvals" },
   { path: "agent-runs", label: "Agent runs" },

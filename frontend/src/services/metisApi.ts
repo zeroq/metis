@@ -80,6 +80,10 @@ import type {
   ObservabilitySummary,
   OrchestrationDecision,
   RunTimelineEntry,
+  TrafficBindInput,
+  TrafficExchange,
+  TrafficFilters,
+  TrafficFindingBinding,
 } from "../types/api";
 
 function engagementPath(slug: string): string {
@@ -390,6 +394,32 @@ export const metisApi = {
       method: "POST",
       body: input,
     }),
+
+  listTraffic: (slug: string, filters: TrafficFilters = {}) =>
+    apiRequest<PaginatedResponse<TrafficExchange>>(
+      `${engagementPath(slug)}/traffic/${buildQuery(filters)}`,
+    ),
+
+  getTrafficExchange: (slug: string, exchangeId: string) =>
+    apiRequest<TrafficExchange>(
+      `${engagementPath(slug)}/traffic/${encodeURIComponent(exchangeId)}/`,
+    ),
+
+  bindTrafficExchange: (
+    slug: string,
+    exchangeId: string,
+    input: TrafficBindInput,
+  ) =>
+    apiRequest<TrafficFindingBinding>(
+      `${engagementPath(slug)}/traffic/${encodeURIComponent(exchangeId)}/bind/`,
+      { method: "POST", body: input },
+    ),
+
+  unbindTrafficExchange: (slug: string, exchangeId: string, findingId: string) =>
+    apiRequest<void>(
+      `${engagementPath(slug)}/traffic/${encodeURIComponent(exchangeId)}/unbind/`,
+      { method: "POST", body: { finding_id: findingId } },
+    ),
 
   listFindings: (slug: string) =>
     apiRequest<PaginatedResponse<Finding>>(

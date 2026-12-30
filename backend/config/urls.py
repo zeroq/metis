@@ -33,6 +33,7 @@ from apps.operations.health import live_health_view, ready_health_view
 from apps.reports.views import ReportViewSet
 from apps.targets.views import EndpointViewSet, TargetViewSet
 from apps.tasks.views import TaskViewSet
+from apps.traffic.views import TrafficExchangeViewSet
 from django.contrib import admin
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
@@ -99,6 +100,10 @@ message_reply = AgentMessageViewSet.as_view({"post": "reply"})
 message_read = AgentMessageViewSet.as_view({"post": "mark_read"})
 message_unread = AgentMessageViewSet.as_view({"post": "mark_unread"})
 message_thread = AgentMessageViewSet.as_view({"get": "thread"})
+traffic_list = TrafficExchangeViewSet.as_view({"get": "list"})
+traffic_detail = TrafficExchangeViewSet.as_view({"get": "retrieve"})
+traffic_bind = TrafficExchangeViewSet.as_view({"post": "bind"})
+traffic_unbind = TrafficExchangeViewSet.as_view({"post": "unbind"})
 provider_route_list = ProviderRouteViewSet.as_view({"get": "list", "post": "create"})
 provider_route_detail = ProviderRouteViewSet.as_view(
     {"get": "retrieve", "put": "update", "patch": "partial_update", "delete": "destroy"}
@@ -195,6 +200,26 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/recon/coverage/",
         recon_coverage,
         name="engagement-recon-coverage",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/traffic/",
+        traffic_list,
+        name="engagement-traffic-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/traffic/<uuid:pk>/",
+        traffic_detail,
+        name="engagement-traffic-detail",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/traffic/<uuid:pk>/bind/",
+        traffic_bind,
+        name="engagement-traffic-bind",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/traffic/<uuid:pk>/unbind/",
+        traffic_unbind,
+        name="engagement-traffic-unbind",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/audit-events/",

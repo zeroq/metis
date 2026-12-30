@@ -69,17 +69,7 @@ def _require_int(policy: dict, key: str, minimum: int, maximum: int) -> int:
     return value
 
 
-def resolve_execution_limits(
-    engagement,
-    tool_spec: dict,
-    *,
-    global_require_isolation: bool = False,
-) -> ExecutionLimits:
-    """Merge engagement policy with tool limits, capping at the stricter value.
-
-    Invalid policy configuration fails closed rather than falling back to
-    permissive defaults.
-    """
+def _merged_policy(engagement) -> tuple[dict, tuple[str, ...], bool, tuple[dict, ...]]:
     raw_policy = engagement.execution_policy or {}
     if not isinstance(raw_policy, dict):
         raise ToolPolicyViolation("Execution policy must be a JSON object.")
@@ -106,12 +96,6 @@ def resolve_execution_limits(
     if not isinstance(require_isolation, bool):
         raise ToolPolicyViolation("'require_isolation' must be a boolean.")
 
-    kind = tool_spec["kind"]
-    if kind not in allowed_kinds:
-        raise ToolPolicyViolation(
-            f"Transport '{kind}' is disabled by the engagement execution policy."
-        )
-
     try:
         blackout_windows = tuple(
             validate_blackout_windows(policy.get("blackout_windows") or [])
@@ -119,21 +103,32 @@ def resolve_execution_limits(
     except ValueError as exc:
         raise ToolPolicyViolation(f"Invalid execution policy: {exc}") from exc
 
-    execution_cfg = tool_spec["execution"]
-    tool_timeout = execution_cfg["timeout_seconds"]
-    tool_output = execution_cfg["max_output_bytes"]
+    return policy, tuple(allowed_kinds), require_isolation, blackout_windows
 
+
+def _limits_from_policy(
+    policy: dict,
+    *,
+    allowed_kinds: tuple[str, ...],
+    require_isolation: bool,
+    blackout_windows: tuple[dict, ...],
+    timeout_seconds: int,
+    max_output_bytes: int,
+) -> ExecutionLimits:
     return ExecutionLimits(
-        allowed_kinds=tuple(allowed_kinds),
-        timeout_seconds=min(tool_timeout, _require_int(policy, "max_timeout_seconds", 1, 3600)),
+        allowed_kinds=allowed_kinds,
+        timeout_seconds=min(
+            timeout_seconds, _require_int(policy, "max_timeout_seconds", 1, 3600)
+        ),
         max_output_bytes=min(
-            tool_output, _require_int(policy, "max_output_bytes", 1024, 10_485_760)
+            max_output_bytes,
+            _require_int(policy, "max_output_bytes", 1024, 10_485_760),
         ),
         max_arguments=_require_int(policy, "max_arguments", 0, 100),
         max_targets=_require_int(policy, "max_targets", 1, 500),
         max_memory_mb=_require_int(policy, "max_memory_mb", 64, 65_536),
         max_cpus=_require_float(policy, "max_cpus", 0.1, 64.0),
-        require_isolation=require_isolation or global_require_isolation,
+        require_isolation=require_isolation,
         max_requests_per_second_per_target=_require_int(
             policy, "max_requests_per_second_per_target", 0, 6000
         ),
@@ -150,6 +145,61 @@ def resolve_execution_limits(
             policy, "max_concurrent_agent_runs_per_target", 0, 100
         ),
         blackout_windows=blackout_windows,
+    )
+
+
+def resolve_execution_limits(
+    engagement,
+    tool_spec: dict,
+    *,
+    global_require_isolation: bool = False,
+) -> ExecutionLimits:
+    """Merge engagement policy with tool limits, capping at the stricter value.
+
+    Invalid policy configuration fails closed rather than falling back to
+    permissive defaults.
+    """
+    policy, allowed_kinds, require_isolation, blackout_windows = _merged_policy(
+        engagement
+    )
+    kind = tool_spec["kind"]
+    if kind not in allowed_kinds:
+        raise ToolPolicyViolation(
+            f"Transport '{kind}' is disabled by the engagement execution policy."
+        )
+    execution_cfg = tool_spec["execution"]
+    return _limits_from_policy(
+        policy,
+        allowed_kinds=allowed_kinds,
+        require_isolation=require_isolation or global_require_isolation,
+        blackout_windows=blackout_windows,
+        timeout_seconds=execution_cfg["timeout_seconds"],
+        max_output_bytes=execution_cfg["max_output_bytes"],
+    )
+
+
+def resolve_replay_limits(
+    engagement,
+    *,
+    timeout_seconds: int = 30,
+    max_output_bytes: int = 1_048_576,
+) -> ExecutionLimits:
+    """Resolve engagement throttling/blackout limits for explicit HTTP replay.
+
+    Replay is not a catalog tool transport, so it uses the engagement execution
+    policy directly instead of requiring an allowed tool kind. Invalid policy
+    still fails closed.
+    """
+    policy, allowed_kinds, require_isolation, blackout_windows = _merged_policy(
+        engagement
+    )
+    return _limits_from_policy(
+        policy,
+        allowed_kinds=allowed_kinds,
+        require_isolation=require_isolation,
+        blackout_windows=blackout_windows,
+        timeout_seconds=timeout_seconds,
+        max_output_bytes=max_output_bytes,
     )
 
 

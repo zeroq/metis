@@ -82,6 +82,9 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `METIS_EGRESS_PROXY_URL` | Controlled HTTP(S) egress proxy URL | Optional; injected into CLI/MCP child env and used as the deployment proxy boundary |
 | `METIS_EGRESS_PROXY_REQUIRED` | Fail closed for network-capable tools unless proxy is configured | Recommended `True` on hosts where arbitrary tool children must not egress directly; a Docker `network=none` sandbox is exempt |
 | `METIS_EGRESS_DOCKER_NETWORK` | Docker network override for isolated CLI tools | Empty preserves manifest network; set to a proxy-only bridge/firewalled network or `none` |
+| `METIS_TRAFFIC_RECORDING_ENABLED` | Enable the experimental loopback recording proxy for local CLI/HTTP tool execution | Default `False`; skipped when an external egress proxy or non-local sandbox is used |
+| `METIS_TRAFFIC_MAX_BODY_BYTES` | Maximum captured request/response body size per exchange | Default `1048576`; larger bodies are truncated and replay is refused for truncated requests |
+| `METIS_TRAFFIC_MAX_HEADER_BYTES` | Maximum captured request/response header block size | Default `65536`; oversized headers are bounded/omitted from metadata |
 | `METIS_CHANNEL_LAYER_BACKEND` | Channels layer class | Default in-memory is single-process only; use `channels_redis.core.RedisChannelLayer` for cross-process fan-out |
 | `METIS_REDIS_URL` | Redis URL for shared Channels layer | Only used with the Redis backend; install `channels-redis` in the deployment environment |
 
@@ -197,6 +200,39 @@ behavior is reviewed and digest-locked. Local development without these
 optional settings gives deterministic scope/DNS preflight and MCP HTTP
 protection, but cannot stop a malicious local binary from bypassing DNS or
 proxy conventions.
+
+## Recording HTTP traffic, search, and replay
+
+METIS records captured HTTP exchanges with sanitized metadata and
+evidence-backed request/response bodies (#70, ADR 0014):
+
+- `TrafficExchange` stores searchable, bounded metadata with provenance to the
+  engagement, target, endpoint, task, agent run, and tool invocation. Sensitive
+  header values, URL credentials, and sensitive query values are redacted
+  before persistence; full bodies live in `EvidenceArtifact` rows using the
+  existing redaction, classification, retention, legal-hold, purge, and
+  export-safety rules.
+- Captured bodies and headers are bounded by `METIS_TRAFFIC_MAX_BODY_BYTES` and
+  `METIS_TRAFFIC_MAX_HEADER_BYTES`. Truncated request bodies are never replayed.
+- Set `METIS_TRAFFIC_RECORDING_ENABLED=true` to let local CLI/HTTP tool runs use
+  the loopback-only recording proxy. The proxy validates each target through
+  the same scope/egress policy as tool execution and connects to the validated
+  IP. Plain HTTP exchanges are captured; HTTPS `CONNECT` is scope-checked and
+  tunneled without TLS interception, so only metadata is recorded. The proxy is
+  skipped when `METIS_EGRESS_PROXY_URL` or a non-local sandbox is in use.
+- Operators browse recorded traffic in the web UI at
+  `/engagements/<slug>/traffic` or via `/api/engagements/<slug>/traffic/` with
+  search/filter parameters (`search`, `method`, `status_code`, `source`,
+  `finding`). Bindings link exact exchanges to findings, and a finding can be
+  confirmed using non-purged, integrity-verified bound traffic evidence.
+- Replay is an explicit runtime operation
+  (`runtime.tools.traffic_replay.replay_exchange`), never automatic. It
+  revalidates every hop through the egress policy, pins connections to
+  validated addresses, enforces throttling/concurrency and blackout policy, and
+  requires approval bound to `traffic.replay`, the source exchange ID, and the
+  target URL when policy gates the action. It writes a `ToolInvocation` with
+  egress audit plus durable audit/events for allowed and blocked replays.
+  Replay is not yet exposed as an operator API/UI trigger.
 
 ## Recon adapter images, mirroring, and promotion
 
