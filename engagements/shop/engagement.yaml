@@ -1,0 +1,53 @@
+allowed_tools:
+- nmap
+- httpx
+autonomy_policy:
+  approval_required_tools: []
+  approval_ttl_seconds: 86400
+  attention_required_for_questions: true
+  attention_ttl_seconds: 3600
+  mode: AUTONOMOUS
+  require_activation_approval: true
+  require_intrusive_action_approval: true
+  require_report_release_approval: false
+  require_scope_expansion_approval: true
+created_by: admin
+description: Shop
+evidence_policy:
+  custom_patterns: []
+  pii_patterns:
+  - EMAIL
+  - SSN
+  - CREDIT_CARD
+  - PHONE
+  purge_requires_approval: true
+  require_redaction_by_default: true
+  retention_days_by_classification:
+    INTERNAL: 365
+    PUBLIC: 365
+    RESTRICTED: 90
+    SENSITIVE: 180
+  scan_on_capture: true
+execution_policy:
+  allowed_kinds:
+  - cli
+  - mcp_stdio
+  - mcp_http
+  max_arguments: 20
+  max_cpus: 2
+  max_memory_mb: 1024
+  max_output_bytes: 2097152
+  max_targets: 50
+  max_timeout_seconds: 300
+  require_isolation: false
+id: 223f1de8-3b91-44f3-ac7a-4da1bf4ae2f8
+memberships:
+- role: LEAD
+  user_id: '1'
+  username: admin
+model_policy: {}
+name: Shop
+schema_version: 1
+scope_rules: []
+slug: shop
+status: DRAFT
