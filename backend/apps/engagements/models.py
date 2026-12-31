@@ -38,6 +38,22 @@ def default_model_policy() -> dict:
     return {}
 
 
+def default_completion_policy() -> dict:
+    """Deterministic assessment completion criteria and stall bounds (#50)."""
+    return {
+        "required_categories": ["recon", "web", "api", "validation", "poc"],
+        "require_all_scope_units": True,
+        "require_all_targets_processed": True,
+        "require_endpoint_tests": True,
+        "require_candidate_findings_resolved": True,
+        "require_pocs_settled": True,
+        "require_no_blocking_attention": True,
+        "auto_complete": True,
+        "stall_no_progress_seconds": 1800,
+        "max_failed_attempts": 3,
+    }
+
+
 def default_evidence_policy() -> dict:
     """Policy-driven evidence scanning, redaction, retention, and purge (#55)."""
     return {
@@ -93,6 +109,10 @@ class Engagement(models.Model):
     model_policy = models.JSONField(default=default_model_policy, blank=True)
     # Evidence scanning, redaction, retention, legal hold, and purge policy (#55).
     evidence_policy = models.JSONField(default=default_evidence_policy, blank=True)
+    # Deterministic assessment coverage/completion and stall criteria (#50).
+    completion_policy = models.JSONField(
+        default=default_completion_policy, blank=True
+    )
     git_commit_hash = models.CharField(max_length=40, blank=True)
 
     created_by = models.ForeignKey(
@@ -469,6 +489,9 @@ class EngagementAuditEvent(models.Model):
         RECON_COVERAGE_UPDATED = "RECON_COVERAGE_UPDATED", "Recon coverage updated"
         RECON_RETRY_SCHEDULED = "RECON_RETRY_SCHEDULED", "Recon retry scheduled"
         RECON_ESCALATED = "RECON_ESCALATED", "Recon branch escalated"
+        ASSESSMENT_COVERAGE_UPDATED = "ASSESSMENT_COVERAGE_UPDATED", "Assessment coverage updated"
+        ASSESSMENT_COMPLETED = "ASSESSMENT_COMPLETED", "Assessment completion reached"
+        STALL_ESCALATED = "STALL_ESCALATED", "Stalled or dead-end work escalated"
         SECRET_CREDENTIAL_REGISTERED = "SECRET_CREDENTIAL_REGISTERED", "Secret credential registered"
         SECRET_CREDENTIAL_UPDATED = "SECRET_CREDENTIAL_UPDATED", "Secret credential updated"
         SECRET_CREDENTIAL_VALIDATED = "SECRET_CREDENTIAL_VALIDATED", "Secret credential validated"

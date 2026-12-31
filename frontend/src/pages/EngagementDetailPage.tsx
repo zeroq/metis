@@ -5,6 +5,7 @@ import { ActivityStreamPanel } from "../components/ActivityStreamPanel";
 import { AgentStatusPanel } from "../components/AgentStatusPanel";
 import { CollaborationWhiteboard } from "../components/CollaborationWhiteboard";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { AssessmentCoveragePanel } from "../components/AssessmentCoveragePanel";
 import { ExecutionControlPanel } from "../components/ExecutionControlPanel";
 import { ReconExpansionPanel } from "../components/ReconExpansionPanel";
 import { ScopeRulesPanel } from "../components/ScopeRulesPanel";
@@ -245,6 +246,8 @@ export function EngagementDetailPage() {
               <ExecutionControlPanel slug={slug} />
 
               <ReconExpansionPanel slug={slug} />
+
+              <AssessmentCoveragePanel slug={slug} />
 
               <TaskBoardPanel slug={slug} compact />
 

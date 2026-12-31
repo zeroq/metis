@@ -124,6 +124,17 @@ class ReconCoverageView(EngagementChildMixin, APIView):
         return Response(recon_coverage_summary(self.engagement))
 
 
+class AssessmentCoverageView(EngagementChildMixin, APIView):
+    """Read-only assessment coverage and completion explanation (#50)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, engagement_slug):
+        from apps.agents.assessment_coverage import assessment_coverage_summary
+
+        return Response(assessment_coverage_summary(self.engagement))
+
+
 class AuditEventViewSet(EngagementChildMixin, viewsets.ReadOnlyModelViewSet):
     serializer_class = AuditEventSerializer
     permission_classes = [IsAuthenticated]

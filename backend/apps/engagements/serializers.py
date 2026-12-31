@@ -4,6 +4,7 @@ from . import services
 from .models import Engagement, EngagementAuditEvent, ScopeRule
 from .validators import (
     validate_autonomy_policy,
+    validate_completion_policy,
     validate_evidence_policy,
     validate_execution_policy,
     validate_model_policy,
@@ -17,6 +18,7 @@ class EngagementSerializer(serializers.ModelSerializer):
     autonomy_policy = serializers.JSONField(required=False)
     model_policy = serializers.JSONField(required=False)
     evidence_policy = serializers.JSONField(required=False)
+    completion_policy = serializers.JSONField(required=False)
     execution_stopped_by = serializers.SlugRelatedField(
         slug_field="username", read_only=True
     )
@@ -37,6 +39,7 @@ class EngagementSerializer(serializers.ModelSerializer):
             "autonomy_policy",
             "model_policy",
             "evidence_policy",
+            "completion_policy",
             "git_commit_hash",
             "created_by",
             "created_at",
@@ -79,6 +82,9 @@ class EngagementSerializer(serializers.ModelSerializer):
 
     def validate_evidence_policy(self, value):
         return validate_evidence_policy(value)
+
+    def validate_completion_policy(self, value):
+        return validate_completion_policy(value)
 
     def create(self, validated_data):
         actor = self.context["request"].user

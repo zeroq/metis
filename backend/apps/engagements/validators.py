@@ -203,6 +203,98 @@ def validate_autonomy_policy(policy) -> dict:
     return policy
 
 
+_COMPLETION_POLICY_KEYS = {
+    "required_categories",
+    "require_all_scope_units",
+    "require_all_targets_processed",
+    "require_endpoint_tests",
+    "require_candidate_findings_resolved",
+    "require_pocs_settled",
+    "require_no_blocking_attention",
+    "auto_complete",
+    "stall_no_progress_seconds",
+    "max_failed_attempts",
+}
+_COMPLETION_CATEGORIES = {"recon", "web", "api", "validation", "poc"}
+_COMPLETION_BOOLEAN_KEYS = _COMPLETION_POLICY_KEYS - {
+    "required_categories",
+    "stall_no_progress_seconds",
+    "max_failed_attempts",
+}
+
+
+def validate_completion_policy(policy) -> dict:
+    """Validate policy-configurable assessment completion criteria (#50)."""
+    if not isinstance(policy, dict):
+        raise ValidationError({"completion_policy": "Must be a JSON object."})
+    unknown = set(policy) - _COMPLETION_POLICY_KEYS
+    if unknown:
+        raise ValidationError(
+            {"completion_policy": f"Unknown policy keys: {sorted(unknown)}."}
+        )
+    if "required_categories" in policy:
+        categories = policy["required_categories"]
+        if not isinstance(categories, list) or any(
+            not isinstance(item, str) for item in categories
+        ):
+            raise ValidationError(
+                {
+                    "completion_policy": (
+                        "'required_categories' must be a list of categories."
+                    )
+                }
+            )
+        normalized = []
+        for item in categories:
+            category = item.strip().lower()
+            if category not in _COMPLETION_CATEGORIES:
+                raise ValidationError(
+                    {
+                        "completion_policy": (
+                            f"Unsupported category '{item}'; expected one of "
+                            f"{sorted(_COMPLETION_CATEGORIES)}."
+                        )
+                    }
+                )
+            if category not in normalized:
+                normalized.append(category)
+        policy = {**policy, "required_categories": normalized}
+    for key in _COMPLETION_BOOLEAN_KEYS:
+        if key in policy and not isinstance(policy[key], bool):
+            raise ValidationError(
+                {"completion_policy": f"'{key}' must be a boolean."}
+            )
+    if "stall_no_progress_seconds" in policy:
+        value = policy["stall_no_progress_seconds"]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValidationError(
+                {"completion_policy": "'stall_no_progress_seconds' must be an integer."}
+            )
+        if not 60 <= value <= 604_800:
+            raise ValidationError(
+                {
+                    "completion_policy": (
+                        "'stall_no_progress_seconds' must be between 60 and 604800."
+                    )
+                }
+            )
+    if "max_failed_attempts" in policy:
+        value = policy["max_failed_attempts"]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValidationError(
+                {"completion_policy": "'max_failed_attempts' must be an integer."}
+            )
+        if not 0 <= value <= 10:
+            raise ValidationError(
+                {
+                    "completion_policy": (
+                        "'max_failed_attempts' must be between 0 and 10."
+                    )
+                }
+            )
+    return policy
+
+
 _MODEL_POLICY_KEYS = {
     "default_provider",
     "default_model",

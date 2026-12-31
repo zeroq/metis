@@ -51,6 +51,8 @@ export const queryKeys = {
     ["engagements", slug, "scope-rules", { page }] as const,
   reconExpansion: (slug: string) =>
     ["engagements", slug, "recon-expansion"] as const,
+  assessmentCoverage: (slug: string) =>
+    ["engagements", slug, "assessment-coverage"] as const,
   auditEvents: (slug: string) => ["engagements", slug, "audit-events"] as const,
   evidence: (slug: string) => ["engagements", slug, "evidence"] as const,
   evidenceContent: (slug: string, evidenceId: string) =>
@@ -221,6 +223,14 @@ export function useReconExpansion(slug: string) {
   return useQuery({
     queryKey: queryKeys.reconExpansion(slug),
     queryFn: () => metisApi.getReconExpansion(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function useAssessmentCoverage(slug: string) {
+  return useQuery({
+    queryKey: queryKeys.assessmentCoverage(slug),
+    queryFn: () => metisApi.getAssessmentCoverage(slug),
     enabled: Boolean(slug),
   });
 }

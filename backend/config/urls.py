@@ -21,6 +21,7 @@ from apps.engagements.views import (
     EngagementResumeView,
     EngagementStopView,
     EngagementViewSet,
+    AssessmentCoverageView,
     ReconCoverageView,
     ReconExpansionView,
     ScopeRuleViewSet,
@@ -49,6 +50,7 @@ audit_list = AuditEventViewSet.as_view({"get": "list"})
 audit_detail = AuditEventViewSet.as_view({"get": "retrieve"})
 recon_expansion = ReconExpansionView.as_view()
 recon_coverage = ReconCoverageView.as_view()
+assessment_coverage = AssessmentCoverageView.as_view()
 evidence_list = EvidenceViewSet.as_view({"get": "list", "post": "create"})
 evidence_detail = EvidenceViewSet.as_view({"get": "retrieve"})
 evidence_verify = EvidenceViewSet.as_view({"get": "verify"})
@@ -200,6 +202,16 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/recon/coverage/",
         recon_coverage,
         name="engagement-recon-coverage",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/assessment/coverage/",
+        assessment_coverage,
+        name="engagement-assessment-coverage",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/coverage/",
+        assessment_coverage,
+        name="engagement-coverage",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/traffic/",

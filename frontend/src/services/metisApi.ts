@@ -2,6 +2,7 @@ import { apiRequest, buildQuery } from "../lib/apiClient";
 import type {
   ApprovalCreateInput,
   ApprovalRequest,
+  AssessmentCoverageSummary,
   AuditEvent,
   CollaborationEvent,
   CreateEngagementInput,
@@ -181,6 +182,11 @@ export const metisApi = {
   getReconExpansion: (slug: string) =>
     apiRequest<ReconExpansionSummary>(
       `${engagementPath(slug)}/recon/expansion/`,
+    ),
+
+  getAssessmentCoverage: (slug: string) =>
+    apiRequest<AssessmentCoverageSummary>(
+      `${engagementPath(slug)}/assessment/coverage/`,
     ),
 
   listAuditEvents: (slug: string, page?: number) =>

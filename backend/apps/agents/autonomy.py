@@ -4374,11 +4374,21 @@ def process_engagement_workflow(
     plans = sync_plans(engagement=engagement)
     conflicts = detect_conflicts(engagement=engagement)
     recon_coverage = sync_recon_coverage(engagement=engagement)
+    from .assessment_coverage import (
+        escalate_stalls,
+        sync_assessment_coverage,
+    )
+
+    stalls = escalate_stalls(engagement=engagement)
+    assessment_coverage = sync_assessment_coverage(engagement=engagement)
+    assessment_coverage.pop("_digest", None)
     return {
         "observations": observations,
         "findings": findings,
         "attention": attention,
         "recon_coverage": recon_coverage,
+        "assessment_coverage": assessment_coverage,
+        "stalls": stalls,
         "expired_approvals": expired,
         "message_routes": routed,
         "plans": plans,

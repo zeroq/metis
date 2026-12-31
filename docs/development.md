@@ -257,6 +257,7 @@ see it. Mutations also require the appropriate engagement capability.
 | `/api/engagements/<slug>/evidence/purge-requests/` | GET | Purge request/job status history |
 | `/api/engagements/<slug>/events/` | GET | Paginated durable events; `?after=<event uuid>` returns newer events ascending for reconnect recovery |
 | `/api/engagements/<slug>/events/<uuid>/` | GET | Event detail |
+| `/api/engagements/<slug>/assessment/coverage/` | GET | Read-only assessment coverage, completion policy/criteria, blocking reasons, unresolved evidence/questions, and pending gates (alias: `/coverage/`) |
 | `/api/engagements/<slug>/tasks/` | GET, POST | List (`?status=`) and create tasks |
 | `/api/engagements/<slug>/tasks/<uuid>/` | GET, PATCH, PUT | Task detail and explicit status/field transitions; includes attempts/claim metadata |
 | `/api/engagements/<slug>/tasks/<uuid>/rerun/` | POST | Lead/operator only; re-queues a `FAILED`, `CANCELLED`, or `COMPLETED` task for a new attempt with optional `rationale`; preserves attempt history |
@@ -560,6 +561,38 @@ Derived recon metadata is normalized and bounded:
   escalations at
   `GET /api/engagements/<slug>/recon/coverage/` (engagement access is enforced
   by the engagement-scoped query).
+
+### Assessment coverage, completion, and stall escalation (#50)
+
+- `Engagement.completion_policy` is a validated JSON object stored in the Git
+  engagement document. It configures required test categories
+  (`recon`, `web`, `api`, `validation`, `poc`), whether all approved scope units
+  and discovered targets must be processed, whether endpoint tests must be
+  completed or explicitly skipped with rationale, whether candidate findings and
+  PoCs must be settled, whether pending gates block completion, optional
+  auto-completion, the no-progress window (`stall_no_progress_seconds`), and the
+  repeated-failure threshold (`max_failed_attempts`).
+- `AssessmentCoverage` stores one durable snapshot per engagement. The snapshot
+  explains approved scope units, targets, endpoints, endpoint classes, auth
+  contexts, required category status, confirmed and unresolved findings, PoC
+  settlement, unresolved evidence/questions (including open agent
+  `QUESTION`/`EVIDENCE_REQUEST` messages), pending gates, and deterministic
+  completion blockers. Coverage changes emit idempotent decisions, audit rows,
+  and outbox events (`assessment.coverage.updated`).
+- The autonomous workflow only marks an ACTIVE engagement `COMPLETED` when all
+  policy criteria are satisfied and auto-completion is enabled. Manual
+  completion through the engagement API is rejected with blocking reasons while
+  required coverage is missing or gates are pending. Completion is audited and
+  emits `assessment.completed`; scope is never expanded automatically.
+- Deterministic stall detection escalates terminally failed/exhausted tasks,
+  waiting tasks with dead approvals or failed/cancelled dependencies, abandoned
+  branches, and no-progress windows as explicit branch-scoped
+  `HUMAN_ATTENTION` requests. Escalation decisions and
+  `assessment.stall_escalated` events are idempotent, and unrelated authorized
+  branches keep running.
+- Operators can inspect the explanation at
+  `GET /api/engagements/<slug>/assessment/coverage/` and in the engagement
+  detail **Assessment coverage & completion** panel.
 
 To backfill normalized metadata from persisted observations and repair missing
 recon-to-specialist handoffs without rerunning tools, models, materialization,

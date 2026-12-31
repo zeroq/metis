@@ -233,6 +233,9 @@ class OrchestrationDecision(models.Model):
         RECON_ESCALATED = "RECON_ESCALATED", "Recon branch escalated"
         FOLLOW_UP_TASK_REUSED = "FOLLOW_UP_TASK_REUSED", "Follow-up task reused"
         FOLLOW_UP_TASK_SKIPPED = "FOLLOW_UP_TASK_SKIPPED", "Follow-up task skipped"
+        ASSESSMENT_COVERAGE_UPDATED = "ASSESSMENT_COVERAGE_UPDATED", "Assessment coverage updated"
+        ASSESSMENT_COMPLETED = "ASSESSMENT_COMPLETED", "Assessment completed"
+        STALL_ESCALATED = "STALL_ESCALATED", "Stalled branch escalated"
         SKIPPED = "SKIPPED", "Skipped"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -266,6 +269,31 @@ class OrchestrationDecision(models.Model):
 
     def __str__(self) -> str:
         return f"{self.action} ({self.idempotency_key})"
+
+
+class AssessmentCoverage(models.Model):
+    """Durable per-engagement assessment coverage snapshot and completion state (#50)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    engagement = models.OneToOneField(
+        "engagements.Engagement",
+        on_delete=models.CASCADE,
+        related_name="assessment_coverage",
+    )
+    snapshot = models.JSONField(default=dict, blank=True)
+    is_complete = models.BooleanField(default=False, db_index=True)
+    can_complete = models.BooleanField(default=False)
+    blocking_reasons = models.JSONField(default=list, blank=True)
+    digest = models.CharField(max_length=64, blank=True, default="")
+    last_evaluated_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-last_evaluated_at"]
+
+    def __str__(self) -> str:
+        return f"AssessmentCoverage({self.engagement_id}, complete={self.is_complete})"
 
 
 class MessageRoute(models.Model):

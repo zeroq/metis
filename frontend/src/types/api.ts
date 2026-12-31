@@ -141,6 +141,7 @@ export interface Engagement {
   autonomy_policy: AutonomyPolicy;
   model_policy: ModelPolicy;
   evidence_policy?: EvidencePolicy;
+  completion_policy?: CompletionPolicy;
   git_commit_hash: string;
   created_by: string;
   created_at: string;
@@ -157,6 +158,7 @@ export interface CreateEngagementInput {
   autonomy_policy?: AutonomyPolicy;
   model_policy?: ModelPolicy;
   evidence_policy?: EvidencePolicy;
+  completion_policy?: CompletionPolicy;
 }
 
 export type UpdateEngagementInput = Partial<
@@ -170,6 +172,7 @@ export type UpdateEngagementInput = Partial<
     | "autonomy_policy"
     | "model_policy"
     | "evidence_policy"
+    | "completion_policy"
   >
 >;
 
@@ -235,6 +238,149 @@ export interface ReconExpansionSummary {
   total: number;
   rules: ReconExpansionRuleSummary[];
   candidates: ReconExpansionCandidate[];
+}
+
+export interface CompletionPolicy {
+  required_categories?: Array<"recon" | "web" | "api" | "validation" | "poc">;
+  require_all_scope_units?: boolean;
+  require_all_targets_processed?: boolean;
+  require_endpoint_tests?: boolean;
+  require_candidate_findings_resolved?: boolean;
+  require_pocs_settled?: boolean;
+  require_no_blocking_attention?: boolean;
+  auto_complete?: boolean;
+  stall_no_progress_seconds?: number;
+  max_failed_attempts?: number;
+  [key: string]: unknown;
+}
+
+export interface CoverageCategory {
+  applicable: boolean;
+  status: string;
+  complete: boolean;
+  required: boolean;
+  reasons: string[];
+  counts: Record<string, number>;
+}
+
+export interface CoverageBlocker {
+  criterion: string;
+  kind: string;
+  message: string;
+  id?: string;
+}
+
+export interface CoverageScopeUnit {
+  id: string;
+  rule_type: string;
+  target_kind: TargetKind;
+  pattern: string;
+  status: string;
+  candidate_ids: string[];
+  reasons: string[];
+}
+
+export interface CoverageEndpoint {
+  id: string;
+  target_id: string;
+  method: string;
+  url: string;
+  endpoint_class: string;
+  auth_context: string;
+  status: string;
+  task_ids: string[];
+  reasons: string[];
+}
+
+export interface CoverageTarget {
+  id: string;
+  kind: string;
+  identifier: string;
+  status: string;
+  endpoint_ids: string[];
+  endpoint_count: number;
+  reasons: string[];
+}
+
+export interface CoveragePendingGate {
+  id: string;
+  action_type: string;
+  status: string;
+  rationale: string;
+  task_id: string | null;
+}
+
+export interface AssessmentCoverageSummary {
+  schema_version: number;
+  engagement: string;
+  evaluated_at: string;
+  completion_policy: CompletionPolicy;
+  scope: {
+    approved_units: number;
+    status: string;
+    units: CoverageScopeUnit[];
+  };
+  targets: {
+    total: number;
+    processed: number;
+    items: CoverageTarget[];
+  };
+  endpoints: {
+    total: number;
+    covered: number;
+    skipped: number;
+    unresolved: CoverageEndpoint[];
+    items: CoverageEndpoint[];
+  };
+  endpoint_classes: Record<
+    string,
+    { total: number; status: string; endpoint_ids: string[] }
+  >;
+  auth_contexts: Record<
+    string,
+    { total: number; status: string; endpoint_ids: string[] }
+  >;
+  categories: Record<string, CoverageCategory>;
+  findings: {
+    total: number;
+    confirmed: string[];
+    unresolved: string[];
+    by_status: Record<string, number>;
+    open_challenges: Array<{
+      id: string;
+      finding_id: string;
+      kind: string;
+      message: string;
+    }>;
+  };
+  pocs: {
+    settled: number;
+    items: Array<{
+      finding_id: string;
+      title: string;
+      status: string;
+      reason: string;
+    }>;
+  };
+  unresolved_evidence_questions: Array<{
+    kind: string;
+    id: string;
+    summary: string;
+  }>;
+  pending_attention: {
+    human_attention: string[];
+    gates: CoveragePendingGate[];
+  };
+  completion: {
+    is_complete: boolean;
+    can_complete: boolean;
+    eligible: boolean;
+    auto_complete: boolean;
+    blocking_reasons: string[];
+    blocking_items: CoverageBlocker[];
+    criteria: Record<string, unknown>;
+  };
+  stats: Record<string, number>;
 }
 
 export interface AuditEvent {

@@ -77,6 +77,39 @@ const emptyReconExpansion = {
   candidates: [],
 };
 
+const emptyAssessmentCoverage = {
+  schema_version: 1,
+  engagement: "acme-web",
+  evaluated_at: "2026-12-30T10:00:00Z",
+  completion_policy: {},
+  scope: { approved_units: 1, status: "COVERED", units: [] },
+  targets: { total: 0, processed: 0, items: [] },
+  endpoints: { total: 0, covered: 0, skipped: 0, unresolved: [], items: [] },
+  endpoint_classes: {},
+  auth_contexts: {},
+  categories: {},
+  findings: {
+    total: 0,
+    confirmed: [],
+    unresolved: [],
+    by_status: {},
+    open_challenges: [],
+  },
+  pocs: { settled: 0, items: [] },
+  unresolved_evidence_questions: [],
+  pending_attention: { human_attention: [], gates: [] },
+  completion: {
+    is_complete: false,
+    can_complete: true,
+    eligible: true,
+    auto_complete: false,
+    blocking_reasons: [],
+    blocking_items: [],
+    criteria: {},
+  },
+  stats: {},
+};
+
 function noContent(): Response {
   return new Response(null, { status: 204 });
 }
@@ -107,6 +140,9 @@ describe("engagement management workflows", () => {
         }
         if (url === "/api/engagements/acme-web/recon/expansion/") {
           return jsonResponse(emptyReconExpansion);
+        }
+        if (url === "/api/engagements/acme-web/assessment/coverage/") {
+          return jsonResponse(emptyAssessmentCoverage);
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([auditEvent]));
@@ -191,6 +227,9 @@ describe("engagement management workflows", () => {
         }
         if (url === "/api/engagements/acme-web/recon/expansion/") {
           return jsonResponse(emptyReconExpansion);
+        }
+        if (url === "/api/engagements/acme-web/assessment/coverage/") {
+          return jsonResponse(emptyAssessmentCoverage);
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([auditEvent]));
@@ -283,6 +322,9 @@ describe("engagement management workflows", () => {
         }
         if (url === "/api/engagements/acme-web/recon/expansion/") {
           return jsonResponse(emptyReconExpansion);
+        }
+        if (url === "/api/engagements/acme-web/assessment/coverage/") {
+          return jsonResponse(emptyAssessmentCoverage);
         }
         if (
           url.endsWith("/scope-rules/22222222-2222-2222-2222-222222222222/") &&
@@ -428,6 +470,9 @@ describe("engagement management workflows", () => {
         if (url === "/api/engagements/acme-web/recon/expansion/") {
           return jsonResponse(emptyReconExpansion);
         }
+        if (url === "/api/engagements/acme-web/assessment/coverage/") {
+          return jsonResponse(emptyAssessmentCoverage);
+        }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([]));
         }
@@ -491,6 +536,9 @@ describe("engagement management workflows", () => {
         }
         if (url === "/api/engagements/acme-web/recon/expansion/") {
           return jsonResponse(emptyReconExpansion);
+        }
+        if (url === "/api/engagements/acme-web/assessment/coverage/") {
+          return jsonResponse(emptyAssessmentCoverage);
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([]));
@@ -570,6 +618,9 @@ describe("engagement management workflows", () => {
         if (url === "/api/engagements/acme-web/recon/expansion/") {
           return jsonResponse(emptyReconExpansion);
         }
+        if (url === "/api/engagements/acme-web/assessment/coverage/") {
+          return jsonResponse(emptyAssessmentCoverage);
+        }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([]));
         }
@@ -628,6 +679,9 @@ describe("engagement management workflows", () => {
         }
         if (url === "/api/engagements/acme-web/recon/expansion/") {
           return jsonResponse(emptyReconExpansion);
+        }
+        if (url === "/api/engagements/acme-web/assessment/coverage/") {
+          return jsonResponse(emptyAssessmentCoverage);
         }
         if (url.startsWith("/api/engagements/acme-web/audit-events/")) {
           return jsonResponse(page([auditEvent]));
