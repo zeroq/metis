@@ -75,6 +75,12 @@ memberships:
 model_policy: {}
 name: OWASP Juice Shop End-to-End Verification
 schema_version: 1
-scope_rules: []
+scope_rules:
+- added_by: admin
+  id: 553aa523-7a5b-4b83-bc90-4ae380bb27a0
+  notes: Single authorized Juice Shop base URL.
+  pattern: http://192.168.178.39:3000
+  rule_type: ALLOW
+  target_kind: URL_PREFIX
 slug: juice-shop-e2e
 status: DRAFT
