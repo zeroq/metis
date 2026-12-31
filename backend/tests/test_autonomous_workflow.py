@@ -1925,3 +1925,186 @@ def test_surface_materialization_enforces_scope_for_untrusted_hints(engagement):
     rejected_targets = {item["target"] for item in result["rejected"]}
     assert "http://evil.example.net/secret" in rejected_targets
     assert "http://evil.example.net/post" in rejected_targets
+
+
+def test_observation_materialization_reuses_anonymous_endpoint_and_single_coverage_branch(
+    engagement,
+):
+    from apps.agents.recon_coverage import follow_up_branch_key
+    from apps.engagements.models import ReconCoverage
+    from apps.targets import services as target_services
+    from tests.observation_helpers import create_observation_event
+
+    target, _ = target_services.discover_target(
+        engagement=engagement,
+        actor=None,
+        data={"kind": "IP", "identifier": "192.0.2.10"},
+    )
+    existing, created = target_services.discover_endpoint(
+        engagement=engagement,
+        actor=None,
+        data={
+            "target_id": target.id,
+            "method": "GET",
+            "scheme": "http",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "path": "/api/Feedbacks",
+            "auth_context": "anonymous",
+            "metadata": {"endpoint_class": "api"},
+            "discovery_source": "recon-agent",
+        },
+    )
+    assert created is True
+
+    task = Task.objects.create(
+        engagement=engagement, title="Recon", assigned_agent="recon-agent"
+    )
+    create_observation_event(
+        engagement=engagement,
+        observation={
+            "summary": "Feedbacks endpoint observed",
+            "url": "http://192.0.2.10:3000/api/Feedbacks",
+            "status_code": 200,
+            "auth_context": "",
+        },
+        summary="Feedbacks endpoint observed",
+        task=task,
+        evidence_refs=["recon/feedbacks.bin"],
+    )
+    result = autonomy.process_observation_events(engagement=engagement)
+    assert result["processed"] == 1
+
+    endpoints = Endpoint.objects.filter(
+        engagement=engagement, target=target, path="/api/Feedbacks"
+    )
+    assert endpoints.count() == 1
+    endpoint = endpoints.get()
+    assert endpoint.id == existing.id
+    assert endpoint.auth_context == "anonymous"
+    assert existing.normalized_key == endpoint.normalized_key
+
+    follow_ups = list(
+        Task.objects.filter(
+            engagement=engagement,
+            metadata__source="autonomous_recon_observation",
+        )
+    )
+    assert len(follow_ups) == 1
+    assert follow_ups[0].assigned_agent == "api-testing-agent"
+    assert follow_ups[0].metadata["endpoint_ids"] == [str(existing.id)]
+
+    coverage = ReconCoverage.objects.get(
+        engagement=engagement,
+        stage=ReconCoverage.Stage.FOLLOW_UP,
+        agent_role="api",
+    )
+    assert coverage.variant_auth == "anonymous"
+    assert coverage.branch_key == follow_up_branch_key(
+        engagement,
+        target.id,
+        "api",
+        scheme="http",
+        auth_context="anonymous",
+    )
+    assert coverage.observed_endpoint_ids == [str(existing.id)]
+    assert (
+        ReconCoverage.objects.filter(
+            engagement=engagement, stage=ReconCoverage.Stage.FOLLOW_UP
+        ).count()
+        == 1
+    )
+
+
+def test_direct_discovery_reuses_observation_materialized_anonymous_endpoint(engagement):
+    from apps.targets import services as target_services
+    from tests.observation_helpers import create_observation_event
+
+    task = Task.objects.create(
+        engagement=engagement, title="Recon", assigned_agent="recon-agent"
+    )
+    create_observation_event(
+        engagement=engagement,
+        observation={
+            "summary": "Version endpoint observed",
+            "url": "http://192.0.2.10:3000/rest/admin/application-version",
+            "status_code": 200,
+        },
+        summary="Version endpoint observed",
+        task=task,
+    )
+    autonomy.process_observation_events(engagement=engagement)
+    target = Target.objects.get(engagement=engagement, identifier="192.0.2.10")
+    materialized = Endpoint.objects.get(
+        engagement=engagement,
+        target=target,
+        path="/rest/admin/application-version",
+    )
+    assert materialized.auth_context == "anonymous"
+
+    reused, created = target_services.discover_endpoint(
+        engagement=engagement,
+        actor=None,
+        data={
+            "target_id": target.id,
+            "method": "GET",
+            "scheme": "http",
+            "host": "192.0.2.10",
+            "port": 3000,
+            "path": "/rest/admin/application-version",
+            "auth_context": "anonymous",
+            "discovery_source": "recon-agent",
+        },
+    )
+    assert created is False
+    assert reused.id == materialized.id
+    assert (
+        Endpoint.objects.filter(
+            engagement=engagement,
+            target=target,
+            path="/rest/admin/application-version",
+        ).count()
+        == 1
+    )
+
+
+def test_legacy_blank_auth_coverage_branch_is_reused_for_anonymous_endpoint(engagement):
+    from apps.agents.recon_coverage import find_or_create_follow_up_coverage
+    from apps.engagements.models import ReconCoverage
+    from apps.targets import services as target_services
+
+    target, _ = target_services.discover_target(
+        engagement=engagement,
+        actor=None,
+        data={"kind": "IP", "identifier": "192.0.2.10"},
+    )
+    legacy_key = (
+        f"followup:{engagement.id}:{target.id}:api:http:default"
+    )
+    legacy = ReconCoverage.objects.create(
+        engagement=engagement,
+        stage=ReconCoverage.Stage.FOLLOW_UP,
+        branch_key=legacy_key,
+        target=target,
+        agent_role="api",
+        variant_scheme="http",
+        variant_auth="",
+        observed_hosts=["192.0.2.10"],
+    )
+
+    coverage = find_or_create_follow_up_coverage(
+        engagement=engagement,
+        target=target,
+        agent_role="api",
+        scheme="http",
+        auth_context="anonymous",
+    )
+    assert coverage.id == legacy.id
+    assert (
+        ReconCoverage.objects.filter(
+            engagement=engagement,
+            stage=ReconCoverage.Stage.FOLLOW_UP,
+            agent_role="api",
+        ).count()
+        == 1
+    )

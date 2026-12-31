@@ -15,6 +15,11 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from .auth import (
+    ANONYMOUS_AUTH_CONTEXT,
+    legacy_auth_context_aliases,
+    normalize_auth_context,
+)
 from .classification import classify_endpoint
 from .models import Endpoint, Target
 
@@ -72,6 +77,98 @@ def normalize_target_identifier(kind: str, identifier: str) -> str:
     raise ValidationError({"kind": "Unsupported target kind."})
 
 
+def _endpoint_identity_key(
+    *,
+    target_id: str,
+    method: str,
+    scheme: str,
+    host: str,
+    port: int | None,
+    path: str,
+    auth_context: str,
+    parameter_shape: list,
+    behavior: str,
+) -> str:
+    identity = {
+        "target_id": str(target_id),
+        "method": method,
+        "scheme": scheme,
+        "host": host,
+        "port": port,
+        "path": path,
+        "auth_context": auth_context,
+        "parameter_shape": parameter_shape,
+        "behavior": behavior,
+    }
+    return hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def endpoint_normalized_keys(
+    *,
+    target_id,
+    normalized: dict,
+    legacy_aliases: bool = True,
+) -> list[str]:
+    """Return canonical normalized key followed by legacy alias keys (#86)."""
+    canonical_auth = normalized["auth_context"]
+    keys = [
+        _endpoint_identity_key(
+            target_id=str(target_id),
+            method=normalized["method"],
+            scheme=normalized["scheme"],
+            host=normalized["host"],
+            port=normalized["port"],
+            path=normalized["path"],
+            auth_context=canonical_auth,
+            parameter_shape=normalized["parameter_shape"],
+            behavior=normalized["behavior"],
+        )
+    ]
+    if legacy_aliases and canonical_auth == ANONYMOUS_AUTH_CONTEXT:
+        for alias in legacy_auth_context_aliases(canonical_auth):
+            if alias == canonical_auth:
+                continue
+            key = _endpoint_identity_key(
+                target_id=str(target_id),
+                method=normalized["method"],
+                scheme=normalized["scheme"],
+                host=normalized["host"],
+                port=normalized["port"],
+                path=normalized["path"],
+                auth_context=alias,
+                parameter_shape=normalized["parameter_shape"],
+                behavior=normalized["behavior"],
+            )
+            if key not in keys:
+                keys.append(key)
+    return keys
+
+
+def find_endpoint_for_identity(
+    *,
+    engagement,
+    target,
+    normalized: dict,
+) -> Endpoint | None:
+    keys = endpoint_normalized_keys(target_id=target.id, normalized=normalized)
+    existing = Endpoint.objects.filter(
+        engagement=engagement, target=target, normalized_key=keys[0]
+    ).first()
+    if existing is not None or len(keys) == 1:
+        return existing
+    return (
+        Endpoint.objects.filter(
+            engagement=engagement,
+            target=target,
+            normalized_key__in=keys[1:],
+        )
+        .order_by("created_at", "id")
+        .first()
+    )
+
+
 def normalize_endpoint(
     *,
     target: Target,
@@ -100,7 +197,7 @@ def normalize_endpoint(
         path_value = f"/{path_value}"
     if any(char in path_value for char in _UNSAFE_CHARS):
         raise ValidationError({"path": "Contains unsafe control characters."})
-    auth_value = (auth_context or "").strip().lower()
+    auth_value = normalize_auth_context(auth_context)
     if parameters is None:
         parameters = {}
     if not isinstance(parameters, dict):
@@ -109,20 +206,17 @@ def normalize_endpoint(
         raise ValidationError({"behavior": "Must be a string."})
     behavior_value = behavior.strip()[:200]
     shape = sorted(str(key) for key in parameters)
-    identity = {
-        "target_id": str(target.id),
-        "method": method_value,
-        "scheme": scheme_value,
-        "host": host_value,
-        "port": int(port) if port is not None else None,
-        "path": path_value,
-        "auth_context": auth_value,
-        "parameter_shape": shape,
-        "behavior": behavior_value,
-    }
-    normalized_key = hashlib.sha256(
-        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    normalized_key = _endpoint_identity_key(
+        target_id=str(target.id),
+        method=method_value,
+        scheme=scheme_value,
+        host=host_value,
+        port=int(port) if port is not None else None,
+        path=path_value,
+        auth_context=auth_value,
+        parameter_shape=shape,
+        behavior=behavior_value,
+    )
     return (
         {
             "method": method_value,
@@ -455,9 +549,9 @@ def discover_endpoint(*, engagement, actor, data: dict) -> tuple[Endpoint, bool]
         raise ValidationError({"validation_status": "Invalid validation status."})
     source = (data.get("discovery_source") or "").strip()[:80]
 
-    existing = Endpoint.objects.filter(
-        engagement=engagement, target=target, normalized_key=normalized_key
-    ).first()
+    existing = find_endpoint_for_identity(
+        engagement=engagement, target=target, normalized=normalized
+    )
     classification_hints = list(technology_hints)
     classification_metadata = dict(metadata)
     if existing is not None:
@@ -492,6 +586,12 @@ def discover_endpoint(*, engagement, actor, data: dict) -> tuple[Endpoint, bool]
         existing.provenance = provenance
         existing.last_seen_at = now
         updated_fields = ["provenance", "last_seen_at", "updated_at"]
+        if existing.auth_context != normalized["auth_context"]:
+            existing.auth_context = normalized["auth_context"]
+            updated_fields.append("auth_context")
+        if existing.normalized_key != normalized_key:
+            existing.normalized_key = normalized_key
+            updated_fields.append("normalized_key")
         for field in ("request_ref", "response_ref"):
             if data.get(field) and not getattr(existing, field):
                 setattr(existing, field, str(data[field])[:500])

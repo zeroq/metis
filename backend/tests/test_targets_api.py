@@ -489,3 +489,120 @@ def test_endpoint_classification_shared_rules_and_explicit_override(engagement, 
     assert created_again is False
     assert again.id == override.id
     assert again.metadata["endpoint_class"] == "api"
+
+
+def test_anonymous_auth_context_aliases_share_endpoint_identity_and_keep_authenticated_variants(
+    people, engagement
+):
+    target, _ = services.discover_target(
+        engagement=engagement,
+        actor=people["operator"],
+        data={"kind": "DOMAIN", "identifier": "auth.target-eng.local"},
+    )
+    base = {
+        "target_id": target.id,
+        "method": "GET",
+        "scheme": "http",
+        "host": "auth.target-eng.local",
+        "port": 80,
+        "path": "/api/Feedbacks",
+    }
+    endpoint, created = services.discover_endpoint(
+        engagement=engagement,
+        actor=people["operator"],
+        data={**base, "auth_context": ""},
+    )
+    assert created is True
+    assert endpoint.auth_context == "anonymous"
+
+    for alias in ("anonymous", "ANONYMOUS", "unauthenticated", "unknown", "  "):
+        again, created_again = services.discover_endpoint(
+            engagement=engagement,
+            actor=people["operator"],
+            data={**base, "auth_context": alias},
+        )
+        assert created_again is False, alias
+        assert again.id == endpoint.id
+        assert again.auth_context == "anonymous"
+
+    authenticated, created_authenticated = services.discover_endpoint(
+        engagement=engagement,
+        actor=people["operator"],
+        data={**base, "auth_context": "Authenticated: Operator"},
+    )
+    assert created_authenticated is True
+    assert authenticated.id != endpoint.id
+    assert authenticated.auth_context == "authenticated: operator"
+    assert authenticated.normalized_key != endpoint.normalized_key
+    assert Endpoint.objects.filter(engagement=engagement, target=target).count() == 2
+
+
+def test_legacy_blank_auth_endpoint_is_reused_and_canonicalized(people, engagement):
+    import hashlib
+    import json
+
+    target, _ = services.discover_target(
+        engagement=engagement,
+        actor=people["operator"],
+        data={"kind": "DOMAIN", "identifier": "legacy.target-eng.local"},
+    )
+    normalized, canonical_key, _ = services.normalize_endpoint(
+        target=target,
+        method="GET",
+        scheme="http",
+        host="legacy.target-eng.local",
+        port=8080,
+        path="/api/Feedbacks",
+        auth_context="anonymous",
+        parameters={},
+        behavior="",
+    )
+    legacy_identity = {
+        "target_id": str(target.id),
+        "method": normalized["method"],
+        "scheme": normalized["scheme"],
+        "host": normalized["host"],
+        "port": normalized["port"],
+        "path": normalized["path"],
+        "auth_context": "",
+        "parameter_shape": normalized["parameter_shape"],
+        "behavior": normalized["behavior"],
+    }
+    legacy_key = hashlib.sha256(
+        json.dumps(legacy_identity, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    legacy = Endpoint.objects.create(
+        engagement=engagement,
+        target=target,
+        method=normalized["method"],
+        scheme=normalized["scheme"],
+        host=normalized["host"],
+        port=normalized["port"],
+        path=normalized["path"],
+        auth_context="",
+        parameter_shape=normalized["parameter_shape"],
+        behavior=normalized["behavior"],
+        normalized_key=legacy_key,
+    )
+
+    reused, created = services.discover_endpoint(
+        engagement=engagement,
+        actor=people["operator"],
+        data={
+            "target_id": target.id,
+            "method": "GET",
+            "scheme": "http",
+            "host": "legacy.target-eng.local",
+            "port": 8080,
+            "path": "/api/Feedbacks",
+            "auth_context": "anonymous",
+        },
+    )
+    assert created is False
+    assert reused.id == legacy.id
+    reused.refresh_from_db()
+    assert reused.auth_context == "anonymous"
+    assert reused.normalized_key == canonical_key
+    assert Endpoint.objects.filter(engagement=engagement, target=target).count() == 1

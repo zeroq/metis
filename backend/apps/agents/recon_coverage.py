@@ -25,6 +25,11 @@ from apps.engagements.models import (
 )
 from apps.events.sanitize import sanitize_data, sanitize_text
 from apps.events.services import record_event
+from apps.targets.auth import (
+    ANONYMOUS_AUTH_ALIASES,
+    ANONYMOUS_AUTH_CONTEXT,
+    normalize_auth_context,
+)
 from apps.tasks.models import Task
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -64,13 +69,27 @@ def scope_branch_key(engagement, candidate: ReconCandidate) -> str:
     return f"recon-scope:{engagement.id}:{digest}"[:200]
 
 
-def follow_up_branch_key(
+def _canonical_variant_auth(scheme: str, auth_context: str) -> str:
+    """Normalize auth for identity while keeping generic (no variant) branches.
+
+    An omitted scheme+auth pair represents the generic follow-up branch. Once a
+    scheme or auth context is present, blank/unauthenticated aliases canonicalize
+    to the shared anonymous context (#86).
+    """
+    scheme_value = (scheme or "").strip().lower()
+    raw_auth = (auth_context or "").strip().lower()
+    if not scheme_value and not raw_auth:
+        return ""
+    return normalize_auth_context(raw_auth)
+
+
+def _follow_up_branch_key_raw(
     engagement,
     target_id,
     agent_role: str,
     *,
-    scheme: str = "",
-    auth_context: str = "",
+    scheme: str,
+    auth_context: str,
 ) -> str:
     base = f"followup:{engagement.id}:{target_id}:{agent_role}"
     scheme = (scheme or "").strip().lower()
@@ -84,6 +103,55 @@ def follow_up_branch_key(
     )
     variant = f"{scheme or 'any'}:{auth_digest or 'default'}"
     return f"{base}:{variant}"[:200]
+
+
+def follow_up_branch_key(
+    engagement,
+    target_id,
+    agent_role: str,
+    *,
+    scheme: str = "",
+    auth_context: str = "",
+) -> str:
+    return _follow_up_branch_key_raw(
+        engagement,
+        target_id,
+        agent_role,
+        scheme=(scheme or "").strip().lower(),
+        auth_context=_canonical_variant_auth(scheme, auth_context),
+    )
+
+
+def _legacy_follow_up_branch_keys(
+    engagement,
+    target_id,
+    agent_role: str,
+    *,
+    scheme: str,
+    auth_context: str,
+) -> list[str]:
+    canonical_key = follow_up_branch_key(
+        engagement,
+        target_id,
+        agent_role,
+        scheme=scheme,
+        auth_context=auth_context,
+    )
+    if auth_context != ANONYMOUS_AUTH_CONTEXT:
+        return []
+    keys: list[str] = []
+    for alias in sorted(ANONYMOUS_AUTH_ALIASES):
+        raw_alias = (alias or "").strip().lower()
+        key = _follow_up_branch_key_raw(
+            engagement,
+            target_id,
+            agent_role,
+            scheme=(scheme or "").strip().lower(),
+            auth_context=raw_alias,
+        )
+        if key != canonical_key and key not in keys:
+            keys.append(key)
+    return keys
 
 
 def coverage_snapshot(coverage: ReconCoverage) -> dict:
@@ -421,7 +489,7 @@ def find_or_create_follow_up_coverage(
     one follow-up task. Later scheme/auth variants get their own branch.
     """
     scheme = (scheme or "").strip().lower()
-    auth_context = (auth_context or "").strip().lower()
+    auth_context = _canonical_variant_auth(scheme, auth_context)
     branch_key = follow_up_branch_key(
         engagement,
         target.id,
@@ -432,6 +500,24 @@ def find_or_create_follow_up_coverage(
     coverage = ReconCoverage.objects.filter(
         engagement=engagement, branch_key=branch_key
     ).first()
+    if coverage is None:
+        legacy_keys = _legacy_follow_up_branch_keys(
+            engagement,
+            target.id,
+            agent_role,
+            scheme=scheme,
+            auth_context=auth_context,
+        )
+        if legacy_keys:
+            coverage = (
+                ReconCoverage.objects.filter(
+                    engagement=engagement,
+                    stage=ReconCoverage.Stage.FOLLOW_UP,
+                    branch_key__in=legacy_keys,
+                )
+                .order_by("created_at", "id")
+                .first()
+            )
     if coverage is not None:
         return coverage
     if scheme or auth_context:

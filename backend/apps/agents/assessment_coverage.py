@@ -29,6 +29,7 @@ from apps.events.services import record_event
 from apps.evidence import services as evidence_services
 from apps.evidence.models import EvidenceScanFinding
 from apps.findings.models import Finding, FindingChallenge
+from apps.targets.auth import normalize_auth_context
 from apps.targets.classification import classify_endpoint_model
 from apps.targets.models import Endpoint, Target
 from apps.tasks.models import Task
@@ -366,7 +367,7 @@ def compute_assessment_coverage(
     by_auth = defaultdict(list)
     for endpoint in endpoints:
         cls = _endpoint_class(endpoint)
-        auth = (endpoint.auth_context or "anonymous").strip() or "anonymous"
+        auth = normalize_auth_context(endpoint.auth_context)
         linked_tasks = [
             task for task in task_endpoint_ids.get(str(endpoint.id), []) if _is_endpoint_task(task)
         ]

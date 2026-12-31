@@ -556,6 +556,12 @@ Derived recon metadata is normalized and bounded:
   discovered endpoints, including in-scope endpoints materialized from bounded
   page surface hints (links, forms, JS routes, scripts) with provenance from
   the discovering observation (#83).
+- Endpoint auth context is canonicalized for identity: blank/unknown and
+  explicit `anonymous`/`unauthenticated` aliases all persist as `anonymous`,
+  while distinct authenticated contexts stay separate variants. Discovery,
+  observation materialization, follow-ups, and coverage grouping share this
+  normalized key, so the same URL is not duplicated across discovery paths
+  (#86; ADR 0018).
 - Recon coverage is tracked durably per approved scope candidate and per
   normalized target/specialist-role/scheme/auth branch (`ReconCoverage`).
   Repeated observations merge into existing open tasks; after a branch task

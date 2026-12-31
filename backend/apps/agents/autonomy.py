@@ -20,6 +20,7 @@ from apps.events.models import Event
 from apps.events.sanitize import sanitize_data, sanitize_text
 from apps.events.services import record_event
 from apps.targets import services as target_services
+from apps.targets.auth import normalize_auth_context
 from apps.targets.classification import classify_endpoint, classify_endpoint_model
 from apps.targets.models import Endpoint, Target
 from apps.tasks import services as task_services
@@ -615,12 +616,12 @@ def _materialize_surface_endpoints(
         except (TypeError, ValueError, ValidationError):
             normalized = normalized_key = None
         existing_endpoint = None
-        if normalized_key:
-            existing_endpoint = Endpoint.objects.filter(
+        if normalized_key and normalized is not None:
+            existing_endpoint = target_services.find_endpoint_for_identity(
                 engagement=engagement,
                 target=target,
-                normalized_key=normalized_key,
-            ).first()
+                normalized=normalized,
+            )
         if existing_endpoint is not None:
             endpoint_id = str(existing_endpoint.id)
             if endpoint_id not in endpoints:
@@ -1119,7 +1120,7 @@ def materialize_observation_payload(
         auth_context = observation.get("auth_context") or ""
         existing_endpoint = None
         try:
-            _normalized, normalized_key, _shape = target_services.normalize_endpoint(
+            normalized, _normalized_key, _shape = target_services.normalize_endpoint(
                 target=target,
                 method=method,
                 scheme=parsed["scheme"],
@@ -1130,11 +1131,11 @@ def materialize_observation_payload(
                 parameters=parameters,
                 behavior=behavior,
             )
-            existing_endpoint = Endpoint.objects.filter(
+            existing_endpoint = target_services.find_endpoint_for_identity(
                 engagement=engagement,
                 target=target,
-                normalized_key=normalized_key,
-            ).first()
+                normalized=normalized,
+            )
         except Exception:
             existing_endpoint = None
         endpoint_metadata = merge_endpoint_metadata(
@@ -2068,7 +2069,7 @@ def _enqueue_follow_up_tasks(
             for endpoint in role_endpoints:
                 key = (
                     (endpoint.scheme or "").strip().lower(),
-                    (endpoint.auth_context or "").strip().lower(),
+                    normalize_auth_context(endpoint.auth_context),
                 )
                 variants.setdefault(key, []).append(endpoint)
             if not variants:
@@ -2083,14 +2084,14 @@ def _enqueue_follow_up_tasks(
                     auth_context=auth_context,
                     actor=None,
                 )
-                branch_scheme = coverage.variant_scheme
-                branch_auth = coverage.variant_auth
-                if branch_scheme or branch_auth:
+                branch_scheme = (coverage.variant_scheme or "").strip().lower()
+                branch_auth = normalize_auth_context(coverage.variant_auth)
+                if branch_scheme or coverage.variant_auth:
                     branch_endpoints = [
                         endpoint
                         for endpoint in role_endpoints
                         if (endpoint.scheme or "").strip().lower() == branch_scheme
-                        and (endpoint.auth_context or "").strip().lower() == branch_auth
+                        and normalize_auth_context(endpoint.auth_context) == branch_auth
                     ]
                 else:
                     branch_endpoints = role_endpoints
