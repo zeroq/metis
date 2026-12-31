@@ -9,6 +9,23 @@ autonomy_policy:
   require_intrusive_action_approval: true
   require_report_release_approval: false
   require_scope_expansion_approval: true
+completion_policy:
+  auto_complete: true
+  max_failed_attempts: 3
+  require_all_scope_units: true
+  require_all_targets_processed: true
+  require_candidate_findings_resolved: true
+  require_endpoint_tests: true
+  require_evidence_review_resolved: true
+  require_no_blocking_attention: true
+  require_pocs_settled: true
+  required_categories:
+  - recon
+  - web
+  - api
+  - validation
+  - poc
+  stall_no_progress_seconds: 1800
 created_by: lead
 description: ''
 evidence_policy:
@@ -44,7 +61,7 @@ execution_policy:
   max_timeout_seconds: 300
   min_target_interval_ms: 0
   require_isolation: false
-id: c30e9ac1-7ed9-48df-9c75-7f2da98b7657
+id: 0714c9f6-0311-4a9d-84c8-a92d04086aee
 memberships:
 - role: OBSERVER
   user_id: '3'
