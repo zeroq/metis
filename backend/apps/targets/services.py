@@ -15,6 +15,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from .classification import classify_endpoint
 from .models import Endpoint, Target
 
 _UNSAFE_CHARS = ("\n", "\r", "\x00")
@@ -457,6 +458,21 @@ def discover_endpoint(*, engagement, actor, data: dict) -> tuple[Endpoint, bool]
     existing = Endpoint.objects.filter(
         engagement=engagement, target=target, normalized_key=normalized_key
     ).first()
+    classification_hints = list(technology_hints)
+    classification_metadata = dict(metadata)
+    if existing is not None:
+        classification_hints.extend(existing.technology_hints or [])
+        if isinstance(existing.metadata, dict):
+            classification_metadata = {**existing.metadata, **metadata}
+    metadata = {
+        **metadata,
+        "endpoint_class": classify_endpoint(
+            path=normalized["path"],
+            host=normalized["host"],
+            metadata=classification_metadata,
+            technology_hints=classification_hints,
+        ),
+    }
     now = timezone.now()
     provenance_extra = {"method": normalized["method"], "path": normalized["path"]}
     if isinstance(data.get("observation_provenance"), dict):

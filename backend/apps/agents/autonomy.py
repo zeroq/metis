@@ -12,7 +12,7 @@ import hashlib
 import ipaddress
 import json
 import re
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from apps.engagements.models import Engagement
 from apps.engagements.scope import ScopeValidator
@@ -20,11 +20,13 @@ from apps.events.models import Event
 from apps.events.sanitize import sanitize_data, sanitize_text
 from apps.events.services import record_event
 from apps.targets import services as target_services
+from apps.targets.classification import classify_endpoint, classify_endpoint_model
 from apps.targets.models import Endpoint, Target
 from apps.tasks import services as task_services
 from apps.tasks.models import Task
 from django.db import transaction
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from .models import OrchestrationDecision
 
@@ -103,11 +105,15 @@ def _parse_candidate(candidate: str):
         parsed = urlparse(candidate)
         if not parsed.hostname:
             return None
+        try:
+            port = parsed.port
+        except ValueError:
+            return None
         return {
             "url": candidate,
             "scheme": parsed.scheme.lower(),
             "host": parsed.hostname.lower().rstrip("."),
-            "port": parsed.port,
+            "port": port,
             "path": parsed.path or "/",
         }
     # Bare host/IP/host:port: only a target can be materialized.
@@ -128,6 +134,160 @@ def _parse_candidate(candidate: str):
         "port": port,
         "path": "/",
     }
+
+
+_SURFACE_ROUTE_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,200}$")
+_SURFACE_FORM_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+_MAX_DERIVED_SURFACE_ENDPOINTS = 150
+
+
+def _surface_url(raw, base_url: str) -> str:
+    """Resolve one bounded http(s) surface URL; never follow unsafe schemes."""
+    if isinstance(raw, dict):
+        raw = raw.get("url") or raw.get("href") or raw.get("src") or raw.get("location")
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()[:1000]
+    if not text or text.startswith(("javascript:", "data:", "mailto:", "tel:", "#")):
+        return ""
+    if text.startswith("//"):
+        base = urlparse(base_url) if base_url else None
+        if base is None or not base.scheme:
+            return ""
+        text = f"{base.scheme}:{text}"
+    resolved = urljoin(base_url, text) if base_url else text
+    parsed = urlparse(resolved)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return ""
+    try:
+        _ = parsed.port
+    except ValueError:
+        return ""
+    if any(char in resolved for char in ("\n", "\r", "\x00")):
+        return ""
+    return resolved[:1000]
+
+
+def _derived_surface_specs(
+    observation: dict, facts: dict, primary_urls: list[str]
+) -> list[dict]:
+    """Build bounded endpoint specs from page-level surface hints (#83)."""
+    raw_surface = observation.get("surface")
+    if not isinstance(raw_surface, dict):
+        raw_surface = facts.get("surface")
+    if not isinstance(raw_surface, dict):
+        return []
+    base_url = ""
+    for candidate in [observation.get("url"), facts.get("url"), *primary_urls]:
+        if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+            base_url = candidate[:1000]
+            break
+    parsed_base = urlparse(base_url) if base_url else None
+    origin = (
+        f"{parsed_base.scheme.lower()}://{parsed_base.netloc}"
+        if parsed_base is not None and parsed_base.scheme and parsed_base.netloc
+        else ""
+    )
+    specs: list[dict] = []
+    seen: dict[tuple[str, str], dict] = {}
+
+    def add(url: str, *, method: str = "GET", parameters: dict | None = None, kind: str):
+        if not url or len(specs) >= _MAX_DERIVED_SURFACE_ENDPOINTS and (method, url) not in seen:
+            return
+        clean_method = (method or "GET").strip().upper()[:16] or "GET"
+        if clean_method not in _SURFACE_FORM_METHODS:
+            clean_method = "GET"
+        key = (clean_method, url)
+        clean_params = {
+            sanitize_text(str(name).strip(), max_length=120): ""
+            for name in (parameters or {})
+            if sanitize_text(str(name).strip(), max_length=120)
+        }
+        if key in seen:
+            existing = seen[key]
+            for name in clean_params:
+                existing["parameters"].setdefault(name, "")
+            if kind not in existing["surface_sources"]:
+                existing["surface_sources"].append(kind)
+            return
+        if len(specs) >= _MAX_DERIVED_SURFACE_ENDPOINTS:
+            return
+        spec = {
+            "candidate": url,
+            "method": clean_method,
+            "parameters": clean_params,
+            "surface_kind": kind,
+            "surface_sources": [kind],
+            "base_url": base_url,
+        }
+        seen[key] = spec
+        specs.append(spec)
+
+    for key, kind in (("links", "link"), ("scripts", "script")):
+        raw_values = raw_surface.get(key) or []
+        if isinstance(raw_values, (str, dict)):
+            raw_values = [raw_values]
+        if not isinstance(raw_values, list):
+            continue
+        for raw_value in raw_values:
+            url = _surface_url(raw_value, base_url)
+            if url:
+                add(url, kind=kind)
+
+    raw_routes = raw_surface.get("js_routes") or []
+    if isinstance(raw_routes, str):
+        raw_routes = [raw_routes]
+    if isinstance(raw_routes, list) and origin:
+        for raw_route in raw_routes:
+            if not isinstance(raw_route, str):
+                continue
+            route = raw_route.strip()[:201]
+            if not route.startswith("/") or route.startswith("//"):
+                continue
+            if not _SURFACE_ROUTE_RE.match(route):
+                continue
+            url = _surface_url(route, origin + "/")
+            if url:
+                add(url, kind="js_route")
+
+    raw_forms = raw_surface.get("forms") or []
+    if isinstance(raw_forms, dict):
+        raw_forms = [raw_forms]
+    if isinstance(raw_forms, list):
+        for raw_form in raw_forms:
+            if not isinstance(raw_form, dict):
+                continue
+            method = raw_form.get("method") or "GET"
+            action = raw_form.get("action")
+            if isinstance(action, str) and action.strip():
+                url = _surface_url(action, base_url)
+            else:
+                url = _surface_url(base_url, base_url)
+            if not url:
+                continue
+            parameters: dict[str, str] = {}
+            raw_inputs = raw_form.get("inputs") or raw_form.get("fields") or []
+            if isinstance(raw_inputs, list):
+                for raw_input in raw_inputs:
+                    if isinstance(raw_input, dict):
+                        name = raw_input.get("name") or raw_input.get("id")
+                    else:
+                        name = raw_input
+                    if isinstance(name, str) and name.strip():
+                        parameters[name.strip()] = ""
+            add(url, method=str(method), parameters=parameters, kind="form")
+    return specs
+
+
+def _parameters_with_url_query(parameters: dict, url: str) -> dict:
+    from urllib.parse import parse_qsl
+
+    result = dict(parameters or {})
+    for name, _value in parse_qsl(urlparse(url).query, keep_blank_values=True):
+        clean_name = sanitize_text(str(name).strip(), max_length=120)
+        if clean_name and clean_name not in result and len(result) < 50:
+            result[clean_name] = ""
+    return result
 
 
 def _observation_task(engagement: Engagement, observation: dict, payload: dict):
@@ -293,6 +453,252 @@ def _normalized_recon_parameters(observation: dict, facts: dict) -> dict:
         if name and name not in parameters and len(parameters) < 50:
             parameters[name] = ""
     return parameters
+
+
+def _materialize_surface_endpoints(
+    *,
+    engagement: Engagement,
+    observation: dict,
+    payload: dict,
+    source_event_id=None,
+    source_task_id=None,
+    source_agent_run_id=None,
+    agent_id: str = "recon-agent",
+    discovery_source: str = "recon-agent",
+    confidence: str = "MEDIUM",
+    facts: dict | None = None,
+    observation_provenance: dict | None = None,
+    task_ids: list[str] | None = None,
+    skip_urls: set[tuple[str, str]] | None = None,
+    create_only: bool = False,
+) -> dict:
+    """Materialize bounded in-scope endpoint surfaces from page hints (#83)."""
+    from .observation_extract import extract_observation_facts
+
+    facts = facts if isinstance(facts, dict) else extract_observation_facts(payload)
+    primary_urls = [
+        value
+        for value in _iter_observation_candidates(observation)
+        if value.startswith(("http://", "https://"))
+    ]
+    specs = _derived_surface_specs(observation, facts, primary_urls)
+    skip_urls = skip_urls or set()
+    specs = [
+        spec
+        for spec in specs
+        if (spec["method"], spec["candidate"]) not in skip_urls
+    ]
+    if not specs:
+        return {"targets": [], "endpoints": [], "rejected": [], "created": []}
+
+    evidence_refs = payload.get("evidence_refs")
+    if not isinstance(evidence_refs, list):
+        evidence_refs = observation.get("evidence_refs")
+    evidence_refs = [
+        str(ref)[:500]
+        for ref in (evidence_refs or [])
+        if isinstance(ref, str) and ref.strip()
+    ][:20]
+    response_ref = evidence_refs[0] if evidence_refs else ""
+    if not observation_provenance:
+        provenance = {}
+        if isinstance(payload.get("provenance"), dict):
+            provenance.update(payload["provenance"])
+        if isinstance(observation.get("provenance"), dict):
+            provenance.update(observation["provenance"])
+        provenance.update(
+            {
+                "event_id": str(source_event_id) if source_event_id else None,
+                "message_id": payload.get("message_id"),
+                "task_id": str(source_task_id) if source_task_id else None,
+                "agent_run_id": (
+                    str(source_agent_run_id) if source_agent_run_id else None
+                ),
+                "agent_id": agent_id,
+            }
+        )
+        observation_provenance = sanitize_data(
+            {
+                "observation_type": observation.get("observation_type"),
+                "claim_type": observation.get("claim_type"),
+                "observation_schema_version": observation.get("schema_version"),
+                **provenance,
+            }
+        )
+    scope = ScopeValidator(engagement)
+    targets: list[str] = []
+    endpoints: list[str] = []
+    created_endpoints: list[str] = []
+    rejected: list[dict] = []
+    target_cache: dict[str, Target] = {}
+
+    for spec in specs:
+        candidate = spec["candidate"]
+        parsed = _parse_candidate(candidate)
+        if parsed is None or not parsed.get("url"):
+            rejected.append(
+                {
+                    "target": sanitize_text(candidate, max_length=500),
+                    "reason": "Derived surface is not a valid HTTP URL.",
+                    "derived": True,
+                }
+            )
+            continue
+        decision = scope.evaluate_target(parsed["url"])
+        if not decision.allowed:
+            rejected.append(
+                {
+                    "target": sanitize_text(parsed["url"], max_length=500),
+                    "reason": sanitize_text(
+                        f"Derived surface is outside approved scope: {decision.reason}",
+                        max_length=300,
+                    ),
+                    "derived": True,
+                }
+            )
+            continue
+        host = parsed["host"]
+        target = target_cache.get(host)
+        if target is None:
+            target = (
+                Target.objects.filter(
+                    engagement=engagement,
+                    kind=_target_kind_for_host(host),
+                    identifier=host,
+                ).first()
+                or Target.objects.filter(
+                    engagement=engagement, identifier=host
+                ).first()
+            )
+            if target is None:
+                target, _created = target_services.discover_target(
+                    engagement=engagement,
+                    actor=None,
+                    data={
+                        "kind": _target_kind_for_host(host),
+                        "identifier": host,
+                        "discovery_source": discovery_source,
+                        "confidence": confidence,
+                        "metadata": sanitize_data(
+                            {
+                                "observed_urls": [parsed["url"]],
+                                "evidence_refs": evidence_refs,
+                            }
+                        ),
+                        "task_ids": task_ids or [],
+                        "source_task_id": source_task_id,
+                        "source_agent_run_id": source_agent_run_id,
+                        "observation_provenance": observation_provenance,
+                    },
+                )
+            target_cache[host] = target
+        target_id = str(target.id)
+        if target_id not in targets:
+            targets.append(target_id)
+
+        method = spec["method"]
+        parameters = _parameters_with_url_query(spec["parameters"], parsed["url"])
+        auth_context = observation.get("auth_context") or ""
+        normalized = normalized_key = None
+        try:
+            normalized, normalized_key, _shape = target_services.normalize_endpoint(
+                target=target,
+                method=method,
+                scheme=parsed["scheme"],
+                host=parsed["host"],
+                port=parsed["port"],
+                path=parsed["path"],
+                auth_context=auth_context,
+                parameters=parameters,
+                behavior="",
+            )
+        except (TypeError, ValueError, ValidationError):
+            normalized = normalized_key = None
+        existing_endpoint = None
+        if normalized_key:
+            existing_endpoint = Endpoint.objects.filter(
+                engagement=engagement,
+                target=target,
+                normalized_key=normalized_key,
+            ).first()
+        if existing_endpoint is not None:
+            endpoint_id = str(existing_endpoint.id)
+            if endpoint_id not in endpoints:
+                endpoints.append(endpoint_id)
+            if create_only:
+                continue
+            base_metadata = (
+                dict(existing_endpoint.metadata or {})
+                if isinstance(existing_endpoint.metadata, dict)
+                else {}
+            )
+        else:
+            base_metadata = {}
+        merged_evidence_refs = _merge_unique(
+            base_metadata.get("evidence_refs"), evidence_refs, limit=20
+        )
+        merged_surface_sources = _merge_unique(
+            base_metadata.get("surface_sources"),
+            spec.get("surface_sources") or [spec.get("surface_kind")],
+            limit=10,
+        )
+        metadata = sanitize_data(
+            {
+                **base_metadata,
+                "observed_url": parsed["url"],
+                "surface_sources": merged_surface_sources,
+                "discovered_from_url": spec.get("base_url") or None,
+                "evidence_refs": merged_evidence_refs,
+                "endpoint_class": classify_endpoint(
+                    path=normalized["path"] if normalized else parsed["path"],
+                    host=normalized["host"] if normalized else parsed["host"],
+                    metadata=base_metadata,
+                    technology_hints=[],
+                ),
+            }
+        )
+        derived_provenance = {
+            **observation_provenance,
+            "surface_source": spec.get("surface_kind"),
+            "surface_sources": spec.get("surface_sources"),
+            "discovered_from_url": spec.get("base_url") or None,
+        }
+        endpoint, endpoint_created = target_services.discover_endpoint(
+            engagement=engagement,
+            actor=None,
+            data={
+                "target_id": target.id,
+                "method": method,
+                "scheme": parsed["scheme"],
+                "host": parsed["host"],
+                "port": parsed["port"],
+                "path": parsed["path"],
+                "auth_context": auth_context,
+                "parameters": parameters,
+                "behavior": "",
+                "request_ref": "",
+                "response_ref": response_ref,
+                "technology_hints": [],
+                "confidence": confidence,
+                "discovery_source": discovery_source,
+                "metadata": metadata,
+                "task_ids": task_ids or [],
+                "source_task_id": source_task_id,
+                "source_agent_run_id": source_agent_run_id,
+                "observation_provenance": derived_provenance,
+            },
+        )
+        endpoint_id = str(endpoint.id)
+        if endpoint_id not in endpoints:
+            endpoints.append(endpoint_id)
+        if endpoint_created:
+            created_endpoints.append(endpoint_id)
+    return {
+        "targets": targets,
+        "endpoints": endpoints,
+        "rejected": rejected,
+        "created": created_endpoints,
+    }
 
 
 def materialize_observation_payload(
@@ -602,7 +1008,7 @@ def materialize_observation_payload(
                 and parsed_candidate["host"] in url_hosts
             )
         ]
-    if not candidates:
+    if not candidates and not _derived_surface_specs(observation, facts, []):
         _record_decision(
             engagement=engagement,
             idempotency_key=decision_key,
@@ -774,6 +1180,36 @@ def materialize_observation_payload(
         endpoint_id = str(endpoint.id)
         if endpoint_id not in endpoints:
             endpoints.append(endpoint_id)
+
+    primary_method = str(
+        observation.get("method") or facts.get("method") or "GET"
+    ).upper()
+    surface_result = _materialize_surface_endpoints(
+        engagement=engagement,
+        observation=observation,
+        payload=payload,
+        source_event_id=source_event_id,
+        source_task_id=source_task_id,
+        source_agent_run_id=source_agent_run_id,
+        agent_id=agent_id,
+        discovery_source=discovery_source,
+        confidence=confidence,
+        facts=facts,
+        observation_provenance=observation_provenance,
+        task_ids=task_ids,
+        skip_urls={
+            (primary_method, candidate)
+            for candidate in candidates
+            if candidate.startswith(("http://", "https://"))
+        },
+    )
+    for target_id in surface_result["targets"]:
+        if target_id not in targets:
+            targets.append(target_id)
+    for endpoint_id in surface_result["endpoints"]:
+        if endpoint_id not in endpoints:
+            endpoints.append(endpoint_id)
+    rejected.extend(surface_result["rejected"])
 
     rationale = (
         f"Materialized observation for task {source_task_id or '(none)'} "
@@ -1285,15 +1721,7 @@ def format_collaboration_context_for_prompt(context: dict | None) -> str:
 
 
 def _endpoint_role(endpoint: Endpoint) -> str:
-    path = (endpoint.path or "").lower()
-    hints = " ".join(
-        str(item).lower() for item in (endpoint.technology_hints or [])
-    )
-    if path.startswith("/api") or any(
-        token in hints for token in ("api", "graphql", "rest", "openapi", "swagger")
-    ):
-        return "api"
-    return "web"
+    return classify_endpoint_model(endpoint)
 
 
 def _merge_unique(existing, incoming, *, limit: int) -> list[str]:
@@ -1612,7 +2040,6 @@ def _enqueue_follow_up_tasks(
             source_task = None
 
     tasks_created: list[str] = []
-    endpoint_id_set = {str(item) for item in endpoint_ids}
     for target_id in target_ids:
         target = Target.objects.filter(pk=target_id, engagement=engagement).first()
         if target is None:
@@ -1622,25 +2049,14 @@ def _enqueue_follow_up_tasks(
                 engagement=engagement, target_id=target.id
             ).order_by("path", "method")
         )
-        impacted_endpoints = [
-            endpoint
-            for endpoint in all_target_endpoints
-            if str(endpoint.id) in endpoint_id_set
-        ]
-        if impacted_endpoints:
-            role_names = sorted({_endpoint_role(endpoint) for endpoint in impacted_endpoints})
-            role_impacted: dict[str, list[Endpoint]] = {}
-            for endpoint in impacted_endpoints:
-                role_impacted.setdefault(_endpoint_role(endpoint), []).append(endpoint)
-        else:
-            role_names = ["web"]
-            role_impacted = {"web": []}
-
         target_context = bound_target_metadata(
             target.metadata if isinstance(target.metadata, dict) else {}
         )
         target_ports = _target_coverage_ports(target_context)
         all_role_endpoints = list(all_target_endpoints)
+        role_names = sorted({_endpoint_role(endpoint) for endpoint in all_role_endpoints})
+        if not role_names or not endpoint_ids:
+            role_names = sorted(set(role_names) | {"web"})
         for role in role_names:
             agent_id = "api-testing-agent" if role == "api" else "web-testing-agent"
             role_endpoints = [
@@ -1648,16 +2064,14 @@ def _enqueue_follow_up_tasks(
                 for endpoint in all_role_endpoints
                 if _endpoint_role(endpoint) == role
             ]
-            impacted_for_role = role_impacted.get(role, [])
-            if impacted_for_role:
-                variants: dict[tuple[str, str], list[Endpoint]] = {}
-                for endpoint in impacted_for_role:
-                    key = (
-                        (endpoint.scheme or "").strip().lower(),
-                        (endpoint.auth_context or "").strip().lower(),
-                    )
-                    variants.setdefault(key, []).append(endpoint)
-            else:
+            variants: dict[tuple[str, str], list[Endpoint]] = {}
+            for endpoint in role_endpoints:
+                key = (
+                    (endpoint.scheme or "").strip().lower(),
+                    (endpoint.auth_context or "").strip().lower(),
+                )
+                variants.setdefault(key, []).append(endpoint)
+            if not variants:
                 variants = {("", ""): []}
 
             for scheme, auth_context in variants:
@@ -3529,6 +3943,15 @@ def backfill_recon_inventory(
         endpoint = endpoint_objects[endpoint_key]
         hints = hints_by_endpoint.get(endpoint_key, endpoint.technology_hints)
         parameters = parameters_by_endpoint.get(endpoint_key, endpoint.parameters)
+        new_metadata = {
+            **new_metadata,
+            "endpoint_class": classify_endpoint(
+                path=endpoint.path,
+                host=endpoint.host,
+                metadata=new_metadata,
+                technology_hints=hints,
+            ),
+        }
         if (
             new_metadata == endpoint.metadata
             and hints == endpoint.technology_hints
@@ -3558,7 +3981,7 @@ def backfill_recon_inventory(
 
 
 def _resolve_materialized_result_for_observation(
-    engagement: Engagement, observation_payload: dict
+    engagement: Engagement, observation_payload: dict, event=None
 ) -> dict:
     """Resolve existing target/endpoint rows referenced by an observation."""
     payload = observation_payload if isinstance(observation_payload, dict) else {}
@@ -3600,6 +4023,29 @@ def _resolve_materialized_result_for_observation(
         for endpoint in query.order_by("-last_seen_at", "-created_at")[:20]:
             if str(endpoint.id) not in endpoint_ids:
                 endpoint_ids.append(str(endpoint.id))
+    source_event_id = getattr(event, "id", None)
+    surface_result = _materialize_surface_endpoints(
+        engagement=engagement,
+        observation=observation,
+        payload=payload,
+        source_event_id=source_event_id,
+        source_task_id=payload.get("task_id")
+        or (getattr(event, "task_id", None) if event is not None else None),
+        source_agent_run_id=payload.get("agent_run_id")
+        or (getattr(event, "agent_run_id", None) if event is not None else None),
+        agent_id=str(payload.get("agent_id") or observation.get("agent_id") or "recon-agent"),
+        discovery_source=str(
+            payload.get("agent_id") or observation.get("agent_id") or "recon-agent"
+        )[:80],
+        skip_urls=set(),
+        create_only=True,
+    )
+    for target_id in surface_result["targets"]:
+        if target_id not in target_ids:
+            target_ids.append(target_id)
+    for endpoint_id in surface_result["endpoints"]:
+        if endpoint_id not in endpoint_ids:
+            endpoint_ids.append(endpoint_id)
     return {"target_ids": target_ids, "endpoint_ids": endpoint_ids}
 
 
@@ -3636,7 +4082,9 @@ def repair_observation_handoff(
         payload = event.payload if isinstance(event.payload, dict) else {}
         if OrchestrationDecision.objects.filter(idempotency_key=key).exists():
             already_materialized += 1
-            result = _resolve_materialized_result_for_observation(engagement, payload)
+            result = _resolve_materialized_result_for_observation(
+                engagement, payload, event=event
+            )
             with transaction.atomic():
                 follow_up_task_ids.extend(
                     _enqueue_follow_up_tasks(
@@ -3708,6 +4156,16 @@ def verify_recon_handoff(*, engagement: Engagement) -> dict:
     list_shaped_endpoints = 0
     for endpoint in endpoints:
         metadata = endpoint.metadata if isinstance(endpoint.metadata, dict) else {}
+        expected_class = classify_endpoint_model(endpoint)
+        if metadata.get("endpoint_class") != expected_class:
+            issues.append(
+                {
+                    "type": "endpoint_class_missing_or_mismatched",
+                    "endpoint_id": str(endpoint.id),
+                    "expected_endpoint_class": expected_class,
+                    "recorded_endpoint_class": metadata.get("endpoint_class"),
+                }
+            )
         server = metadata.get("server")
         if isinstance(server, str) and server.strip()[:1] in ("[", "{"):
             list_shaped_endpoints += 1

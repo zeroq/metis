@@ -548,7 +548,14 @@ Derived recon metadata is normalized and bounded:
   links resolved from referenced evidence artifacts.
 - Follow-up web/API discovery tasks include the distilled port, service,
   technology, endpoint, and parameter summary, and are deduplicated/merged per
-  target and specialist role.
+  target and specialist role. Every discovered endpoint is classified
+  deterministically (`api` for `/api`, `/rest`, `/graphql`, API host/technology
+  hints, or an explicit valid `metadata.endpoint_class`; otherwise `web`) and
+  reused consistently by recon handoff and assessment coverage. Follow-up
+  coverage is generated for all specialist roles present across a target's
+  discovered endpoints, including in-scope endpoints materialized from bounded
+  page surface hints (links, forms, JS routes, scripts) with provenance from
+  the discovering observation (#83).
 - Recon coverage is tracked durably per approved scope candidate and per
   normalized target/specialist-role/scheme/auth branch (`ReconCoverage`).
   Repeated observations merge into existing open tasks; after a branch task

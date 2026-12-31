@@ -1762,3 +1762,166 @@ def test_recon_inventory_merge_normalizes_list_shaped_values_and_is_idempotent()
     bounded_endpoint = bound_endpoint_metadata(endpoint_metadata)
     assert bounded_endpoint["server"] == "nginx/1.24.0"
     assert bounded_endpoint["forms"][0]["method"] == "POST"
+
+
+def test_surface_hints_materialize_classified_endpoints_and_all_specialists(engagement):
+    from tests.observation_helpers import create_observation_event
+
+    task = Task.objects.create(
+        engagement=engagement, title="Recon", assigned_agent="recon-agent"
+    )
+    event = create_observation_event(
+        engagement=engagement,
+        observation={
+            "summary": "Surface discovery from home page",
+            "url": "http://192.0.2.10:3000/",
+            "status_code": 200,
+            "title": "Juice Shop",
+            "surface": {
+                "links": [
+                    "http://192.0.2.10:3000/rest/products/search?q=apple",
+                ],
+                "forms": [
+                    {
+                        "method": "POST",
+                        "action": "http://192.0.2.10:3000/rest/user/login",
+                        "inputs": [
+                            {"name": "email", "type": "email"},
+                            {"name": "password", "type": "password"},
+                        ],
+                    }
+                ],
+                "js_routes": ["/api/Feedbacks"],
+                "scripts": ["http://192.0.2.10:3000/main.js"],
+            },
+        },
+        summary="Surface discovery from home page",
+        task=task,
+        evidence_refs=["juiceshop/surface/ref.bin"],
+    )
+
+    result = autonomy.process_observation_events(engagement=engagement)
+    assert result["processed"] == 1
+    target = Target.objects.get(engagement=engagement, identifier="192.0.2.10")
+    assert not Target.objects.filter(
+        engagement=engagement, identifier="evil.example.net"
+    ).exists()
+
+    endpoints = {
+        (endpoint.method, endpoint.path): endpoint
+        for endpoint in Endpoint.objects.filter(engagement=engagement, target=target)
+    }
+    assert set(endpoints) == {
+        ("GET", "/"),
+        ("GET", "/rest/products/search"),
+        ("POST", "/rest/user/login"),
+        ("GET", "/api/Feedbacks"),
+        ("GET", "/main.js"),
+    }
+    assert endpoints[("GET", "/")].metadata["endpoint_class"] == "web"
+    assert endpoints[("GET", "/main.js")].metadata["endpoint_class"] == "web"
+    assert endpoints[("GET", "/main.js")].metadata["surface_sources"] == ["script"]
+
+    search = endpoints[("GET", "/rest/products/search")]
+    assert search.metadata["endpoint_class"] == "api"
+    assert search.metadata["surface_sources"] == ["link"]
+    assert search.parameters == {"q": ""}
+
+    login = endpoints[("POST", "/rest/user/login")]
+    assert login.metadata["endpoint_class"] == "api"
+    assert login.metadata["surface_sources"] == ["form"]
+    assert set(login.parameters) == {"email", "password"}
+
+    feedbacks = endpoints[("GET", "/api/Feedbacks")]
+    assert feedbacks.metadata["endpoint_class"] == "api"
+    assert feedbacks.metadata["surface_sources"] == ["js_route"]
+
+    follow_ups = list(
+        Task.objects.filter(
+            engagement=engagement,
+            metadata__source="autonomous_recon_observation",
+        ).order_by("assigned_agent")
+    )
+    assert [item.assigned_agent for item in follow_ups] == [
+        "api-testing-agent",
+        "web-testing-agent",
+    ]
+    api_task, web_task = follow_ups
+    assert api_task.metadata["target_id"] == str(target.id)
+    assert web_task.metadata["target_id"] == str(target.id)
+    assert set(api_task.metadata["endpoint_ids"]) == {
+        str(search.id),
+        str(login.id),
+        str(feedbacks.id),
+    }
+    assert set(web_task.metadata["endpoint_ids"]) == {
+        str(endpoints[("GET", "/")].id),
+        str(endpoints[("GET", "/main.js")].id),
+    }
+    assert api_task.depends_on.filter(pk=task.pk).exists()
+    assert web_task.depends_on.filter(pk=task.pk).exists()
+
+    event.refresh_from_db()
+    assert event.payload["observation"]["surface"]["forms"][0]["inputs"] == [
+        {"name": "email", "type": "email"},
+        {"name": "password", "type": "password"},
+    ]
+
+    second = autonomy.process_observation_events(engagement=engagement)
+    assert second["processed"] == 0
+    assert Endpoint.objects.filter(engagement=engagement, target=target).count() == 5
+    assert (
+        Task.objects.filter(
+            engagement=engagement,
+            metadata__source="autonomous_recon_observation",
+        ).count()
+        == 2
+    )
+
+
+def test_surface_materialization_enforces_scope_for_untrusted_hints(engagement):
+    target = Target.objects.create(
+        engagement=engagement,
+        kind=Target.Kind.IP,
+        identifier="192.0.2.10",
+    )
+    result = autonomy._materialize_surface_endpoints(
+        engagement=engagement,
+        observation={
+            "summary": "Raw untrusted surface hints",
+            "url": "http://192.0.2.10:3000/",
+        },
+        payload={"summary": "Raw untrusted surface hints"},
+        facts={
+            "url": "http://192.0.2.10:3000/",
+            "surface": {
+                "links": [
+                    "http://evil.example.net/secret",
+                    "/rest/in-scope",
+                ],
+                "forms": [
+                    {
+                        "method": "POST",
+                        "action": "http://evil.example.net/post",
+                        "inputs": [{"name": "x"}],
+                    }
+                ],
+                "js_routes": ["/api/in-scope"],
+            },
+        },
+        discovery_source="recon-agent",
+    )
+    assert not Target.objects.filter(
+        engagement=engagement, identifier="evil.example.net"
+    ).exists()
+    assert {
+        endpoint.path
+        for endpoint in Endpoint.objects.filter(engagement=engagement, target=target)
+    } == {"/rest/in-scope", "/api/in-scope"}
+    assert {
+        endpoint.metadata["endpoint_class"]
+        for endpoint in Endpoint.objects.filter(engagement=engagement, target=target)
+    } == {"api"}
+    rejected_targets = {item["target"] for item in result["rejected"]}
+    assert "http://evil.example.net/secret" in rejected_targets
+    assert "http://evil.example.net/post" in rejected_targets

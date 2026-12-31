@@ -759,3 +759,79 @@ def test_unprocessed_target_and_open_agent_question_are_explained(lead, metis_re
     assert not any(
         item["id"] == str(message.id) for item in resolved["unresolved_evidence_questions"]
     )
+
+
+def test_discovered_rest_surface_requires_api_specialist_coverage(lead, metis_repos):
+    from apps.targets.models import Endpoint
+    from tests.observation_helpers import create_observation_event
+
+    eng = _active_engagement(lead, slug="surface-coverage")
+    recon_task, web_task = _complete_recon(eng)
+    create_observation_event(
+        engagement=eng,
+        observation={
+            "summary": "API surfaces linked from home page",
+            "url": "http://192.0.2.10:3000/",
+            "status_code": 200,
+            "surface": {
+                "links": ["http://192.0.2.10:3000/rest/user/login"],
+                "js_routes": ["/api/Items"],
+            },
+        },
+        summary="API surfaces linked from home page",
+        task=recon_task,
+    )
+    observed = autonomy.process_observation_events(engagement=eng)
+    api_task = Task.objects.get(
+        engagement=eng,
+        assigned_agent="api-testing-agent",
+        metadata__source="autonomous_recon_observation",
+    )
+    api_endpoints = [
+        endpoint
+        for endpoint in Endpoint.objects.filter(engagement=eng)
+        if endpoint.metadata.get("endpoint_class") == "api"
+    ]
+    assert {endpoint.path for endpoint in api_endpoints} == {
+        "/rest/user/login",
+        "/api/Items",
+    }
+    assert set(api_task.metadata["endpoint_ids"]) == {
+        str(endpoint.id) for endpoint in api_endpoints
+    }
+    assert any(
+        task.id == api_task.id for task in Task.objects.filter(engagement=eng)
+    )
+    web_task.refresh_from_db()
+    assert web_task.status == Task.Status.COMPLETED
+
+    snapshot = compute_assessment_coverage(eng)
+    assert snapshot["completion"]["can_complete"] is False
+    assert snapshot["categories"]["api"]["status"] == "IN_PROGRESS"
+    api_rows = [
+        row
+        for row in snapshot["endpoints"]["items"]
+        if row["endpoint_class"] == "api"
+    ]
+    assert {row["url"] for row in api_rows} == {
+        "http://192.0.2.10:3000/rest/user/login",
+        "http://192.0.2.10:3000/api/Items",
+    }
+    assert all(row["status"] == "IN_PROGRESS" for row in api_rows)
+    assert any(
+        item["kind"] == "ENDPOINT_UNCOVERED"
+        for item in snapshot["completion"]["blocking_items"]
+    )
+    assert any(
+        item["kind"] == "CATEGORY_INCOMPLETE" and item["id"] == "api"
+        for item in snapshot["completion"]["blocking_items"]
+    )
+
+    # Completing the API specialist branch clears the endpoint/category blockers.
+    api_task.status = Task.Status.COMPLETED
+    api_task.save(update_fields=["status", "updated_at"])
+    sync_recon_coverage(engagement=eng)
+    ready = compute_assessment_coverage(eng)
+    assert ready["completion"]["can_complete"] is True, ready["completion"]["blocking_reasons"]
+    assert ready["categories"]["api"]["status"] == "COMPLETED"
+    assert observed["follow_up_task_ids"]

@@ -29,6 +29,7 @@ from apps.events.services import record_event
 from apps.evidence import services as evidence_services
 from apps.evidence.models import EvidenceScanFinding
 from apps.findings.models import Finding, FindingChallenge
+from apps.targets.classification import classify_endpoint_model
 from apps.targets.models import Endpoint, Target
 from apps.tasks.models import Task
 from django.db import transaction
@@ -108,22 +109,7 @@ def effective_completion_policy(engagement: Engagement, override: dict | None = 
 
 
 def _endpoint_class(endpoint: Endpoint) -> str:
-    metadata = endpoint.metadata if isinstance(endpoint.metadata, dict) else {}
-    explicit = str(metadata.get("endpoint_class") or "").strip().lower()
-    if explicit in {"web", "api"}:
-        return explicit
-    path = (endpoint.path or "").lower()
-    host = (endpoint.host or "").lower()
-    if (
-        path == "/api"
-        or path.startswith(("/api/", "/rest/"))
-        or "/api/" in path
-        or "/rest/" in path
-        or host.startswith("api.")
-        or metadata.get("api") is True
-    ):
-        return "api"
-    return "web"
+    return classify_endpoint_model(endpoint)
 
 
 def _skip_rationale(metadata: dict) -> str:

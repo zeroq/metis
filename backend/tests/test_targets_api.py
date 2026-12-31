@@ -424,3 +424,68 @@ def test_targets_and_endpoints_api_permissions_dedup_and_audit(people, engagemen
     assert Event.objects.filter(
         engagement=engagement, event_type="endpoint.discovered", task_id=task.id
     ).exists()
+
+
+def test_endpoint_classification_shared_rules_and_explicit_override(engagement, people):
+    from apps.targets.classification import classify_endpoint
+
+    assert classify_endpoint(path="/api/items") == "api"
+    assert classify_endpoint(path="/rest/user/login") == "api"
+    assert classify_endpoint(path="/graphql") == "api"
+    assert classify_endpoint(path="/docs", host="api.target.local") == "api"
+    assert classify_endpoint(path="/docs", technology_hints=["OpenAPI 3"]) == "api"
+    assert classify_endpoint(path="/login") == "web"
+    assert classify_endpoint(path="/custom", metadata={"endpoint_class": "api"}) == "api"
+
+    target, _ = services.discover_target(
+        engagement=engagement,
+        actor=people["operator"],
+        data={"kind": "DOMAIN", "identifier": "app.target-eng.local"},
+    )
+    rest, created = services.discover_endpoint(
+        engagement=engagement,
+        actor=people["operator"],
+        data={
+            "target_id": target.id,
+            "method": "GET",
+            "scheme": "https",
+            "host": "app.target-eng.local",
+            "port": 443,
+            "path": "/rest/user/login",
+            "discovery_source": "recon-agent",
+        },
+    )
+    assert created is True
+    assert rest.metadata["endpoint_class"] == "api"
+
+    override, created = services.discover_endpoint(
+        engagement=engagement,
+        actor=people["operator"],
+        data={
+            "target_id": target.id,
+            "method": "GET",
+            "scheme": "https",
+            "host": "app.target-eng.local",
+            "port": 443,
+            "path": "/custom",
+            "metadata": {"endpoint_class": "api"},
+            "discovery_source": "recon-agent",
+        },
+    )
+    assert created is True
+    again, created_again = services.discover_endpoint(
+        engagement=engagement,
+        actor=people["operator"],
+        data={
+            "target_id": target.id,
+            "method": "GET",
+            "scheme": "https",
+            "host": "app.target-eng.local",
+            "port": 443,
+            "path": "/custom",
+            "discovery_source": "recon-agent",
+        },
+    )
+    assert created_again is False
+    assert again.id == override.id
+    assert again.metadata["endpoint_class"] == "api"
