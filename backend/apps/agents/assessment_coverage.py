@@ -26,6 +26,8 @@ from apps.engagements.models import (
 )
 from apps.events.sanitize import sanitize_data, sanitize_text
 from apps.events.services import record_event
+from apps.evidence import services as evidence_services
+from apps.evidence.models import EvidenceScanFinding
 from apps.findings.models import Finding, FindingChallenge
 from apps.targets.models import Endpoint, Target
 from apps.tasks.models import Task
@@ -279,6 +281,9 @@ def compute_assessment_coverage(
             ),
             replies__isnull=True,
         ).order_by("created_at", "id")
+    )
+    pending_evidence_review = evidence_services.unresolved_review_artifacts(
+        engagement=engagement
     )
 
     coverage_by_candidate = {
@@ -870,6 +875,25 @@ def compute_assessment_coverage(
                         "message": (f"PoC for finding '{row['title']}' is {row['status']}."),
                     }
                 )
+    if policy.get("require_evidence_review_resolved", True):
+        for artifact in pending_evidence_review:
+            open_finding_count = sum(
+                1
+                for finding in artifact.scan_findings.all()
+                if finding.status == EvidenceScanFinding.Status.OPEN
+            )
+            blocker_items.append(
+                {
+                    "criterion": "require_evidence_review_resolved",
+                    "kind": "EVIDENCE_REVIEW_PENDING",
+                    "id": str(artifact.id),
+                    "message": (
+                        f"Evidence artifact {artifact.id} requires sensitive-data "
+                        "review or redaction resolution "
+                        f"({open_finding_count} open finding(s))."
+                    ),
+                }
+            )
     if policy["require_no_blocking_attention"]:
         for gate in pending_gates:
             blocker_items.append(
@@ -944,6 +968,26 @@ def compute_assessment_coverage(
             "settled": sum(1 for row in poc_rows if row["status"] in {"COVERED", "SKIPPED"}),
             "items": poc_rows,
         },
+        "evidence_review": {
+            "pending_count": len(pending_evidence_review),
+            "pending_artifacts": [
+                {
+                    "id": str(artifact.id),
+                    "artifact_type": artifact.artifact_type,
+                    "scan_status": artifact.scan_status,
+                    "requires_review": artifact.requires_review,
+                    "open_finding_count": sum(
+                        1
+                        for finding in artifact.scan_findings.all()
+                        if finding.status == EvidenceScanFinding.Status.OPEN
+                    ),
+                    "finding_id": (
+                        str(artifact.finding_id) if artifact.finding_id else None
+                    ),
+                }
+                for artifact in pending_evidence_review
+            ],
+        },
         "unresolved_evidence_questions": unresolved_evidence,
         "pending_attention": {
             "human_attention": [str(item.id) for item in pending_human_attention],
@@ -964,6 +1008,9 @@ def compute_assessment_coverage(
                     "require_candidate_findings_resolved"
                 ],
                 "require_pocs_settled": policy["require_pocs_settled"],
+                "require_evidence_review_resolved": policy.get(
+                    "require_evidence_review_resolved", True
+                ),
                 "require_no_blocking_attention": policy["require_no_blocking_attention"],
                 "required_categories": policy["required_categories"],
             },
@@ -976,6 +1023,7 @@ def compute_assessment_coverage(
             "findings": len(findings),
             "confirmed_findings": len(confirmed_findings),
             "unresolved_findings": len(unresolved_findings),
+            "pending_evidence_review": len(pending_evidence_review),
             "pending_gates": len(pending_approvals),
         },
     }

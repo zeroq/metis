@@ -18,6 +18,7 @@ from apps.findings.models import Finding
 from apps.reports.models import Report
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
 User = get_user_model()
@@ -608,6 +609,104 @@ def test_flagged_artifact_mislabeled_redacted_still_serves_redacted_content_and_
     rendered = str(listing.data)
     for secret in ("super-secret-token-12345", "hunter2", "jane.doe@example.test"):
         assert secret not in rendered
+
+
+def test_unreviewed_sensitive_evidence_blocks_finding_confirmation_until_resolved(
+    users, engagement, metis_repos
+):
+    from apps.findings import services as finding_services
+    from apps.findings.models import Finding
+
+    storage = LocalEvidenceStorage(base_dir=metis_repos["evidence"])
+    finding = finding_services.create_finding(
+        engagement=engagement,
+        actor=users["lead"],
+        data={"title": "Exposed secret", "severity": Finding.Severity.HIGH},
+    )
+    artifact = services.create_evidence_artifact(
+        engagement=engagement,
+        text=SECRET_TEXT,
+        media_type="text/plain; charset=utf-8",
+        classification=EvidenceArtifact.Classification.SENSITIVE,
+        finding_id=finding.id,
+        storage=storage,
+    )
+    assert artifact.requires_review is True
+    finding_services.transition_finding(
+        finding=finding,
+        actor=users["lead"],
+        to_status=Finding.Status.VALIDATING,
+        rationale="Validation started.",
+    )
+    with pytest.raises(ValidationError) as pending:
+        finding_services.transition_finding(
+            finding=finding,
+            actor=users["lead"],
+            to_status=Finding.Status.CONFIRMED,
+            rationale="Evidence is flagged for review.",
+        )
+    assert "sensitive-data review" in str(pending.value)
+    assert str(artifact.id) in str(pending.value)
+
+    # Explicit review resolution clears the gate without mutating the original.
+    services.review_artifact_findings(
+        artifact=artifact,
+        actor=users["lead"],
+        decision="FALSE_POSITIVE",
+        rationale="Synthetic fixture data.",
+    )
+    artifact.refresh_from_db()
+    assert artifact.requires_review is False
+    confirmed = finding_services.transition_finding(
+        finding=finding,
+        actor=users["lead"],
+        to_status=Finding.Status.CONFIRMED,
+        rationale="Confirmed after review resolution.",
+    )
+    assert confirmed.status == Finding.Status.CONFIRMED
+
+    # A redacted derivative likewise resolves the gate for a second finding.
+    second = finding_services.create_finding(
+        engagement=engagement,
+        actor=users["lead"],
+        data={"title": "Exposed token", "severity": Finding.Severity.HIGH},
+    )
+    second_artifact = services.create_evidence_artifact(
+        engagement=engagement,
+        text=SECRET_TEXT,
+        media_type="text/plain; charset=utf-8",
+        classification=EvidenceArtifact.Classification.SENSITIVE,
+        finding_id=second.id,
+        storage=storage,
+    )
+    finding_services.transition_finding(
+        finding=second,
+        actor=users["lead"],
+        to_status=Finding.Status.VALIDATING,
+        rationale="Validation started.",
+    )
+    with pytest.raises(ValidationError):
+        finding_services.transition_finding(
+            finding=second,
+            actor=users["lead"],
+            to_status=Finding.Status.CONFIRMED,
+            rationale="Still pending redaction.",
+        )
+    services.create_redacted_derivative(
+        artifact=second_artifact,
+        actor=users["lead"],
+        derivation_reason="Create safe derivative for validation.",
+        storage=storage,
+    )
+    second_artifact.refresh_from_db()
+    assert second_artifact.requires_review is False
+    resolved = finding_services.transition_finding(
+        finding=second,
+        actor=users["lead"],
+        to_status=Finding.Status.CONFIRMED,
+        rationale="Confirmed after redaction resolution.",
+    )
+    assert resolved.status == Finding.Status.CONFIRMED
 
 
 def test_denied_purge_approval_marks_request_denied_without_deleting_bytes(

@@ -8,6 +8,7 @@ from apps.engagements.audit import record_audit_event
 from apps.engagements.models import EngagementAuditEvent
 from apps.events.services import record_event
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -848,6 +849,55 @@ def artifact_export_safe(artifact: EvidenceArtifact, *, policy: dict | None = No
     ):
         return False, "unredacted original"
     return True, ""
+
+
+def linked_artifact_ids_for_finding(finding) -> set[str]:
+    """Return direct and traffic-bound evidence artifact IDs for a finding (#82)."""
+    artifact_ids = {
+        str(artifact_id)
+        for artifact_id in EvidenceArtifact.objects.filter(
+            engagement_id=finding.engagement_id,
+            finding_id=finding.id,
+            purged_at__isnull=True,
+        ).values_list("id", flat=True)
+    }
+    from apps.traffic.models import TrafficFindingBinding
+
+    bindings = TrafficFindingBinding.objects.filter(
+        finding_id=finding.id, engagement_id=finding.engagement_id
+    ).values_list(
+        "exchange__request_evidence_id", "exchange__response_evidence_id"
+    )
+    for request_id, response_id in bindings:
+        if request_id:
+            artifact_ids.add(str(request_id))
+        if response_id:
+            artifact_ids.add(str(response_id))
+    return artifact_ids
+
+
+def unresolved_review_artifacts(
+    *,
+    engagement,
+    artifact_ids: set[str] | list[str] | None = None,
+) -> list[EvidenceArtifact]:
+    """Evidence still requiring sensitive-data review or redaction resolution (#82)."""
+    if artifact_ids is not None and not artifact_ids:
+        return []
+    queryset = EvidenceArtifact.objects.filter(
+        engagement=engagement, purged_at__isnull=True
+    )
+    if artifact_ids is not None:
+        queryset = queryset.filter(id__in=artifact_ids)
+    return list(
+        queryset.filter(
+            Q(requires_review=True)
+            | Q(scan_findings__status=EvidenceScanFinding.Status.OPEN)
+        )
+        .distinct()
+        .prefetch_related("scan_findings")
+        .order_by("created_at", "id")
+    )
 
 
 def place_legal_hold(

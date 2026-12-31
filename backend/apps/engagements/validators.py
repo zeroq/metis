@@ -210,6 +210,7 @@ _COMPLETION_POLICY_KEYS = {
     "require_endpoint_tests",
     "require_candidate_findings_resolved",
     "require_pocs_settled",
+    "require_evidence_review_resolved",
     "require_no_blocking_attention",
     "auto_complete",
     "stall_no_progress_seconds",

@@ -247,6 +247,7 @@ export interface CompletionPolicy {
   require_endpoint_tests?: boolean;
   require_candidate_findings_resolved?: boolean;
   require_pocs_settled?: boolean;
+  require_evidence_review_resolved?: boolean;
   require_no_blocking_attention?: boolean;
   auto_complete?: boolean;
   stall_no_progress_seconds?: number;
@@ -360,6 +361,17 @@ export interface AssessmentCoverageSummary {
       title: string;
       status: string;
       reason: string;
+    }>;
+  };
+  evidence_review?: {
+    pending_count: number;
+    pending_artifacts: Array<{
+      id: string;
+      artifact_type: string;
+      scan_status: string;
+      requires_review: boolean;
+      open_finding_count: number;
+      finding_id: string | null;
     }>;
   };
   unresolved_evidence_questions: Array<{

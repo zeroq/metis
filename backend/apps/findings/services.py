@@ -533,6 +533,7 @@ def transition_finding(
             "Only engagement leads and reviewers may record finding review outcomes."
         )
     if to_status == Finding.Status.CONFIRMED:
+        from apps.evidence import services as evidence_services
         from apps.traffic.services import finding_has_bound_traffic_evidence
 
         has_direct_evidence = EvidenceArtifact.objects.filter(
@@ -544,6 +545,21 @@ def transition_finding(
             raise ValidationError(
                 {
                     "status": "A finding cannot be CONFIRMED without linked validation evidence."
+                }
+            )
+        unresolved_evidence = evidence_services.unresolved_review_artifacts(
+            engagement=finding.engagement,
+            artifact_ids=evidence_services.linked_artifact_ids_for_finding(finding),
+        )
+        if unresolved_evidence:
+            artifact_ids = ", ".join(str(item.id) for item in unresolved_evidence[:5])
+            raise ValidationError(
+                {
+                    "status": (
+                        "A finding cannot be CONFIRMED while linked evidence requires "
+                        "sensitive-data review or redaction resolution: "
+                        f"{artifact_ids}."
+                    )
                 }
             )
         if not is_reviewer:

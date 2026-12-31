@@ -405,6 +405,7 @@ def test_completion_policy_is_validated_and_configurable(lead, metis_repos):
         {"unknown_key": True},
         {"required_categories": ["graphql"]},
         {"require_endpoint_tests": "yes"},
+        {"require_evidence_review_resolved": "yes"},
         {"stall_no_progress_seconds": 10},
         {"max_failed_attempts": 99},
     ):
@@ -414,6 +415,63 @@ def test_completion_policy_is_validated_and_configurable(lead, metis_repos):
                 actor=lead,
                 changes={"completion_policy": bad},
             )
+
+
+def test_unreviewed_sensitive_evidence_blocks_completion_until_resolved(
+    lead, metis_repos
+):
+    from apps.evidence import services as evidence_services
+    from apps.evidence.models import EvidenceArtifact
+    from apps.evidence.storage import LocalEvidenceStorage
+
+    eng = _active_engagement(lead)
+    _complete_recon(eng)
+    storage = LocalEvidenceStorage(base_dir=metis_repos["evidence"])
+    artifact = evidence_services.create_evidence_artifact(
+        engagement=eng,
+        text="Exposed contact jane.doe@example.test",
+        media_type="text/plain; charset=utf-8",
+        classification=EvidenceArtifact.Classification.SENSITIVE,
+        storage=storage,
+    )
+    assert artifact.requires_review is True
+
+    snapshot = compute_assessment_coverage(eng)
+    assert snapshot["completion"]["can_complete"] is False
+    assert snapshot["completion"]["criteria"]["require_evidence_review_resolved"] is True
+    assert snapshot["evidence_review"]["pending_count"] == 1
+    assert snapshot["evidence_review"]["pending_artifacts"][0]["id"] == str(artifact.id)
+    assert any(
+        item["kind"] == "EVIDENCE_REVIEW_PENDING"
+        and item["id"] == str(artifact.id)
+        for item in snapshot["completion"]["blocking_items"]
+    )
+
+    autonomy.process_engagement_workflow(engagement=eng)
+    eng.refresh_from_db()
+    assert eng.status == Engagement.Status.ACTIVE
+    with pytest.raises(ValidationError) as excinfo:
+        engagement_services.update_engagement(
+            engagement=eng,
+            actor=lead,
+            changes={"status": Engagement.Status.COMPLETED},
+        )
+    assert "sensitive-data review" in str(excinfo.value)
+
+    evidence_services.review_artifact_findings(
+        artifact=artifact,
+        actor=lead,
+        decision="ACKNOWLEDGED",
+        rationale="Reviewed synthetic test data.",
+    )
+    resolved = compute_assessment_coverage(eng)
+    assert resolved["completion"]["can_complete"] is True, resolved["completion"][
+        "blocking_reasons"
+    ]
+    assert resolved["evidence_review"]["pending_count"] == 0
+    autonomy.process_engagement_workflow(engagement=eng)
+    eng.refresh_from_db()
+    assert eng.status == Engagement.Status.COMPLETED
 
 
 def test_assessment_coverage_api_explains_remaining_work_and_is_scoped(lead, metis_repos):

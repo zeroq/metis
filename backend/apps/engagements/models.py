@@ -47,6 +47,7 @@ def default_completion_policy() -> dict:
         "require_endpoint_tests": True,
         "require_candidate_findings_resolved": True,
         "require_pocs_settled": True,
+        "require_evidence_review_resolved": True,
         "require_no_blocking_attention": True,
         "auto_complete": True,
         "stall_no_progress_seconds": 1800,

@@ -561,6 +561,14 @@ Derived recon metadata is normalized and bounded:
   escalations at
   `GET /api/engagements/<slug>/recon/coverage/` (engagement access is enforced
   by the engagement-scoped query).
+- Sensitive-data evidence review is a hard gate for confirmation and
+  completion (#82): a finding cannot transition to `CONFIRMED` while any
+  directly linked or traffic-bound evidence artifact still has
+  `requires_review=True` or open scan findings. Resolving each scan finding
+  through review or creating a redacted derivative clears the gate. Engagement
+  completion also reports pending evidence reviews under `evidence_review` and
+  blocks with `EVIDENCE_REVIEW_PENDING` unless the
+  `require_evidence_review_resolved` completion policy is disabled.
 
 ### Assessment coverage, completion, and stall escalation (#50)
 
@@ -569,9 +577,11 @@ Derived recon metadata is normalized and bounded:
   (`recon`, `web`, `api`, `validation`, `poc`), whether all approved scope units
   and discovered targets must be processed, whether endpoint tests must be
   completed or explicitly skipped with rationale, whether candidate findings and
-  PoCs must be settled, whether pending gates block completion, optional
-  auto-completion, the no-progress window (`stall_no_progress_seconds`), and the
-  repeated-failure threshold (`max_failed_attempts`).
+  PoCs must be settled, whether sensitive-data evidence review must be resolved
+  (`require_evidence_review_resolved`, default `true`), whether pending gates
+  block completion, optional auto-completion, the no-progress window
+  (`stall_no_progress_seconds`), and the repeated-failure threshold
+  (`max_failed_attempts`).
 - `AssessmentCoverage` stores one durable snapshot per engagement. The snapshot
   explains approved scope units, targets, endpoints, endpoint classes, auth
   contexts, required category status, confirmed and unresolved findings, PoC

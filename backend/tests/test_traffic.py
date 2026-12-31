@@ -297,11 +297,28 @@ def test_bound_traffic_evidence_allows_finding_confirmation(engagement, people):
         role=TrafficFindingBinding.Role.VALIDATION,
         note="Bound exchange proves token exposure.",
     )
+    with pytest.raises(Exception) as pending_review:
+        finding_services.transition_finding(
+            finding=finding,
+            actor=people["reviewer"],
+            to_status=Finding.Status.CONFIRMED,
+            rationale="Bound exchange is flagged for sensitive-data review.",
+        )
+    assert "sensitive-data review" in str(pending_review.value)
+
+    for artifact in (exchange.request_evidence, exchange.response_evidence):
+        evidence_services.review_artifact_findings(
+            artifact=artifact,
+            actor=people["reviewer"],
+            decision="ACKNOWLEDGED",
+            rationale="Reviewed synthetic traffic fixture.",
+        )
+
     confirmed = finding_services.transition_finding(
         finding=finding,
         actor=people["reviewer"],
         to_status=Finding.Status.CONFIRMED,
-        rationale="Confirmed from bound traffic exchange.",
+        rationale="Confirmed from reviewed bound traffic exchange.",
     )
     assert confirmed.status == Finding.Status.CONFIRMED
 
