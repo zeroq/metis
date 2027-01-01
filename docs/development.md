@@ -582,6 +582,20 @@ Derived recon metadata is normalized and bounded:
   completion also reports pending evidence reviews under `evidence_review` and
   blocks with `EVIDENCE_REVIEW_PENDING` unless the
   `require_evidence_review_resolved` completion policy is disabled.
+- `mcp.fetch` outputs use the versioned normalized result schema
+  `schemas/mcp-fetch-normalized.schema.json`
+  (`mcp.fetch.result.v1`). The deterministic parser retains only bounded
+  URL-derived endpoint metadata and an optional title/content length — never
+  fetched body content — and rejects malformed, truncated, error-marked, or
+  out-of-scope fetch results without emitting observations (#81; ADR 0020).
+- Incomplete HTTP captures are explicit (#84; ADR 0021): malformed
+  `Content-Length`/framing, premature EOF, chunked `IncompleteRead`, and
+  mid-body read errors retain the bounded partial body but persist
+  `response_incomplete`, `response_incomplete_reason`,
+  `response_bytes_received`, `response_expected_length`, and
+  `response_read_error` on exchange metadata and evidence provenance. The
+  traffic API/UI and reports surface incompleteness, and incomplete traffic
+  captures do not satisfy finding-confirmation evidence checks.
 
 ### Assessment coverage, completion, and stall escalation (#50)
 

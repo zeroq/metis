@@ -250,6 +250,11 @@ def _capture_body(
     data: bytes,
     media_type: str,
     truncated: bool,
+    incomplete: bool,
+    incomplete_reason: str,
+    bytes_received: int,
+    expected_length: int | None,
+    read_error: str,
     headers: dict,
     source: str,
     tool_invocation=None,
@@ -280,6 +285,11 @@ def _capture_body(
         "original_size_bytes": exchange.request_size
         if direction == "request"
         else exchange.response_size,
+        "body_incomplete": bool(incomplete),
+        "incomplete_reason": incomplete_reason or ("size_limit" if truncated else ""),
+        "bytes_received": int(bytes_received),
+        "expected_length": expected_length,
+        "read_error": read_error or "",
     }
     return evidence_services.create_evidence_artifact(
         engagement=engagement,
@@ -326,6 +336,10 @@ def capture_exchange(
     correlation_id=None,
     metadata: dict | None = None,
     capture_error: str = "",
+    response_incomplete_reason: str = "",
+    response_expected_length: int | None = None,
+    response_bytes_received: int | None = None,
+    response_read_error: str = "",
     storage: LocalEvidenceStorage | None = None,
 ) -> TrafficExchange:
     """Persist one sanitized HTTP exchange and capture bodies as evidence."""
@@ -372,10 +386,70 @@ def capture_exchange(
         _header_value(resp_headers, "content-type"), binary=bool(resp_raw)
     )
     clean_metadata = dict(metadata)
+
+    def _bounded_int(value, *, field: str, minimum: int = 0) -> int | None:
+        if value is None or value == "":
+            return None
+        if isinstance(value, bool):
+            raise ValidationError({field: "Must be an integer."})
+        try:
+            parsed_value = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({field: "Must be an integer."}) from exc
+        if parsed_value < minimum:
+            raise ValidationError({field: f"Must be >= {minimum}."})
+        return parsed_value
+
+    # Explicit incomplete-capture diagnostics (#84). Callers may supply them
+    # as arguments or pre-populate the metadata mapping; both are normalized
+    # onto the persisted exchange and evidence provenance.
+    raw_incomplete = bool(
+        clean_metadata.get("response_incomplete")
+        or clean_metadata.get("response_body_incomplete")
+    )
+    reason_text = str(
+        response_incomplete_reason
+        or clean_metadata.get("response_incomplete_reason")
+        or ""
+    ).strip()[:120]
+    read_error_text = str(
+        response_read_error
+        or clean_metadata.get("response_read_error")
+        or ""
+    ).strip()[:1000]
+    expected_value = _bounded_int(
+        response_expected_length
+        if response_expected_length is not None
+        else clean_metadata.get("response_expected_length"),
+        field="response_expected_length",
+    )
+    provided_bytes_received = _bounded_int(
+        response_bytes_received
+        if response_bytes_received is not None
+        else clean_metadata.get("response_bytes_received"),
+        field="response_bytes_received",
+    )
+    resp_incomplete = bool(
+        raw_incomplete or reason_text or read_error_text or resp_truncated
+    )
+    if resp_incomplete and not reason_text:
+        reason_text = "size_limit" if resp_truncated else "incomplete_read"
+    resp_bytes_received = max(
+        provided_bytes_received
+        if provided_bytes_received is not None
+        else len(resp_raw),
+        len(resp_capture),
+    )
     if req_truncated:
         clean_metadata["request_body_truncated"] = True
     if resp_truncated:
         clean_metadata["response_body_truncated"] = True
+    if resp_incomplete:
+        clean_metadata["response_incomplete"] = True
+        clean_metadata["response_incomplete_reason"] = reason_text[:120]
+        clean_metadata["response_bytes_received"] = resp_bytes_received
+        clean_metadata["response_expected_length"] = expected_value
+        clean_metadata["response_read_error"] = read_error_text
 
     exchange_id = uuid.uuid4()
     exchange = TrafficExchange.objects.create(
@@ -424,6 +498,11 @@ def capture_exchange(
                 data=req_capture,
                 media_type=req_media,
                 truncated=req_truncated,
+                incomplete=req_truncated,
+                incomplete_reason="size_limit" if req_truncated else "",
+                bytes_received=len(req_raw),
+                expected_length=None,
+                read_error="",
                 headers=req_headers,
                 source=source,
                 tool_invocation=tool_invocation,
@@ -448,6 +527,11 @@ def capture_exchange(
                 data=resp_capture,
                 media_type=resp_media,
                 truncated=resp_truncated,
+                incomplete=resp_incomplete,
+                incomplete_reason=reason_text,
+                bytes_received=resp_bytes_received,
+                expected_length=expected_value,
+                read_error=read_error_text,
                 headers=resp_headers,
                 source=source,
                 tool_invocation=tool_invocation,
@@ -488,6 +572,8 @@ def capture_exchange(
         "response_size": exchange.response_size,
         "request_evidence_id": str(req_art.id) if req_art else None,
         "response_evidence_id": str(resp_art.id) if resp_art else None,
+        "response_incomplete": resp_incomplete,
+        "response_incomplete_reason": reason_text if resp_incomplete else "",
     }
     with transaction.atomic():
         record_audit_event(
@@ -653,18 +739,47 @@ def unbind_finding(
     return True
 
 
+def exchange_capture_incomplete(exchange: TrafficExchange) -> bool:
+    """Whether the exchange response was captured incompletely/truncated (#84)."""
+    metadata = exchange.metadata if isinstance(exchange.metadata, dict) else {}
+    if (
+        metadata.get("response_incomplete")
+        or metadata.get("response_body_incomplete")
+        or metadata.get("response_body_truncated")
+    ):
+        return True
+    artifact = (
+        exchange.response_evidence
+        if getattr(exchange, "response_evidence_id", None)
+        else None
+    )
+    return bool(
+        artifact is not None
+        and isinstance(artifact.provenance, dict)
+        and (
+            artifact.provenance.get("body_incomplete")
+            or artifact.provenance.get("body_truncated")
+        )
+    )
+
+
 def finding_has_bound_traffic_evidence(finding: Finding) -> bool:
     """Whether a finding has an integrity-verified, non-purged traffic proof.
 
-    Confirmation must not rely on a purged, missing, or tampered body artifact;
-    at least one request/response artifact bound to the finding must still
-    verify against its stored SHA-256 and size.
+    Confirmation must not rely on a purged, missing, tampered, or incompletely
+    captured body artifact; at least one complete request/response artifact
+    bound to the finding must still verify against its stored SHA-256 and size.
     """
     bindings = TrafficFindingBinding.objects.filter(
         finding=finding, engagement_id=finding.engagement_id
-    ).select_related("exchange")
+    ).select_related("exchange", "exchange__response_evidence")
     for binding in bindings:
         exchange = binding.exchange
+        metadata = exchange.metadata if isinstance(exchange.metadata, dict) else {}
+        if metadata.get("request_body_truncated") or exchange_capture_incomplete(
+            exchange
+        ):
+            continue
         evidence_ids = [
             evidence_id
             for evidence_id in (exchange.request_evidence_id, exchange.response_evidence_id)

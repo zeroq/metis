@@ -951,3 +951,214 @@ def test_executor_recording_proxy_captures_cli_http_traffic(
     assert "[REDACTED" in exchange.url
     storage = LocalEvidenceStorage(base_dir=metis_repos["evidence"])
     assert storage.read_bytes(exchange.response_evidence.storage_ref) == b"final-body"
+
+
+class _IncompleteFrameHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, format, *args):
+        return
+
+    def do_GET(self):
+        if self.path.startswith("/malformed-length"):
+            body = b"malformed-partial-body"
+            self.wfile.write(
+                b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n"
+                b"Content-Length: not-a-number\r\n\r\n" + body
+            )
+            self.wfile.flush()
+            return
+        if self.path.startswith("/short-body"):
+            body = b"short-partial-body"
+            self.wfile.write(
+                b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n"
+                b"Content-Length: 4096\r\n\r\n" + body
+            )
+            self.wfile.flush()
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_recording_proxy_marks_malformed_and_incomplete_response_captures(
+    engagement, people, metis_repos, monkeypatch
+):
+    import http.client
+
+    from runtime.tools import traffic_proxy
+    from runtime.tools.traffic_proxy import RecordingProxyServer
+
+    class _AllowingPolicy:
+        def __init__(self, engagement):
+            self.engagement = engagement
+
+        def validate_or_raise(self, url, stage="proxy"):
+            return None
+
+    monkeypatch.setattr(traffic_proxy, "EgressPolicy", _AllowingPolicy)
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), _IncompleteFrameHandler)
+    thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    thread.start()
+    upstream_port = upstream.server_address[1]
+
+    try:
+        with RecordingProxyServer(engagement) as proxy:
+            for path, expected_body in (
+                ("/malformed-length", b"malformed-partial-body"),
+                ("/short-body", b"short-partial-body"),
+            ):
+                connection = http.client.HTTPConnection(
+                    proxy.host, proxy.port, timeout=5
+                )
+                connection.request("GET", f"http://127.0.0.1:{upstream_port}{path}")
+                response = connection.getresponse()
+                assert response.status == 200
+                assert response.read() == expected_body
+                connection.close()
+
+            deadline = time.time() + 5
+            exchanges = {}
+            while time.time() < deadline:
+                for exchange in TrafficExchange.objects.filter(
+                    engagement=engagement, source=TrafficExchange.Source.PROXY
+                ):
+                    exchanges[exchange.path] = exchange
+                if {"/malformed-length", "/short-body"} <= set(exchanges):
+                    break
+                time.sleep(0.05)
+            assert {"/malformed-length", "/short-body"} <= set(exchanges)
+
+            malformed = exchanges["/malformed-length"]
+            assert malformed.metadata["response_incomplete"] is True
+            assert (
+                malformed.metadata["response_incomplete_reason"]
+                == "malformed_content_length"
+            )
+            assert malformed.metadata["response_bytes_received"] == len(
+                b"malformed-partial-body"
+            )
+            assert malformed.metadata["response_expected_length"] is None
+            assert "Content-Length" in malformed.metadata["response_read_error"]
+            assert malformed.capture_error
+            malformed_prov = malformed.response_evidence.provenance
+            assert malformed_prov["body_incomplete"] is True
+            assert malformed_prov["incomplete_reason"] == "malformed_content_length"
+            assert malformed_prov["bytes_received"] == len(b"malformed-partial-body")
+            assert malformed_prov["expected_length"] is None
+            assert "Content-Length" in malformed_prov["read_error"]
+            storage = LocalEvidenceStorage(base_dir=metis_repos["evidence"])
+            assert (
+                storage.read_bytes(malformed.response_evidence.storage_ref)
+                == b"malformed-partial-body"
+            )
+
+            short = exchanges["/short-body"]
+            assert short.metadata["response_incomplete"] is True
+            assert short.metadata["response_incomplete_reason"] == "incomplete_read"
+            assert short.metadata["response_bytes_received"] == len(
+                b"short-partial-body"
+            )
+            assert short.metadata["response_expected_length"] == 4096
+            assert "Content-Length mismatch" in short.metadata["response_read_error"]
+            short_prov = short.response_evidence.provenance
+            assert short_prov["body_incomplete"] is True
+            assert short_prov["expected_length"] == 4096
+            assert short_prov["bytes_received"] == len(b"short-partial-body")
+            assert "Content-Length mismatch" in short_prov["read_error"]
+            assert (
+                storage.read_bytes(short.response_evidence.storage_ref)
+                == b"short-partial-body"
+            )
+
+            client = APIClient()
+            client.force_authenticate(user=people["observer"])
+            detail = client.get(
+                f"/api/engagements/traffic-eng/traffic/{short.id}/"
+            )
+            assert detail.status_code == 200
+            assert detail.data["response_incomplete"] is True
+            assert detail.data["response_incomplete_reason"] == "incomplete_read"
+            assert detail.data["response_bytes_received"] == len(b"short-partial-body")
+            assert detail.data["response_expected_length"] == 4096
+            assert "Content-Length mismatch" in detail.data["response_read_error"]
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_incomplete_capture_metadata_provenance_reports_and_confirmation_gate(
+    engagement, people, metis_repos, settings
+):
+    from apps.reports import services as report_services
+
+    exchange = _capture(
+        engagement,
+        method="GET",
+        url="https://app.traffic.local/ftp/",
+        request_body=b"",
+        status_code=200,
+        response_headers={"Content-Type": "text/plain"},
+        response_body=b"partial",
+        response_incomplete_reason="incomplete_read",
+        response_expected_length=100,
+        response_bytes_received=7,
+        response_read_error="IncompleteRead: expected 100 bytes, received 7",
+        metadata={"response_incomplete": True, "response_body_incomplete": True},
+    )
+    assert exchange.metadata["response_incomplete"] is True
+    assert exchange.metadata["response_incomplete_reason"] == "incomplete_read"
+    assert exchange.metadata["response_bytes_received"] == 7
+    assert exchange.metadata["response_expected_length"] == 100
+    assert "IncompleteRead" in exchange.metadata["response_read_error"]
+    provenance = exchange.response_evidence.provenance
+    assert provenance["body_incomplete"] is True
+    assert provenance["incomplete_reason"] == "incomplete_read"
+    assert provenance["bytes_received"] == 7
+    assert provenance["expected_length"] == 100
+    assert "IncompleteRead" in provenance["read_error"]
+
+    item = report_services._evidence_provenance(exchange.response_evidence)
+    assert item["capture_incomplete"] is True
+    assert item["capture_incomplete_reason"] == "incomplete_read"
+    assert item["capture_bytes_received"] == 7
+    assert item["capture_expected_length"] == 100
+    rendered = report_services._render_evidence([item])
+    assert "Capture incomplete" in rendered
+    assert "incomplete_read" in rendered
+    assert "expected length 100" in rendered
+
+    finding = finding_services.create_finding(
+        engagement=engagement,
+        actor=people["lead"],
+        data={"title": "Partial response proof", "severity": "MEDIUM"},
+    )
+    finding_services.transition_finding(
+        finding=finding,
+        actor=people["lead"],
+        to_status=Finding.Status.VALIDATING,
+        rationale="Begin validation.",
+    )
+    traffic_services.bind_finding(
+        exchange=exchange,
+        finding=finding,
+        actor=people["reviewer"],
+        role=TrafficFindingBinding.Role.VALIDATION,
+        note="Bound incomplete exchange.",
+    )
+    for artifact in (exchange.request_evidence, exchange.response_evidence):
+        if artifact is not None and artifact.requires_review:
+            evidence_services.review_artifact_findings(
+                artifact=artifact,
+                actor=people["reviewer"],
+                decision="ACKNOWLEDGED",
+                rationale="Reviewed synthetic incomplete fixture.",
+            )
+    with pytest.raises(Exception) as excinfo:
+        finding_services.transition_finding(
+            finding=finding,
+            actor=people["reviewer"],
+            to_status=Finding.Status.CONFIRMED,
+            rationale="Attempted confirmation from partial response.",
+        )
+    assert "linked validation evidence" in str(excinfo.value)

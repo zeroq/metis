@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 
 from django.db import close_old_connections
 
-from .http_pinned import pinned_connection
+from .http_pinned import pinned_connection, read_response_bounded
 from .network_policy import EgressBlocked, EgressPolicy
 
 logger = logging.getLogger("metis.runtime.tools.traffic_proxy")
@@ -114,12 +114,17 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         if parsed.query:
             path += "?" + parsed.query
         connect_host = self._connect_host(decision, parsed.hostname or "")
-        response_body = bytearray()
+        response_body = b""
         response_truncated = False
+        response_incomplete_reason = ""
+        response_expected_length = None
+        response_bytes_received = None
+        response_read_error = ""
         status_code = None
         reason = ""
         response_headers: list[tuple[str, str]] = []
         capture_error = ""
+        headers_sent = False
         try:
             connection = pinned_connection(
                 parsed.scheme,
@@ -152,27 +157,43 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     self.send_header(key, value)
                 self.send_header("Connection", "close")
                 self.end_headers()
-                while True:
-                    chunk = response.read(65536)
-                    if not chunk:
-                        break
-                    if not response_truncated:
-                        remaining = owner.max_capture_bytes - len(response_body)
-                        if remaining > 0:
-                            response_body.extend(chunk[:remaining])
-                        if len(chunk) > max(remaining, 0):
-                            response_truncated = True
+                headers_sent = True
+
+                def forward_chunk(chunk: bytes) -> None:
                     self.wfile.write(chunk)
                     self.wfile.flush()
+
+                read_result = read_response_bounded(
+                    response,
+                    owner.max_capture_bytes,
+                    response_headers=response_headers,
+                    on_chunk=forward_chunk,
+                    stream_all=True,
+                )
+                response_body = read_result.body
+                response_truncated = read_result.size_truncated
+                response_incomplete_reason = read_result.incomplete_reason
+                response_expected_length = read_result.expected_length
+                response_bytes_received = read_result.bytes_received
+                response_read_error = read_result.read_error
+                if response_incomplete_reason or response_read_error:
+                    capture_error = capture_error or (
+                        response_read_error
+                        or f"Response capture incomplete: {response_incomplete_reason}"
+                    )
                 self.close_connection = True
             finally:
                 connection.close()
         except (OSError, http.client.HTTPException) as exc:
             capture_error = f"{type(exc).__name__}: {exc}"
-            try:
-                self._send_json(502, {"detail": "Upstream request failed.", "error": str(exc)[:300]})
-            except OSError:
-                pass
+            if not headers_sent:
+                try:
+                    self._send_json(
+                        502,
+                        {"detail": "Upstream request failed.", "error": str(exc)[:300]},
+                    )
+                except OSError:
+                    pass
         finally:
             duration_ms = int((time.monotonic() - started) * 1000)
             owner.record(
@@ -183,10 +204,14 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 status_code=status_code,
                 reason_phrase=reason,
                 response_headers=response_headers,
-                response_body=bytes(response_body),
+                response_body=response_body,
                 response_truncated=response_truncated,
                 duration_ms=duration_ms,
                 capture_error=capture_error,
+                response_incomplete_reason=response_incomplete_reason,
+                response_expected_length=response_expected_length,
+                response_bytes_received=response_bytes_received,
+                response_read_error=response_read_error,
             )
 
     def do_GET(self):
@@ -350,6 +375,10 @@ class RecordingProxyServer:
         duration_ms: int,
         capture_error: str,
         metadata: dict | None = None,
+        response_incomplete_reason: str = "",
+        response_expected_length: int | None = None,
+        response_bytes_received: int | None = None,
+        response_read_error: str = "",
     ) -> None:
         from apps.traffic import services as traffic_services
 
@@ -378,6 +407,10 @@ class RecordingProxyServer:
                 captured_by=self.captured_by,
                 metadata=merged,
                 capture_error=capture_error,
+                response_incomplete_reason=response_incomplete_reason,
+                response_expected_length=response_expected_length,
+                response_bytes_received=response_bytes_received,
+                response_read_error=response_read_error,
             )
         except Exception:
             logger.exception("Failed to persist captured traffic exchange.")

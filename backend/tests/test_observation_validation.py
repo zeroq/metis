@@ -296,6 +296,84 @@ def test_observations_verify_against_their_own_tool_output_and_replay_idempotent
     )
 
 
+def test_mcp_fetch_observations_verify_against_captured_output_and_evidence(
+    people,
+):
+    engagement = _engagement(people)
+    engagement.allowed_tools = [*engagement.allowed_tools, "mcp.fetch"]
+    engagement.save(update_fields=["allowed_tools"])
+    task = _task(engagement)
+    run = _run(engagement, task)
+    observation = {
+        "record_type": "http",
+        "url": "http://192.0.2.10:3000/rest/products/search?q=apple",
+        "title": "Search products",
+        "summary": "Fetched http://192.0.2.10:3000/rest/products/search?q=apple",
+    }
+    invocation, artifact, storage_ref, raw_bytes = create_tool_output(
+        engagement=engagement,
+        task=task,
+        agent_run=run,
+        observation=observation,
+        tool_id="mcp.fetch",
+        tool_version="1.2.0",
+    )
+    assert b"Contents of http://192.0.2.10:3000/rest/products/search?q=apple:" in raw_bytes
+    linked = _linked(observation, invocation, storage_ref)
+
+    # A claim not present in the fetched page title is rejected.
+    fabricated = _linked(
+        {
+            **observation,
+            "url": "http://192.0.2.10:3000/rest/admin",
+            "title": "Admin",
+        },
+        invocation,
+        storage_ref,
+    )
+    published = agent_services.publish_run_observations(
+        run=run,
+        output={"structured_output": {"observations": [linked, fabricated]}},
+    )
+    assert len(published) == 1
+    payload = published[0].payload
+    assert payload["url"] == observation["url"]
+    assert payload["provenance"]["tool_id"] == "mcp.fetch"
+    assert payload["provenance"]["invocation_id"] == str(invocation.id)
+    assert payload["provenance"]["evidence_sha256"] == artifact.sha256
+    assert payload["provenance"]["parser_version"] == PARSER_VERSION
+    assert OrchestrationDecision.objects.filter(
+        engagement=engagement,
+        action=OrchestrationDecision.Action.OBSERVATION_REJECTED,
+        details__reason_code="unsupported_observation",
+    ).exists()
+
+    # Re-parsing the captured stdout verifies the evidence-backed observation.
+    from apps.agents.observation_validation import verify_observation_claim
+
+    verified = verify_observation_claim(
+        engagement=engagement,
+        observation=payload,
+        run=run,
+    )
+    assert verified["ok"] is True
+    assert verified["materializable"] is True
+    assert verified["verification"]["tool_id"] == "mcp.fetch"
+
+    # Tampering with captured bytes breaks re-verification.
+    from apps.evidence.storage import LocalEvidenceStorage
+
+    storage = LocalEvidenceStorage()
+    storage._resolve_ref(storage_ref).write_bytes(b"Contents of http://192.0.2.10:3000/other:\n# Other")
+    tampered = verify_observation_claim(
+        engagement=engagement,
+        observation=payload,
+        run=run,
+    )
+    assert tampered["ok"] is False
+    assert tampered["reason_code"] == "evidence_integrity_failed"
+
+
 def test_direct_observation_event_enforces_run_association(people):
     engagement = _engagement(people)
     task = _task(engagement)

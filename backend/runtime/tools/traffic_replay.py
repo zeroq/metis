@@ -31,7 +31,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .exceptions import ToolExecutionError, ToolPolicyViolation, ToolTimeoutError
-from .http_pinned import pinned_connection, read_prefix
+from .http_pinned import pinned_connection, read_response_bounded
 from .network_policy import (
     EgressAudit,
     EgressBlocked,
@@ -319,6 +319,10 @@ def replay_exchange(
         response_headers: list[tuple[str, str]] = []
         response_body = b""
         response_truncated = False
+        response_incomplete_reason = ""
+        response_expected_length: int | None = None
+        response_bytes_received: int | None = None
+        response_read_error = ""
 
         while True:
             parsed = urlsplit(current_url)
@@ -399,9 +403,18 @@ def replay_exchange(
                     hop += 1
                     continue
                 if current_method != "HEAD":
-                    response_body, response_truncated = read_prefix(
-                        response, capture_limit + 1
+                    read_result = read_response_bounded(
+                        response,
+                        capture_limit,
+                        response_headers=response_headers,
+                        stream_all=False,
                     )
+                    response_body = read_result.body
+                    response_truncated = read_result.size_truncated
+                    response_incomplete_reason = read_result.incomplete_reason
+                    response_expected_length = read_result.expected_length
+                    response_bytes_received = read_result.bytes_received
+                    response_read_error = read_result.read_error
                 break
             finally:
                 connection.close()
@@ -441,7 +454,16 @@ def replay_exchange(
                 "original_method": method,
                 "redirect_chain": redirect_chain,
                 **({"response_body_read_truncated": True} if response_truncated else {}),
+                **(
+                    {"response_body_read_incomplete": True}
+                    if response_incomplete_reason or response_read_error
+                    else {}
+                ),
             },
+            response_incomplete_reason=response_incomplete_reason,
+            response_expected_length=response_expected_length,
+            response_bytes_received=response_bytes_received,
+            response_read_error=response_read_error,
             storage=storage,
         )
         arguments = {
@@ -501,7 +523,9 @@ def replay_exchange(
             reason_phrase=response_reason,
             response_headers=dict(replay_exchange_record.response_headers or {}),
             response_body=response_body,
-            truncated=response_truncated,
+            truncated=bool(
+                response_truncated or response_incomplete_reason or response_read_error
+            ),
             redirect_chain=tuple(redirect_chain),
         )
     except ToolTimeoutError as exc:

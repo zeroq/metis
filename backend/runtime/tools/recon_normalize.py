@@ -20,7 +20,8 @@ try:
 except ImportError:  # pragma: no cover - direct module loading in tests
     safety_block_reason = None
 
-PARSER_VERSION = "1.1.0"
+PARSER_VERSION = "1.2.0"
+MCP_FETCH_RESULT_SCHEMA = "mcp.fetch.result.v1"
 MAX_RECORDS = 500
 MAX_REDIRECT_HOPS = 5
 MAX_TEXT = 500
@@ -34,6 +35,7 @@ SUPPORTED_TOOL_IDS = frozenset(
         "tls.inspect",
         "httpx",
         "http.surface",
+        "mcp.fetch",
     }
 )
 
@@ -1132,6 +1134,144 @@ def _parse_http(stdout: str, targets: list[str], scope_validator):
     return records, warnings, rejected
 
 
+# --------------------------------------------------------------- mcp.fetch
+
+_MCP_FETCH_HEADER_PREFIX = "Contents of "
+_MCP_FETCH_ERROR_RE = re.compile(r"<error>(.*?)</error>", re.IGNORECASE | re.DOTALL)
+_MCP_FETCH_TITLE_HTML_RE = re.compile(
+    r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL
+)
+_MCP_FETCH_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+
+
+def _fetch_title(content: str) -> str:
+    """Extract a bounded title from fetched markdown/HTML content only."""
+    window = content[:8192]
+    match = _MCP_FETCH_TITLE_HTML_RE.search(window)
+    if match:
+        title = _text(re.sub(r"\s+", " ", match.group(1)), 300)
+        if title:
+            return title
+    for line in window.splitlines():
+        match = _MCP_FETCH_HEADING_RE.match(line)
+        if match:
+            title = _text(match.group(1), 300)
+            if title:
+                return title
+    return ""
+
+
+def _parse_mcp_fetch(stdout: str, targets: list[str], scope_validator):
+    """Parse versioned mcp-server-fetch text output into bounded HTTP facts.
+
+    Only bounded metadata (URL-derived endpoint fields and an optional title)
+    is retained. Fetched body content is never copied into normalized records
+    or observations. Malformed, error-marked, or truncated results emit no
+    observation records so untrusted partial bodies cannot become facts.
+    """
+    records: list[dict] = []
+    warnings: list[str] = []
+    rejected: list[dict] = []
+    text = stdout or ""
+    if not text.strip():
+        return records, warnings, rejected
+
+    content_type = ""
+    if text.startswith("Content type "):
+        first, sep, rest = text.partition("\n")
+        if (
+            not sep
+            or "cannot be simplified to markdown" not in first
+            or not rest.strip()
+        ):
+            warnings.append("malformed mcp.fetch output prefix")
+            return records, warnings, rejected
+        content_type = _text(
+            first[len("Content type ") :].split(
+                " cannot be simplified to markdown", 1
+            )[0],
+            200,
+        )
+        text = rest
+
+    header, sep, content = text.partition("\n")
+    if not sep or not header.startswith(_MCP_FETCH_HEADER_PREFIX):
+        warnings.append(
+            "malformed mcp.fetch output: missing Contents of <url> header"
+        )
+        return records, warnings, rejected
+    raw_url = header[len(_MCP_FETCH_HEADER_PREFIX) :].strip()
+    if raw_url.endswith(":"):
+        raw_url = raw_url[:-1].rstrip()
+    url = _text(raw_url, 1000)
+    if not url or any(ch.isspace() for ch in url):
+        warnings.append("malformed mcp.fetch output: invalid fetched URL")
+        return records, warnings, rejected
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        warnings.append("malformed mcp.fetch output: invalid fetched URL")
+        return records, warnings, rejected
+    if not _scope_allows(scope_validator, url):
+        _reject(rejected, url, "Fetched URL is outside approved scope.")
+        warnings.append("mcp.fetch URL is outside approved scope")
+        return records, warnings, rejected
+
+    error_match = _MCP_FETCH_ERROR_RE.search(content)
+    if error_match:
+        detail = _text(error_match.group(1), 200)
+        lowered = detail.lower()
+        if "no more content available" in lowered:
+            warnings.append(
+                "mcp.fetch returned no more content available; no observation emitted"
+            )
+        elif "content truncated" in lowered:
+            warnings.append(
+                "mcp.fetch content was truncated; no observation emitted"
+            )
+        else:
+            warnings.append(
+                f"mcp.fetch returned an error marker: {detail or 'unspecified'}"
+            )
+        return records, warnings, rejected
+
+    host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        port = parsed.port
+    except ValueError:
+        warnings.append("malformed mcp.fetch output: invalid fetched URL port")
+        return records, warnings, rejected
+    path = parsed.path or "/"
+    title = _fetch_title(content)
+    content_length = len(content)
+    summary = f"Fetched {url} via mcp.fetch"
+    if title:
+        summary += f' title="{title}"'
+    summary = _text(summary + f" ({content_length} chars).", 500)
+    record: dict[str, Any] = {
+        "record_type": "http",
+        "url": url[:1000],
+        "target": host,
+        "host": host,
+        "scheme": parsed.scheme.lower(),
+        "port": port,
+        "path": path[:1000],
+        "method": "GET",
+        "status_code": None,
+        "title": title,
+        "headers": {},
+        "server": "",
+        "content_type": content_type,
+        "technologies": [],
+        "technology_hints": [],
+        "tls": None,
+        "redirect_chain": [],
+        "content_length": content_length,
+        "summary": summary,
+    }
+    records.append(record)
+    return records, warnings, rejected
+
+
 _PARSERS = {
     "dns.lookup": _parse_dns,
     "subdomain.discover": _parse_subdomains,
@@ -1140,6 +1280,7 @@ _PARSERS = {
     "tls.inspect": _parse_tls,
     "httpx": _parse_http,
     "http.surface": _parse_http,
+    "mcp.fetch": _parse_mcp_fetch,
 }
 
 
@@ -1183,6 +1324,8 @@ def normalize_tool_output(
         "rejected": [],
         "stderr_summary": _text(stderr, 500),
     }
+    if tool_id == "mcp.fetch":
+        base["result_schema"] = MCP_FETCH_RESULT_SCHEMA
     parser = _PARSERS.get(tool_id)
     if parser is None:
         return _redact(base)
@@ -1190,6 +1333,17 @@ def normalize_tool_output(
     records, warnings, rejected = parser(
         stdout or "", targets, scope_validator
     )
+    if tool_id == "mcp.fetch":
+        if records and exit_code not in (0, None):
+            records = []
+            warnings.append(
+                "mcp.fetch exited with an error; fetch result not emitted"
+            )
+        if records and truncated:
+            records = []
+            warnings.append(
+                "mcp.fetch output was truncated by output limit; fetch result not emitted"
+            )
     if not warnings:
         warnings = []
     warnings = [_text(warning, 200) for warning in warnings[:50]]

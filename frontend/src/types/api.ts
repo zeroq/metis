@@ -610,6 +610,11 @@ export interface TrafficExchange {
   correlation_id: string;
   metadata: Record<string, unknown>;
   capture_error: string;
+  response_incomplete: boolean;
+  response_incomplete_reason: string;
+  response_bytes_received: number | null;
+  response_expected_length: number | null;
+  response_read_error: string;
   bindings: TrafficFindingBinding[];
   captured_at: string;
 }

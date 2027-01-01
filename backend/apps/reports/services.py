@@ -76,6 +76,10 @@ def _evidence_provenance(evidence: EvidenceArtifact) -> dict:
             "tool_id": tool.tool_id,
             "tool_version": tool.tool_version,
         }
+    provenance = evidence.provenance if isinstance(evidence.provenance, dict) else {}
+    capture_incomplete = bool(
+        provenance.get("body_incomplete") or provenance.get("body_truncated")
+    )
     return {
         "id": str(evidence.id),
         "artifact_type": evidence.artifact_type,
@@ -95,6 +99,14 @@ def _evidence_provenance(evidence: EvidenceArtifact) -> dict:
             evidence.captured_by.get_username() if evidence.captured_by else None
         ),
         "tool_invocation": tool_invocation,
+        "capture_incomplete": capture_incomplete,
+        "capture_incomplete_reason": (
+            str(provenance.get("incomplete_reason") or "")
+            or ("size_limit" if capture_incomplete else "")
+        ),
+        "capture_bytes_received": provenance.get("bytes_received"),
+        "capture_expected_length": provenance.get("expected_length"),
+        "capture_read_error": str(provenance.get("read_error") or ""),
     }
 
 
@@ -240,6 +252,18 @@ def _render_evidence(evidence_items: list[dict]) -> str:
             lines.append(f"  - Agent run: `{item['agent_run_id']}`")
         if item["captured_by"]:
             lines.append(f"  - Captured by: {item['captured_by']}")
+        if item.get("capture_incomplete"):
+            detail = (
+                f"reason {item.get('capture_incomplete_reason') or 'unknown'}, "
+                f"bytes received {item.get('capture_bytes_received')}"
+            )
+            if item.get("capture_expected_length") is not None:
+                detail += f", expected length {item['capture_expected_length']}"
+            if item.get("capture_read_error"):
+                detail += f", read error {item['capture_read_error']}"
+            lines.append(
+                f"  - **Capture incomplete (partial response, not complete evidence):** {detail}"
+            )
         if item["provenance"]:
             lines.append(
                 "  - Provenance: `"

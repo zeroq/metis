@@ -156,6 +156,11 @@ def _build_raw_output(observation: dict, tool_id: str) -> bytes:
         text = json.dumps(_dns_raw(observation))
     elif tool_id == "subdomain.discover":
         text = json.dumps(_subdomain_raw(observation))
+    elif tool_id == "mcp.fetch":
+        url = observation.get("url") or ""
+        title = observation.get("title") or ""
+        body = f"# {title}\n\nfixture body" if title else "fixture body"
+        text = f"Contents of {url}:\n{body}"
     else:
         text = json.dumps(_http_raw(observation))
     return text.encode("utf-8")

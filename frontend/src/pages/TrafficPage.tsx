@@ -363,6 +363,16 @@ export function TrafficPage() {
                 </div>
               </dl>
 
+              {detail.response_incomplete && (
+                <InlineAlert
+                  message={`Capture incomplete (${detail.response_incomplete_reason || "incomplete response"}) — partial response is not complete evidence. Received ${detail.response_bytes_received ?? "unknown"} bytes${
+                    detail.response_expected_length != null
+                      ? ` of expected ${detail.response_expected_length}`
+                      : ""
+                  }${detail.response_read_error ? `; ${detail.response_read_error}` : ""}`}
+                />
+              )}
+
               {detail.capture_error && (
                 <InlineAlert message={`Capture warning: ${detail.capture_error}`} />
               )}

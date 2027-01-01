@@ -669,10 +669,129 @@ def test_parser_handles_errors_truncation_and_unsupported_tools():
     assert empty["parse_status"] == "empty"
 
     unsupported = normalize_tool_output(
-        tool_id="mcp.fetch", stdout="plain text", targets=["inscope.example.local"]
+        tool_id="unknown.tool", stdout="plain text", targets=["inscope.example.local"]
     )
     assert unsupported["parse_status"] == "unsupported"
     assert unsupported["parser_version"] == PARSER_VERSION
+
+
+def test_mcp_fetch_normalizes_bounded_metadata_without_body_content():
+    scope = _FakeScope({"inscope.example.local"})
+    body_secret = "BODY-SECRET-TOKEN-" * 100
+    result = normalize_tool_output(
+        tool_id="mcp.fetch",
+        stdout=(
+            "Contents of https://inscope.example.local/login?next=/dashboard:\n"
+            "# Sign in page\n\n"
+            f"{body_secret}"
+        ),
+        targets=["https://inscope.example.local/"],
+        invocation_id="inv-fetch-1",
+        tool_version="1.2.0",
+        catalog_commit_hash="f" * 40,
+        scope_validator=scope,
+    )
+    assert result["parser_version"] == PARSER_VERSION
+    assert result["result_schema"] == "mcp.fetch.result.v1"
+    assert result["invocation_id"] == "inv-fetch-1"
+    assert result["parse_status"] == "ok"
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / "schemas"
+            / "mcp-fetch-normalized.schema.json"
+        ).read_text()
+    )
+    Draft202012Validator(schema).validate(result)
+    assert len(result["records"]) == 1
+    record = result["records"][0]
+    assert record["record_type"] == "http"
+    assert record["url"] == "https://inscope.example.local/login?next=/dashboard"
+    assert record["host"] == "inscope.example.local"
+    assert record["path"] == "/login"
+    assert record["method"] == "GET"
+    assert record["title"] == "Sign in page"
+    assert record["content_length"] > 0
+    assert record["status_code"] is None
+    assert body_secret not in json.dumps(result)
+
+    raw_content = normalize_tool_output(
+        tool_id="mcp.fetch",
+        stdout=(
+            "Content type application/json cannot be simplified to markdown, "
+            "but here is the raw content:\n"
+            "Contents of https://inscope.example.local/api/openapi.json:\n"
+            '{"openapi":"3.1.0","secret":"do-not-retain"}'
+        ),
+        targets=["https://inscope.example.local/"],
+        scope_validator=scope,
+    )
+    assert raw_content["parse_status"] == "ok"
+    raw_record = raw_content["records"][0]
+    assert raw_record["path"] == "/api/openapi.json"
+    assert raw_record["content_type"] == "application/json"
+    assert "do-not-retain" not in json.dumps(raw_content)
+
+
+def test_mcp_fetch_rejects_malformed_truncated_and_out_of_scope_results():
+    scope = _FakeScope({"inscope.example.local"})
+    malformed = normalize_tool_output(
+        tool_id="mcp.fetch",
+        stdout="plain text without fetch header",
+        targets=["https://inscope.example.local/"],
+        scope_validator=scope,
+    )
+    assert malformed["parse_status"] == "error"
+    assert malformed["records"] == []
+    assert any("malformed" in item.lower() for item in malformed["warnings"])
+
+    missing_newline = normalize_tool_output(
+        tool_id="mcp.fetch",
+        stdout="Contents of https://inscope.example.local/",
+        targets=["https://inscope.example.local/"],
+        scope_validator=scope,
+    )
+    assert missing_newline["parse_status"] == "error"
+    assert missing_newline["records"] == []
+
+    truncated_marker = normalize_tool_output(
+        tool_id="mcp.fetch",
+        stdout=(
+            "Contents of https://inscope.example.local/long:\npartial content"
+            "\n\n<error>Content truncated. Call the fetch tool with a start_index "
+            "of 5000 to get more content.</error>"
+        ),
+        targets=["https://inscope.example.local/"],
+        scope_validator=scope,
+    )
+    assert truncated_marker["parse_status"] == "error"
+    assert truncated_marker["records"] == []
+    assert "partial content" not in json.dumps(truncated_marker["records"])
+    assert any("truncated" in item.lower() for item in truncated_marker["warnings"])
+
+    truncated_output = normalize_tool_output(
+        tool_id="mcp.fetch",
+        stdout="Contents of https://inscope.example.local/long:\nsome content",
+        truncated=True,
+        targets=["https://inscope.example.local/"],
+        scope_validator=scope,
+    )
+    assert truncated_output["parse_status"] == "error"
+    assert truncated_output["records"] == []
+    assert any("truncated" in item.lower() for item in truncated_output["warnings"])
+
+    out_of_scope = normalize_tool_output(
+        tool_id="mcp.fetch",
+        stdout="Contents of https://evil.example.net/secret:\n# Secret",
+        targets=["https://inscope.example.local/"],
+        scope_validator=scope,
+    )
+    assert out_of_scope["parse_status"] == "error"
+    assert out_of_scope["records"] == []
+    assert out_of_scope["rejected"][0]["target"] == "https://evil.example.net/secret"
+    assert "Secret" not in json.dumps(out_of_scope["rejected"])
 
 
 # ------------------------------------------------------- executor policy/evidence
