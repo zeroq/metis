@@ -75,6 +75,12 @@ memberships:
 model_policy: {}
 name: OWASP Juice Shop Fresh Live Engagement
 schema_version: 1
-scope_rules: []
+scope_rules:
+- added_by: admin
+  id: 6284cbe6-ddab-4001-8944-6efe9098094d
+  notes: Single authorized Juice Shop base URL.
+  pattern: http://192.168.178.39:3000
+  rule_type: ALLOW
+  target_kind: URL_PREFIX
 slug: juice-shop-live-2
 status: DRAFT
