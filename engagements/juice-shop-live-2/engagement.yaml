@@ -83,4 +83,4 @@ scope_rules:
   rule_type: ALLOW
   target_kind: URL_PREFIX
 slug: juice-shop-live-2
-status: DRAFT
+status: ACTIVE
