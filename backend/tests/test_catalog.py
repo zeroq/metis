@@ -49,6 +49,10 @@ def test_repo_tools_and_skills_load_and_validate():
         "Run httpx only against"
     )
     assert "confirmed open" in instructions
+    validation = registry.load_skills()["vulnerability-validation-active"]
+    validation_instructions = validation.data["instructions"]
+    assert "IncompleteRead" in validation_instructions
+    assert "partial" in validation_instructions
 
 def test_repo_agent_definitions_load_and_validate():
     registry = CatalogRegistry()

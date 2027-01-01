@@ -602,6 +602,16 @@ Derived recon metadata is normalized and bounded:
   `QUESTION`/`EVIDENCE_REQUEST` messages), pending gates, and deterministic
   completion blockers. Coverage changes emit idempotent decisions, audit rows,
   and outbox events (`assessment.coverage.updated`).
+- Confirmed findings settle their PoC category only with a recorded `PASSED`
+  reproducible test, an explicit skip rationale, or an explicit human
+  acceptance of a non-passing result (#87; ADR 0019). `FAILED` and
+  `INCONCLUSIVE` PoCs block completion with `POC_UNSETTLED` and create an
+  action-bound `HUMAN_ATTENTION` gate (`provenance.source =
+  "non_passing_poc"`). Approving that gate records `metadata.poc_acceptance`
+  bound to the exact PoC agent run/evidence; a later non-passing run requires a
+  new decision. PoC source guidance requires handling malformed/truncated
+  `Content-Length` responses (capturing `IncompleteRead.partial`) so partial
+  target responses do not cause false inconclusive results.
 - The autonomous workflow only marks an ACTIVE engagement `COMPLETED` when all
   policy criteria are satisfied and auto-completion is enabled. Manual
   completion through the engagement API is rejected with blocking reasons while

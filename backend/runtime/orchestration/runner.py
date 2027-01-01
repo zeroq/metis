@@ -159,7 +159,12 @@ def _build_user_prompt(
             "case), filename, language, prerequisites, steps, and expected_result, "
             "plus test_result with result (PASSED, FAILED, or INCONCLUSIVE) and "
             "rationale grounded in controlled tool evidence. Generated source is "
-            "stored as a versioned artifact and is not executed automatically."
+            "stored as a versioned artifact and is not executed automatically. "
+            "In PoC HTTP helpers, handle malformed or mismatched Content-Length "
+            "headers safely (for example catch http.client.IncompleteRead and use "
+            "the partial body) so truncated responses do not produce a false "
+            "INCONCLUSIVE. FAILED or INCONCLUSIVE results do not settle a finding "
+            "and require a passing rerun or explicit human acceptance."
         )
     return (
         "<untrusted_task_context>\n"

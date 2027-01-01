@@ -14,6 +14,12 @@ import hashlib
 import json
 from collections import defaultdict
 
+from apps.agents.poc_policy import (
+    NON_PASSING_POC_RESULTS,
+    PASSING_POC_RESULTS,
+    poc_acceptance_for,
+    poc_result_from_record,
+)
 from apps.approvals.models import ApprovalRequest
 from apps.engagements.audit import record_audit_event
 from apps.engagements.models import (
@@ -81,7 +87,6 @@ CANDIDATE_FINDING_STATUSES = frozenset(
     }
 )
 CATEGORIES = ("recon", "web", "api", "validation", "poc")
-POC_SETTLED_RESULTS = frozenset({"PASSED", "FAILED", "INCONCLUSIVE"})
 SKIP_RATIONALE_KEYS = ("skip_rationale", "skip_reason", "skipped_rationale")
 FINDING_HANDOFF_SOURCES = {
     "finding_validation_handoff",
@@ -175,9 +180,31 @@ def _finding_poc_state(finding: Finding, tasks: list[Task]) -> tuple[str, str]:
     metadata = finding.metadata if isinstance(finding.metadata, dict) else {}
     poc = metadata.get("poc")
     if isinstance(poc, dict):
-        result = str(poc.get("test_result") or poc.get("result") or "").upper()
-        if result in POC_SETTLED_RESULTS:
+        result = poc_result_from_record(poc)
+        if result in PASSING_POC_RESULTS:
             return "COVERED", f"PoC recorded with result {result}."
+        acceptance = poc_acceptance_for(finding, poc)
+        if acceptance is not None:
+            actor = acceptance.get("actor_name") or "human"
+            return (
+                "SKIPPED",
+                f"Non-passing PoC result {result or 'UNKNOWN'} explicitly accepted by {actor}.",
+            )
+        if result in NON_PASSING_POC_RESULTS:
+            return (
+                "BLOCKED",
+                (
+                    f"PoC recorded with result {result}; requires a passing rerun "
+                    "or explicit human acceptance."
+                ),
+            )
+        return (
+            "BLOCKED",
+            (
+                "PoC recorded without a passing test result; requires a passing "
+                "rerun or explicit human acceptance."
+            ),
+        )
     poc_skip = metadata.get("poc_skip_rationale") or metadata.get("poc_skipped_rationale")
     if isinstance(poc_skip, str) and poc_skip.strip():
         return "SKIPPED", sanitize_text(poc_skip.strip(), max_length=500)
@@ -201,6 +228,16 @@ def _finding_poc_state(finding: Finding, tasks: list[Task]) -> tuple[str, str]:
             reasons.append(f"PoC task '{task.title}' failed.")
         if task.status == Task.Status.CANCELLED and not _task_is_explicitly_skipped(task):
             reasons.append(f"PoC task '{task.title}' was cancelled without skip rationale.")
+    if combined == "COVERED":
+        return (
+            "BLOCKED",
+            (
+                "PoC task completed without a recorded PASSED result; requires a "
+                "passing rerun or explicit human acceptance."
+            ),
+        )
+    if combined == "SKIPPED":
+        return "SKIPPED", "PoC task explicitly skipped with rationale."
     return combined, " ".join(reasons) or "PoC task state derived from durable task history."
 
 
@@ -859,7 +896,10 @@ def compute_assessment_coverage(
                         "criterion": "require_pocs_settled",
                         "kind": "POC_UNSETTLED",
                         "id": row["finding_id"],
-                        "message": (f"PoC for finding '{row['title']}' is {row['status']}."),
+                        "message": (
+                            f"PoC for finding '{row['title']}' is {row['status']}: "
+                            f"{row['reason']}"
+                        ),
                     }
                 )
     if policy.get("require_evidence_review_resolved", True):

@@ -1098,6 +1098,12 @@ def decide_approval_request(
             from apps.agents import conflicts
 
             conflicts.resolve_conflict_escalation(approval=resolved, actor=actor)
+        elif provenance.get("source") == "non_passing_poc":
+            from apps.agents import poc_policy
+
+            poc_policy.apply_non_passing_poc_acceptance(
+                approval=resolved, actor=actor
+            )
     except Exception as exc:  # noqa: BLE001 - decision remains recorded
         record_event(
             engagement=resolved.engagement,

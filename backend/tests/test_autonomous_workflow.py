@@ -1062,6 +1062,21 @@ def test_poc_requires_grounded_execution_handles_failure_and_missing_source(
     assert not (metis_repos["git"] / "escape.py").exists()
     assert finding.status == Finding.Status.NEEDS_HUMAN_REVIEW
 
+    from apps.approvals.models import ApprovalRequest
+
+    escalated = autonomy.process_engagement_workflow(engagement=engagement)
+    assert escalated["poc_escalations"]["created"] == 1
+    attention = ApprovalRequest.objects.get(
+        engagement=engagement,
+        action_type=ApprovalRequest.ActionType.HUMAN_ATTENTION,
+        provenance__source="non_passing_poc",
+    )
+    assert attention.provenance["finding_id"] == str(finding.id)
+    assert attention.provenance["poc_result"] == "FAILED"
+    assert attention.action["proposed_action"]["filename"] == "escape.py"
+    replayed = autonomy.process_engagement_workflow(engagement=engagement)
+    assert replayed["poc_escalations"]["created"] == 0
+
     # Missing test source is explicitly skipped and audited, never fabricated.
     missing = AgentRun.objects.create(
         engagement=engagement,

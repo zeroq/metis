@@ -228,9 +228,140 @@ def test_candidate_findings_and_pocs_must_be_settled(lead, metis_repos):
             "finding_id": str(finding.id),
         },
     )
+    # A completed PoC task without a recorded PASSED result is not settled.
+    snapshot = compute_assessment_coverage(eng)
+    assert snapshot["pocs"]["settled"] == 0, poc_task
+    assert snapshot["categories"]["poc"]["status"] == "BLOCKED"
+    assert snapshot["completion"]["can_complete"] is False
+    assert any(
+        item["kind"] == "POC_UNSETTLED" and "without a recorded PASSED result" in item["message"]
+        for item in snapshot["completion"]["blocking_items"]
+    )
+
+    finding.metadata = {
+        "poc": {
+            "result": "PASSED",
+            "rationale": "Controlled rerun reproduced the issue.",
+            "agent_run_id": "poc-run-1",
+        }
+    }
+    finding.save(update_fields=["metadata", "updated_at"])
     snapshot = compute_assessment_coverage(eng)
     assert snapshot["pocs"]["settled"] == 1, poc_task
     assert snapshot["completion"]["can_complete"] is True, snapshot["completion"]
+    autonomy.process_engagement_workflow(engagement=eng)
+    eng.refresh_from_db()
+    assert eng.status == Engagement.Status.COMPLETED
+
+
+def test_non_passing_poc_blocks_completion_escalates_and_acceptance_unblocks(
+    lead, metis_repos
+):
+    eng = _active_engagement(lead)
+    _complete_recon(eng)
+    finding = Finding.objects.create(
+        engagement=eng,
+        title="Truncated response exposes file",
+        status=Finding.Status.CONFIRMED,
+        metadata={
+            "poc": {
+                "result": "INCONCLUSIVE",
+                "rationale": "IncompleteRead on malformed Content-Length.",
+                "evidence_id": "poc-evidence-1",
+                "agent_run_id": "poc-run-1",
+                "task_id": "placeholder",
+            }
+        },
+    )
+    poc_task = Task.objects.create(
+        engagement=eng,
+        title="Create reproducible PoC",
+        assigned_agent="validation-agent",
+        status=Task.Status.COMPLETED,
+        metadata={
+            "source": "confirmed_finding_poc",
+            "poc_for_finding_id": str(finding.id),
+            "finding_id": str(finding.id),
+        },
+    )
+    poc = dict(finding.metadata["poc"])
+    poc["task_id"] = str(poc_task.id)
+    finding.metadata = {"poc": poc}
+    finding.save(update_fields=["metadata", "updated_at"])
+
+    snapshot = compute_assessment_coverage(eng)
+    assert snapshot["completion"]["can_complete"] is False
+    assert snapshot["categories"]["poc"]["status"] == "BLOCKED"
+    poc_row = next(
+        item for item in snapshot["pocs"]["items"] if item["finding_id"] == str(finding.id)
+    )
+    assert poc_row["status"] == "BLOCKED"
+    assert "requires a passing rerun or explicit human acceptance" in poc_row["reason"]
+    assert any(
+        item["kind"] == "POC_UNSETTLED" and "INCONCLUSIVE" in item["message"]
+        for item in snapshot["completion"]["blocking_items"]
+    )
+
+    first = autonomy.process_engagement_workflow(engagement=eng)
+    assert first["poc_escalations"]["created"] == 1
+    approval = ApprovalRequest.objects.get(
+        engagement=eng,
+        action_type=ApprovalRequest.ActionType.HUMAN_ATTENTION,
+        provenance__source="non_passing_poc",
+    )
+    assert approval.status == ApprovalRequest.Status.PENDING
+    assert approval.provenance["finding_id"] == str(finding.id)
+    assert approval.provenance["poc_result"] == "INCONCLUSIVE"
+    assert approval.action["proposed_action"]["evidence_id"] == "poc-evidence-1"
+    assert approval.task_id == poc_task.id
+
+    second = autonomy.process_engagement_workflow(engagement=eng)
+    assert second["poc_escalations"]["created"] == 0
+    assert (
+        ApprovalRequest.objects.filter(
+            engagement=eng,
+            action_type=ApprovalRequest.ActionType.HUMAN_ATTENTION,
+            provenance__source="non_passing_poc",
+        ).count()
+        == 1
+    )
+    blocked = compute_assessment_coverage(eng)
+    assert blocked["completion"]["can_complete"] is False
+    assert any(
+        item["kind"] == "PENDING_GATE"
+        and item["id"] == str(approval.id)
+        for item in blocked["completion"]["blocking_items"]
+    )
+    eng.refresh_from_db()
+    assert eng.status == Engagement.Status.ACTIVE
+
+    from apps.approvals.models import ApprovalDecision
+
+    approval_services.decide_approval_request(
+        approval_request=approval,
+        actor=lead,
+        decision=ApprovalDecision.Decision.APPROVED,
+        rationale="Accepted after manually confirming the truncated response exposure.",
+    )
+    finding.refresh_from_db()
+    acceptance = finding.metadata["poc_acceptance"]
+    assert acceptance["approval_id"] == str(approval.id)
+    assert acceptance["evidence_id"] == "poc-evidence-1"
+    assert acceptance["test_result"] == "INCONCLUSIVE"
+
+    accepted = compute_assessment_coverage(eng)
+    assert accepted["completion"]["can_complete"] is True, accepted["completion"]
+    assert accepted["categories"]["poc"]["status"] == "COMPLETED"
+    assert accepted["pocs"]["settled"] == 1
+    row = next(
+        item for item in accepted["pocs"]["items"] if item["finding_id"] == str(finding.id)
+    )
+    assert row["status"] == "SKIPPED"
+    assert "explicitly accepted by" in row["reason"]
+    assert Event.objects.filter(
+        engagement=eng, event_type="finding.poc_accepted", finding_id=finding.id
+    ).exists()
+
     autonomy.process_engagement_workflow(engagement=eng)
     eng.refresh_from_db()
     assert eng.status == Engagement.Status.COMPLETED
