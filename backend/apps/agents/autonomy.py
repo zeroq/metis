@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 from urllib.parse import urljoin, urlparse
 
@@ -31,7 +32,33 @@ from rest_framework.exceptions import ValidationError
 
 from .models import OrchestrationDecision
 
+logger = logging.getLogger("metis.autonomy")
+
 MAX_CANDIDATES_PER_OBSERVATION = 25
+
+
+def _proposal_evidence_refs(proposal: dict) -> list[str]:
+    """Collect evidence refs explicitly referenced by one finding proposal."""
+    refs: list[str] = []
+
+    def add(value):
+        if isinstance(value, str):
+            clean = value.strip()[:500]
+            if clean and clean not in refs:
+                refs.append(clean)
+        elif isinstance(value, list):
+            for item in value:
+                add(item)
+
+    for key in (
+        "evidence_refs",
+        "request_ref",
+        "response_ref",
+        "request_evidence_ref",
+        "response_evidence_ref",
+    ):
+        add(proposal.get(key))
+    return refs
 
 
 def _decision_key(prefix: str, engagement_id, suffix: str) -> str:
@@ -2751,6 +2778,8 @@ def publish_run_findings(*, run, output: dict) -> list:
     invocation_ids = [
         str(item) for item in (output.get("tool_invocation_ids") or []) if item
     ]
+    from apps.traffic import services as traffic_services
+
     created_or_existing = []
     for index, raw in enumerate(raw_findings[:MAX_PROPOSED_FINDINGS_PER_RUN]):
         if not isinstance(raw, dict):
@@ -2801,6 +2830,9 @@ def publish_run_findings(*, run, output: dict) -> list:
         )
         fingerprint = hashlib.sha256(fingerprint_source.encode("utf-8")).hexdigest()[:32]
         idempotency_key = f"finding:{engagement.id}:{fingerprint}"[:200]
+        proposal_refs = _proposal_evidence_refs(clean)
+        finding_evidence_refs = sorted(set(captured_refs) | set(proposal_refs))
+        binding_refs = proposal_refs or captured_refs
         metadata = sanitize_data(
             {
                 "source": "agent_run_proposal",
@@ -2809,7 +2841,7 @@ def publish_run_findings(*, run, output: dict) -> list:
                 "agent_id": run.agent_id,
                 "task_id": str(task.id) if task else None,
                 "proposal_index": index,
-                "evidence_refs": captured_refs,
+                "evidence_refs": finding_evidence_refs,
                 "tool_invocation_ids": invocation_ids,
                 "proposal": {
                     key: value
@@ -2850,6 +2882,25 @@ def publish_run_findings(*, run, output: dict) -> list:
             )
         except Exception:
             continue
+        if binding_refs:
+            try:
+                traffic_services.bind_referenced_exchanges(
+                    finding=finding,
+                    evidence_refs=binding_refs,
+                    system_actor_name=run.agent_id or "agent-proposal",
+                    note=(
+                        f"Auto-bound discovery traffic referenced by agent run "
+                        f"{run.id} proposal {index}."
+                    ),
+                    proposal_url=str(clean.get("url") or ""),
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to auto-bind traffic evidence for finding %s (run %s).",
+                    finding.id,
+                    run.id,
+                    exc_info=True,
+                )
         created_or_existing.append(finding)
     return created_or_existing
 

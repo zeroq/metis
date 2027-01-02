@@ -19,6 +19,7 @@ from apps.findings.models import Finding
 from apps.targets.models import Endpoint, Target
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -606,6 +607,7 @@ def bind_finding(
     actor,
     role: str = TrafficFindingBinding.Role.SUPPORTING,
     note: str = "",
+    system_actor_name: str = "",
 ) -> TrafficFindingBinding:
     """Bind an exchange to a finding within the same engagement."""
     engagement = exchange.engagement
@@ -613,7 +615,8 @@ def bind_finding(
         raise ValidationError(
             {"finding_id": "Finding must belong to the same engagement as the traffic."}
         )
-    if not (
+    system_name = (system_actor_name or "").strip()[:160]
+    if not system_name and not (
         can_manage_findings(actor, engagement)
         or can_review_findings(actor, engagement)
     ):
@@ -635,7 +638,7 @@ def bind_finding(
                 "role": role,
                 "note": clean_note,
                 "bound_by": actor if getattr(actor, "is_authenticated", False) else None,
-                "bound_by_name": _actor_name(actor) or "system",
+                "bound_by_name": system_name or _actor_name(actor) or "system",
             },
         )
         changed = created
@@ -681,6 +684,110 @@ def bind_finding(
                 agent_run_id=exchange.agent_run_id,
             )
     return binding
+
+
+def _traffic_binding_role(
+    *, exchange: TrafficExchange, finding: Finding, proposal_url: str
+) -> str:
+    """Prefer PRIMARY for the exchange matching the finding endpoint/proposal URL."""
+    candidate_urls = []
+    if proposal_url:
+        candidate_urls.append(str(proposal_url))
+    if finding.endpoint_id:
+        endpoint = getattr(finding, "endpoint", None)
+        if endpoint is not None:
+            candidate_urls.append(endpoint.url)
+    exchange_host = (exchange.host or "").rstrip(".").lower()
+    exchange_path = exchange.path or "/"
+    for candidate_url in candidate_urls:
+        try:
+            parsed = urlsplit(candidate_url)
+            parsed_host = (parsed.hostname or "").rstrip(".").lower()
+            default_port = 443 if (parsed.scheme or "").lower() == "https" else 80
+            parsed_port = parsed.port or default_port
+            parsed_path = parsed.path or "/"
+        except ValueError:
+            continue
+        if (
+            parsed_host
+            and parsed_host == exchange_host
+            and parsed_port == exchange.port
+            and parsed_path == exchange_path
+        ):
+            return TrafficFindingBinding.Role.PRIMARY
+    if (
+        exchange.endpoint_id
+        and finding.endpoint_id
+        and exchange.endpoint_id == finding.endpoint_id
+    ):
+        return TrafficFindingBinding.Role.PRIMARY
+    return TrafficFindingBinding.Role.SUPPORTING
+
+
+def bind_referenced_exchanges(
+    *,
+    finding: Finding,
+    evidence_refs,
+    actor=None,
+    system_actor_name: str = "",
+    note: str = "",
+    proposal_url: str = "",
+) -> list[TrafficFindingBinding]:
+    """Auto-bind in-engagement exchanges whose evidence is referenced (#88)."""
+    engagement = finding.engagement
+    refs = sorted(
+        {
+            str(ref).strip()[:500]
+            for ref in (evidence_refs or [])
+            if isinstance(ref, str) and str(ref).strip()
+        }
+    )
+    if not refs:
+        return []
+    artifact_query = Q(storage_ref__in=refs)
+    artifact_ids_from_refs = []
+    for ref in refs:
+        try:
+            artifact_ids_from_refs.append(uuid.UUID(ref))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    if artifact_ids_from_refs:
+        artifact_query |= Q(id__in=artifact_ids_from_refs)
+    artifact_ids = list(
+        EvidenceArtifact.objects.filter(
+            engagement=engagement, purged_at__isnull=True
+        )
+        .filter(artifact_query)
+        .values_list("id", flat=True)
+    )
+    if not artifact_ids:
+        return []
+    exchanges = list(
+        TrafficExchange.objects.filter(engagement=engagement)
+        .filter(
+            Q(request_evidence_id__in=artifact_ids)
+            | Q(response_evidence_id__in=artifact_ids)
+        )
+        .select_related("endpoint")
+        .order_by("captured_at", "id")
+    )
+    bindings: list[TrafficFindingBinding] = []
+    clean_note = (note or "Auto-bound referenced discovery traffic evidence.")[:4000]
+    for exchange in exchanges:
+        role = _traffic_binding_role(
+            exchange=exchange, finding=finding, proposal_url=proposal_url
+        )
+        bindings.append(
+            bind_finding(
+                exchange=exchange,
+                finding=finding,
+                actor=actor,
+                role=role,
+                note=clean_note,
+                system_actor_name=system_actor_name,
+            )
+        )
+    return bindings
 
 
 def unbind_finding(

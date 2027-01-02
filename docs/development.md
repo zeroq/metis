@@ -592,6 +592,17 @@ Derived recon metadata is normalized and bounded:
   URL-derived endpoint metadata and an optional title/content length — never
   fetched body content — and rejects malformed, truncated, error-marked, or
   out-of-scope fetch results without emitting observations (#81; ADR 0020).
+- Agent-proposed findings auto-bind referenced in-engagement traffic
+  exchanges (#88): when `publish_run_findings` creates or deduplicates a
+  proposed finding, evidence refs from the proposal (`evidence_refs`,
+  `request_ref`, `response_ref`) or the run output are resolved to
+  non-purged engagement evidence artifacts and their captured exchanges are
+  bound to the finding. Bindings use `PRIMARY` when the exchange matches the
+  finding endpoint or proposal URL and `SUPPORTING` otherwise, record the
+  proposing agent as `bound_by_name` with the run/proposal note, and are
+  idempotent across proposal replays. Auto-bound discovery evidence is
+  therefore included in `linked_artifact_ids_for_finding` and the #82 review
+  gate before confirmation.
 - Incomplete HTTP captures are explicit (#84; ADR 0021): malformed
   `Content-Length`/framing, premature EOF, chunked `IncompleteRead`, and
   mid-body read errors retain the bounded partial body but persist

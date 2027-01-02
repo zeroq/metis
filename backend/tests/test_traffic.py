@@ -1162,3 +1162,213 @@ def test_incomplete_capture_metadata_provenance_reports_and_confirmation_gate(
             rationale="Attempted confirmation from partial response.",
         )
     assert "linked validation evidence" in str(excinfo.value)
+
+
+def test_publish_finding_auto_binds_discovery_traffic_and_applies_review_gate(
+    engagement, people
+):
+    import uuid
+
+    from apps.agents import autonomy
+    from apps.agents.models import AgentRun
+    from apps.engagements.models import ScopeRule
+    from apps.tasks.models import Task
+
+    ScopeRule.objects.create(
+        engagement=engagement,
+        rule_type=ScopeRule.RuleType.ALLOW,
+        target_kind=ScopeRule.TargetKind.URL_PREFIX,
+        pattern="http://192.0.2.10:3000",
+        added_by=people["lead"],
+    )
+    discovered = _capture(
+        engagement,
+        method="GET",
+        url="http://192.0.2.10:3000/api/Feedbacks",
+        request_body=b"",
+        status_code=200,
+        response_headers={"Content-Type": "application/json"},
+        response_body=json.dumps(
+            {"data": [{"comment": "contact jane.doe@example.test"}]}
+        ),
+    )
+    unrelated = _capture(
+        engagement,
+        method="GET",
+        url="http://192.0.2.10:3000/api/Other",
+        request_body=b"",
+        status_code=200,
+        response_headers={"Content-Type": "application/json"},
+        response_body=json.dumps({"data": [{"email": "other@example.test"}]}),
+    )
+    assert discovered.response_evidence.requires_review is True
+    task = Task.objects.create(
+        engagement=engagement,
+        title="Web discovery",
+        assigned_agent="web-testing-agent",
+        status=Task.Status.COMPLETED,
+    )
+    run = AgentRun.objects.create(
+        engagement=engagement,
+        task=task,
+        agent_id="web-testing-agent",
+        status=AgentRun.Status.COMPLETED,
+        correlation_id=uuid.uuid4(),
+    )
+    output = {
+        "evidence_refs": [discovered.response_evidence.storage_ref],
+        "tool_invocation_ids": [],
+        "structured_output": {
+            "summary": "Discovered unauthenticated feedback exposure",
+            "proposed_findings": [
+                {
+                    "title": "Unauthenticated feedback exposure",
+                    "description": "Feedback records are readable without authentication.",
+                    "severity": "HIGH",
+                    "confidence": "HIGH",
+                    "url": "http://192.0.2.10:3000/api/Feedbacks",
+                    "method": "GET",
+                }
+            ],
+        },
+    }
+    created = autonomy.publish_run_findings(run=run, output=output)
+    assert len(created) == 1
+    finding = created[0]
+    binding = TrafficFindingBinding.objects.get(
+        engagement=engagement, finding=finding
+    )
+    assert binding.exchange_id == discovered.id
+    assert binding.role == TrafficFindingBinding.Role.PRIMARY
+    assert binding.bound_by is None
+    assert binding.bound_by_name == "web-testing-agent"
+    assert str(run.id) in binding.note
+    assert not TrafficFindingBinding.objects.filter(
+        engagement=engagement, finding=finding, exchange=unrelated
+    ).exists()
+    linked = evidence_services.linked_artifact_ids_for_finding(finding)
+    assert str(discovered.response_evidence_id) in linked
+    assert str(unrelated.response_evidence_id) not in linked
+
+    # Replays are idempotent and do not duplicate bindings or audit events.
+    again = autonomy.publish_run_findings(run=run, output=output)
+    assert [item.id for item in again] == [finding.id]
+    assert TrafficFindingBinding.objects.filter(
+        engagement=engagement, finding=finding
+    ).count() == 1
+    assert EngagementAuditEvent.objects.filter(
+        engagement=engagement,
+        action=EngagementAuditEvent.Action.TRAFFIC_BOUND,
+        target_id=str(binding.id),
+    ).count() == 1
+
+    # The #82 confirmation gate now sees the unreviewed discovery capture.
+    finding_services.transition_finding(
+        finding=finding,
+        actor=people["reviewer"],
+        to_status=Finding.Status.VALIDATING,
+        rationale="Begin validation.",
+    )
+    with pytest.raises(ValidationError) as pending:
+        finding_services.transition_finding(
+            finding=finding,
+            actor=people["reviewer"],
+            to_status=Finding.Status.CONFIRMED,
+            rationale="Attempt confirmation before reviewing discovery evidence.",
+        )
+    assert "sensitive-data review" in str(pending.value)
+    assert str(discovered.response_evidence_id) in str(pending.value)
+
+    evidence_services.review_artifact_findings(
+        artifact=discovered.response_evidence,
+        actor=people["reviewer"],
+        decision="ACKNOWLEDGED",
+        rationale="Authorized assessment fixture; retain original with audit.",
+    )
+    confirmed = finding_services.transition_finding(
+        finding=finding,
+        actor=people["reviewer"],
+        to_status=Finding.Status.CONFIRMED,
+        rationale="Confirmed after resolving review for auto-bound traffic evidence.",
+    )
+    assert confirmed.status == Finding.Status.CONFIRMED
+
+
+def test_publish_finding_proposal_evidence_refs_select_only_referenced_exchange(
+    engagement, people
+):
+    import uuid
+
+    from apps.agents import autonomy
+    from apps.agents.models import AgentRun
+    from apps.engagements.models import ScopeRule
+    from apps.tasks.models import Task
+
+    ScopeRule.objects.create(
+        engagement=engagement,
+        rule_type=ScopeRule.RuleType.ALLOW,
+        target_kind=ScopeRule.TargetKind.URL_PREFIX,
+        pattern="http://192.0.2.10:3000",
+        added_by=people["lead"],
+    )
+    first = _capture(
+        engagement,
+        method="GET",
+        url="http://192.0.2.10:3000/api/Users",
+        request_body=b"",
+        status_code=200,
+        response_headers={"Content-Type": "application/json"},
+        response_body=json.dumps({"data": [{"email": "first@example.test"}]}),
+    )
+    second = _capture(
+        engagement,
+        method="GET",
+        url="http://192.0.2.10:3000/api/Products",
+        request_body=b"",
+        status_code=200,
+        response_headers={"Content-Type": "application/json"},
+        response_body=json.dumps({"data": [{"name": "product"}]}),
+    )
+    task = Task.objects.create(
+        engagement=engagement,
+        title="Web discovery",
+        assigned_agent="web-testing-agent",
+        status=Task.Status.COMPLETED,
+    )
+    run = AgentRun.objects.create(
+        engagement=engagement,
+        task=task,
+        agent_id="web-testing-agent",
+        status=AgentRun.Status.COMPLETED,
+        correlation_id=uuid.uuid4(),
+    )
+    output = {
+        "evidence_refs": [
+            first.response_evidence.storage_ref,
+            second.response_evidence.storage_ref,
+        ],
+        "structured_output": {
+            "summary": "User listing exposed",
+            "proposed_findings": [
+                {
+                    "title": "Exposed user listing",
+                    "severity": "HIGH",
+                    "confidence": "HIGH",
+                    "url": "http://192.0.2.10:3000/api/Users",
+                    "method": "GET",
+                    "response_ref": first.response_evidence.storage_ref,
+                }
+            ],
+        },
+    }
+    created = autonomy.publish_run_findings(run=run, output=output)
+    assert len(created) == 1
+    finding = created[0]
+    bindings = list(
+        TrafficFindingBinding.objects.filter(engagement=engagement, finding=finding)
+    )
+    assert [binding.exchange_id for binding in bindings] == [first.id]
+    assert bindings[0].role == TrafficFindingBinding.Role.PRIMARY
+    assert finding.metadata["evidence_refs"] == sorted(
+        [first.response_evidence.storage_ref, second.response_evidence.storage_ref]
+    )
