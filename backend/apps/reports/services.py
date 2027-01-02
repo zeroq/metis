@@ -80,6 +80,7 @@ def _evidence_provenance(
             "id": str(tool.id),
             "tool_id": tool.tool_id,
             "tool_version": tool.tool_version,
+            "execution_isolation": tool.isolation_mode,
         }
     provenance = evidence.provenance if isinstance(evidence.provenance, dict) else {}
     capture_incomplete = bool(
@@ -309,9 +310,10 @@ def _render_evidence(evidence_items: list[dict]) -> str:
             )
         if item["tool_invocation"]:
             tool = item["tool_invocation"]
-            lines.append(
-                f"  - Tool: `{tool['tool_id']}` v{tool['tool_version']}"
-            )
+            line = f"  - Tool: `{tool['tool_id']}` v{tool['tool_version']}"
+            if tool.get("execution_isolation"):
+                line += f" ({tool['execution_isolation']})"
+            lines.append(line)
         if item["agent_run_id"]:
             lines.append(f"  - Agent run: `{item['agent_run_id']}`")
         if item["captured_by"]:

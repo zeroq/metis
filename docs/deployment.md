@@ -77,6 +77,7 @@ Copy `.env.example` to `.env` on the host and provide real values. Never commit
 | `AZURE_KEY_VAULT_URL`, `AZURE_ACCESS_TOKEN` | Azure Key Vault backend | Server-side only |
 | `METIS_TOOL_REQUIRE_ISOLATION` | Refuse non-Docker tools when `True` | Recommended `True` when Docker is available |
 | `METIS_TOOL_DOCKER_BIN` | Docker executable | Usually `docker` |
+| `METIS_TOOL_TRUSTED_LOCAL_FALLBACK` | Allow pinned manifests marked `trusted_local_fallback: true` to use the local sandbox when Docker is unavailable | Default `False`; single-host/development only. Engagement/global `require_isolation` policy still wins; only use with reviewed pinned local adapters and never as a way to bypass isolation for risky tools |
 | `METIS_EGRESS_MAX_REDIRECTS` | Maximum validated HTTP redirect hops for MCP HTTP | Default `3`; blocked hops are audited |
 | `METIS_EGRESS_MAX_RESOLVED_ADDRESSES` | Maximum DNS answers validated per target | Default `32` |
 | `METIS_EGRESS_PROXY_URL` | Controlled HTTP(S) egress proxy URL | Optional; injected into CLI/MCP child env and used as the deployment proxy boundary |

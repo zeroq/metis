@@ -80,6 +80,7 @@ class ToolExecutionResult:
     invocation_id: str | None = None
     stdout_ref: str | None = None
     stderr_ref: str | None = None
+    isolation_mode: str = ""
 
 
 class ToolExecutor:
@@ -96,6 +97,7 @@ class ToolExecutor:
         audit: bool = True,
         docker_bin: str | None = None,
         global_require_isolation: bool | None = None,
+        trusted_local_fallback: bool | None = None,
     ) -> None:
         self.engagement = engagement
         self.catalog = catalog or CatalogRegistry()
@@ -107,6 +109,11 @@ class ToolExecutor:
             global_require_isolation
             if global_require_isolation is not None
             else getattr(settings, "METIS_TOOL_REQUIRE_ISOLATION", False)
+        )
+        self.trusted_local_fallback = (
+            trusted_local_fallback
+            if trusted_local_fallback is not None
+            else getattr(settings, "METIS_TOOL_TRUSTED_LOCAL_FALLBACK", False)
         )
         self.local_sandbox = LocalSandbox()
         self.docker_sandbox = DockerSandbox(self.docker_bin)
@@ -221,6 +228,11 @@ class ToolExecutor:
         if isolation not in ("local", "docker"):
             raise ToolPolicyViolation(
                 f"Tool '{request.tool_id}' declares unsupported isolation '{isolation}'."
+            )
+        fallback = execution_cfg.get("trusted_local_fallback", False)
+        if not isinstance(fallback, bool):
+            raise ToolPolicyViolation(
+                f"Tool '{request.tool_id}' declares non-boolean trusted_local_fallback."
             )
 
         return limits, approval_request, egress_policy
@@ -457,10 +469,74 @@ class ToolExecutor:
         invocation.catalog_commit_hash = tool.git_commit_hash
         invocation.transport = tool.data["kind"]
         invocation.mcp_tool_name = request.mcp_tool_name or ""
+        declared = tool.data["execution"].get("isolation", "local")
+        invocation.isolation_mode = (
+            ToolInvocation.IsolationMode.DOCKER
+            if declared == "docker"
+            else ToolInvocation.IsolationMode.LOCAL
+        )
         self._save_invocation(
             invocation,
-            ["tool_version", "catalog_commit_hash", "transport", "mcp_tool_name"],
+            [
+                "tool_version",
+                "catalog_commit_hash",
+                "transport",
+                "mcp_tool_name",
+                "isolation_mode",
+            ],
         )
+
+    def _resolve_execution_mode(self, tool: LoadedArtifact, limits) -> str:
+        """Choose container isolation or the explicitly enabled trusted fallback.
+
+        Fallback requires ALL of: a boolean ``trusted_local_fallback: true``
+        on the pinned manifest, the runtime operator's explicit global opt-in,
+        and no engagement/global requirement for isolation. Docker remains the
+        default whenever the sandbox is available.
+        """
+        execution_cfg = tool.data["execution"]
+        declared = execution_cfg.get("isolation", "local")
+        if declared != "docker":
+            return ToolInvocation.IsolationMode.LOCAL
+        if (
+            not limits.require_isolation
+            and self.trusted_local_fallback
+            and execution_cfg.get("trusted_local_fallback") is True
+        ):
+            check = getattr(self.docker_sandbox, "is_available", None)
+            if callable(check) and not check():
+                return ToolInvocation.IsolationMode.LOCAL_TRUSTED_FALLBACK
+        return ToolInvocation.IsolationMode.DOCKER
+
+    def _record_execution_mode(
+        self, invocation: ToolInvocation | None, mode: str
+    ) -> None:
+        if invocation is None or invocation.isolation_mode == mode:
+            return
+        invocation.isolation_mode = mode
+        self._save_invocation(invocation, ["isolation_mode"])
+
+    def _validate_fallback_egress(
+        self,
+        request: ToolInvocationRequest,
+        mode: str,
+        egress_policy: EgressPolicy,
+    ) -> None:
+        """A trusted-local fallback is network-capable even if the manifest
+        declared a ``network=none`` Docker sandbox, so apply the proxy rule."""
+        if mode != ToolInvocation.IsolationMode.LOCAL_TRUSTED_FALLBACK:
+            return
+        if not egress_proxy_required() or egress_proxy_url():
+            return
+        first_target = next(iter(request.targets or []), "")
+        reason = (
+            "Controlled egress proxy is required for network-capable tools; "
+            "trusted local fallback cannot use a network-none Docker sandbox."
+        )
+        decision = egress_policy.record_configuration_block(
+            reason=reason, target=first_target
+        )
+        raise EgressBlocked(f"Egress configuration blocked: {reason}", decision=decision)
 
     def _capture_evidence(
         self, invocation: ToolInvocation | None, stdout: str, stderr: str
@@ -555,6 +631,9 @@ class ToolExecutor:
             limits, approval_request, egress_policy = self._validate_request(
                 request, tool, egress=egress
             )
+            mode = self._resolve_execution_mode(tool, limits)
+            self._record_execution_mode(invocation, mode)
+            self._validate_fallback_egress(request, mode, egress_policy)
             # Throttle and concurrency admission share one IMMEDIATE
             # transaction so parallel workers cannot both pass a per-target
             # rate check or consume the same concurrency slot (#53).
@@ -569,7 +648,7 @@ class ToolExecutor:
                 )
             self._assert_execution_not_stopped()
             result = self._run(
-                request, tool, limits, invocation, egress_policy
+                request, tool, limits, invocation, egress_policy, mode
             )
         except ToolPolicyViolation as exc:
             self._persist_egress_audit(invocation, egress)
@@ -611,14 +690,14 @@ class ToolExecutor:
         )
         return result
 
-    def _should_record_traffic(self, kind: str, execution_cfg: dict) -> bool:
+    def _should_record_traffic(self, kind: str, mode: str) -> bool:
         if not self.audit:
             return False
         if not bool(getattr(settings, "METIS_TRAFFIC_RECORDING_ENABLED", False)):
             return False
         if kind not in ("cli", "mcp_stdio"):
             return False
-        if execution_cfg.get("isolation", "local") == "docker":
+        if mode == ToolInvocation.IsolationMode.DOCKER:
             return False
         return not egress_proxy_url()
 
@@ -629,13 +708,14 @@ class ToolExecutor:
         limits,
         invocation: ToolInvocation | None,
         egress_policy: EgressPolicy,
+        mode: str,
     ) -> ToolExecutionResult:
         spec = tool.data
         execution_cfg = spec["execution"]
         kind = spec["kind"]
         recording_proxy = None
         extra_env: dict[str, str] = {}
-        if self._should_record_traffic(kind, execution_cfg):
+        if self._should_record_traffic(kind, mode):
             from .traffic_proxy import RecordingProxyServer
 
             recording_proxy = RecordingProxyServer(
@@ -659,7 +739,7 @@ class ToolExecutor:
         try:
             if kind == "cli":
                 stdout, stderr, exit_code, truncated = self._run_cli(
-                    request, execution_cfg, limits, extra_env=extra_env
+                    request, execution_cfg, limits, mode, extra_env=extra_env
                 )
             elif kind in ("mcp_stdio", "mcp_http"):
                 mcp_result = call_mcp_tool(
@@ -696,6 +776,7 @@ class ToolExecutor:
             invocation_id=str(invocation.id) if invocation else None,
             stdout_ref=invocation.stdout_ref if invocation else None,
             stderr_ref=invocation.stderr_ref if invocation else None,
+            isolation_mode=mode,
         )
 
     def _run_cli(
@@ -703,6 +784,7 @@ class ToolExecutor:
         request: ToolInvocationRequest,
         execution_cfg: dict,
         limits,
+        mode: str,
         *,
         extra_env: dict[str, str] | None = None,
     ) -> tuple[str, str, int, bool]:
@@ -718,7 +800,6 @@ class ToolExecutor:
             *(request.args or []),
             *target_args,
         ]
-        isolation = execution_cfg.get("isolation", "local")
         sandbox_spec = SandboxSpec(
             command=command,
             env={
@@ -743,7 +824,11 @@ class ToolExecutor:
                 execution_cfg.get("container_network", "none")
             ),
         )
-        sandbox = self.docker_sandbox if isolation == "docker" else self.local_sandbox
+        sandbox = (
+            self.docker_sandbox
+            if mode == ToolInvocation.IsolationMode.DOCKER
+            else self.local_sandbox
+        )
         result = sandbox.run(sandbox_spec)
         return (
             result.stdout.decode("utf-8", errors="replace"),

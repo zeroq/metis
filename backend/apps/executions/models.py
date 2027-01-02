@@ -22,6 +22,14 @@ class ToolInvocation(models.Model):
         MCP_STDIO = "mcp_stdio", "MCP stdio"
         MCP_HTTP = "mcp_http", "MCP HTTP"
 
+    class IsolationMode(models.TextChoices):
+        LOCAL = "local", "Local sandbox (trusted)"
+        DOCKER = "docker", "Docker container"
+        LOCAL_TRUSTED_FALLBACK = (
+            "local_trusted_fallback",
+            "Trusted local fallback (Docker unavailable)",
+        )
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     correlation_id = models.UUIDField(default=uuid.uuid4, editable=False, db_index=True)
     engagement = models.ForeignKey(
@@ -35,6 +43,9 @@ class ToolInvocation(models.Model):
     catalog_commit_hash = models.CharField(max_length=40, blank=True)
     transport = models.CharField(max_length=20, choices=Transport.choices, blank=True)
     mcp_tool_name = models.CharField(max_length=128, blank=True)
+    isolation_mode = models.CharField(
+        max_length=32, choices=IsolationMode.choices, blank=True, default=""
+    )
 
     targets = models.JSONField(default=list, blank=True)
     arguments = models.JSONField(default=dict, blank=True)

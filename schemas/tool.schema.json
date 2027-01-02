@@ -121,6 +121,11 @@
           "pattern": "^[^\\s@]+@sha256:[0-9a-f]{64}$",
           "description": "Digest-pinned container image (image@sha256:<digest>) used when isolation is 'docker'."
         },
+        "trusted_local_fallback": {
+          "type": "boolean",
+          "default": false,
+          "description": "Explicitly allow this pinned CLI adapter to run in the trusted local sandbox when Docker isolation is unavailable, the runtime operator opts in, and engagement/global isolation policy does not require isolation."
+        },
         "container_network": {
           "type": "string",
           "enum": ["none", "bridge"],

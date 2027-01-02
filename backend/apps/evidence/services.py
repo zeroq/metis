@@ -321,6 +321,7 @@ def create_tool_output_artifact(
             "tool_id": invocation.tool_id,
             "tool_version": invocation.tool_version,
             "catalog_commit_hash": invocation.catalog_commit_hash,
+            "execution_isolation": getattr(invocation, "isolation_mode", ""),
             "parser_version": parser_version,
         },
         capture_source=EvidenceArtifact.CaptureSource.TOOL,

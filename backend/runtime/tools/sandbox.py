@@ -5,6 +5,7 @@ with ``require_isolation`` run inside a hardened, resource-limited container
 with no host mounts (AGENTS.md §8.3).
 """
 
+import shutil
 import subprocess
 import tempfile
 import uuid
@@ -85,6 +86,26 @@ class DockerSandbox:
 
     def __init__(self, docker_bin: str = "docker") -> None:
         self.docker_bin = docker_bin
+
+    def is_available(self) -> bool:
+        """Return whether the Docker CLI and daemon are usable on this host.
+
+        Used only when an explicit trusted-local fallback is eligible; normal
+        Docker execution still fails through ``run`` with its existing errors.
+        """
+        if shutil.which(self.docker_bin) is None:
+            return False
+        try:
+            completed = subprocess.run(
+                [self.docker_bin, "info"],
+                capture_output=True,
+                shell=False,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return completed.returncode == 0
 
     def build_command(self, spec: SandboxSpec) -> list[str]:
         if not spec.container_image:

@@ -6,9 +6,12 @@
 - Node.js 20+ and npm (22 tested)
 - Git (the repository itself stores versioned engagement documents)
 - Optional: `sqlite3` CLI for backups/inspection
-- Docker for the bundled recon tool pack (`tool-adapters/recon/`): recon
-  manifests declare Docker isolation and run pinned adapter images. Build them
-  locally before running recon (see below).
+- Docker (recommended) for the bundled recon tool pack
+  (`tool-adapters/recon/`): recon manifests declare Docker isolation and run
+  pinned adapter images. Build them locally before running recon (see below).
+  For single-host development without Docker, pinned in-repo adapters can
+  opt in to the trusted local fallback described under "Trusted local adapter
+  fallback".
 
 ## Backend setup
 
@@ -531,6 +534,39 @@ Active subdomain discovery and broader service/version scans are
 approval-gated; model-supplied arguments stay inside manifest allowlists and
 per-target throttle policy.
 
+### Trusted local adapter fallback (#79)
+
+Some single-host development environments have no Docker-compatible runtime.
+Pinned in-repo recon adapters (`dns.lookup`, `http.surface`,
+`subdomain.discover`, `tls.inspect`) declare
+`execution.trusted_local_fallback: true` in their Git manifests. This permits a
+supported local-sandbox execution path only when all of these hold:
+
+- the runtime operator explicitly sets `METIS_TOOL_TRUSTED_LOCAL_FALLBACK=True`;
+- the manifest declares `trusted_local_fallback: true` (third-party/risky
+  tools such as `nmap`, `nmap.service`, and `httpx` do not);
+- the engagement execution policy has `require_isolation: false` and
+  `METIS_TOOL_REQUIRE_ISOLATION` is not `True`;
+- the configured Docker binary/daemon is unavailable at invocation time.
+
+When Docker is available it is still used. Fallback runs use the same local
+sandbox used for local tools: filtered environment, scratch working directory,
+timeouts, output limits, scope/allowlist/argument validation, approval gates,
+per-target throttling/concurrency admission, emergency stop, audit rows, and
+evidence capture. The only additional requirement for pinned local adapters is
+that their command names (`recon-dns`, `recon-http`, `recon-subdomains`,
+`recon-tls`) resolve on the worker `PATH` to wrappers/executables built from the
+same reviewed `tool-adapters/recon/` source. For example, in a development
+shell you can place executable wrapper scripts on `PATH` that invoke
+`.venv/bin/python /path/to/repo/tool-adapters/recon/recon_http.py "$@"`.
+Deployments should prefer Docker isolation.
+
+Provenance records the effective mode on each `ToolInvocation.isolation_mode`
+(`local`, `docker`, or `local_trusted_fallback`); tool-output evidence
+provenance includes `execution_isolation`, and report export shows the mode
+next to the tool reference. A Docker-declared tool that is not opted in, or
+whose policy requires isolation, fails closed without falling back.
+
 Recon workflows are ordered for speed and efficiency: run `nmap` safe port
 discovery first, then run `httpx` only against discovered open HTTP/HTTPS ports
 (and any explicitly supplied in-scope URLs). Reuse existing observations and
@@ -742,4 +778,7 @@ workflow. See `docs/deployment.md` for full procedural notes.
   20 seconds.
 - **Docker tool blocked**: install/start Docker and verify `METIS_TOOL_DOCKER_BIN`
   points to the Docker executable when a manifest declares Docker isolation or
-  engagement policy requires it.
+  engagement policy requires it. For single-host development without Docker,
+  only pinned in-repo adapters with `trusted_local_fallback: true` can use
+  `METIS_TOOL_TRUSTED_LOCAL_FALLBACK=True` as described under "Trusted local
+  adapter fallback".

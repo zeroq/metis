@@ -27,6 +27,7 @@ execution:
         minimum: 1
         maximum: 30
   isolation: docker
+  trusted_local_fallback: true
   container_image: ghcr.io/zeroq/metis/recon-http@sha256:c0ede045debadcf3ee2a9a967952dd6a936517c3f617169c6bc37eb2e2825862
   container_network: bridge
   env_allowlist: []

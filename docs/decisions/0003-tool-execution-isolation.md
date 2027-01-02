@@ -33,12 +33,31 @@ bounded resources, and durable audit.
 - MCP transport uses newline-delimited JSON-RPC over stdio or Streamable HTTP
   (JSON/SSE) with timeouts and output limits.
 
+### Amendment: trusted local adapter fallback (#79)
+
+- A Docker-declared manifest may additionally declare
+  `execution.trusted_local_fallback: true` (only reviewed pinned in-repo recon
+  adapters do by default). When the runtime operator explicitly sets
+  `METIS_TOOL_TRUSTED_LOCAL_FALLBACK=True`, isolation is not required by
+  engagement or global policy, and Docker is unavailable on the worker host,
+  the tool runs in the existing local sandbox instead.
+- The fallback is deliberately not a general override: unmarked manifests and
+  all tools under a `require_isolation` policy still fail closed, and the local
+  path keeps every scope, allowlist, approval, limit, throttle, audit, evidence,
+  and egress-proxy enforcement check.
+- Each `ToolInvocation` records `isolation_mode` (`local`, `docker`, or
+  `local_trusted_fallback`); evidence and report provenance carry the same
+  value so operators can distinguish container-isolated execution from
+  trusted local development execution.
+
 ## Consequences
 
 - Models cannot expand scope or bypass approvals simply by emitting flags,
   URLs, or approval-sounding arguments.
-- Manifests using Docker isolation require Docker on the worker host; global or
-  per-engagement policy can require isolation for all tools.
+- Manifests using Docker isolation require Docker on the worker host unless the
+  operator opts into the trusted local fallback for an explicitly marked pinned
+  adapter; global or per-engagement policy can require isolation for all tools
+  and always disables fallback.
 - Approval currently uses an explicit backend-approved flag; durable
   action-bound approval requests/decisions remain a later workflow issue.
 

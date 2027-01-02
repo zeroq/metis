@@ -32,6 +32,13 @@ def test_repo_tools_and_skills_load_and_validate():
         assert execution["isolation"] == "docker"
         assert execution["container_image"] == expected
 
+    # Only pinned in-repo recon adapters opt in to trusted local fallback;
+    # third-party/approved tools stay Docker-only.
+    for tool_id in ("dns.lookup", "http.surface", "subdomain.discover", "tls.inspect"):
+        assert tools[tool_id].data["execution"]["trusted_local_fallback"] is True
+    for tool_id in ("nmap", "nmap.service", "httpx"):
+        assert not tools[tool_id].data["execution"].get("trusted_local_fallback", False)
+
     skills = registry.load_skills()
     assert "http-surface-discovery" in skills
     assert set(skills["http-surface-discovery"].data["allowed_tools"]) == {

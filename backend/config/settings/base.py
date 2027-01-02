@@ -223,6 +223,12 @@ METIS_TOOL_DOCKER_BIN = os.environ.get("METIS_TOOL_DOCKER_BIN", "docker")
 METIS_TOOL_REQUIRE_ISOLATION = (
     os.environ.get("METIS_TOOL_REQUIRE_ISOLATION", "False").lower() == "true"
 )
+# Explicit single-host/development mode (#79): eligible pinned manifests that
+# declare trusted_local_fallback may run in the local sandbox when Docker
+# isolation is unavailable. Engagement require_isolation policy still wins.
+METIS_TOOL_TRUSTED_LOCAL_FALLBACK = (
+    os.environ.get("METIS_TOOL_TRUSTED_LOCAL_FALLBACK", "False").lower() == "true"
+)
 
 # Runtime network egress enforcement (#49). Precise per-invocation DNS/scope
 # checks and MCP HTTP redirect validation are always active. These optional

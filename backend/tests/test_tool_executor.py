@@ -7,10 +7,14 @@ from apps.evidence.storage import LocalEvidenceStorage
 from apps.executions.models import ToolInvocation
 from apps.gitstore.catalog import LoadedArtifact
 from django.contrib.auth import get_user_model
-from runtime.tools.exceptions import ToolPolicyViolation, ToolTimeoutError
+from runtime.tools.exceptions import (
+    ToolExecutionError,
+    ToolPolicyViolation,
+    ToolTimeoutError,
+)
 from runtime.tools.executor import ToolExecutor, ToolInvocationRequest
 from runtime.tools.mcp import McpToolResult
-from runtime.tools.sandbox import SandboxResult
+from runtime.tools.sandbox import DockerSandbox, SandboxResult
 
 User = get_user_model()
 
@@ -34,6 +38,26 @@ class StubSandbox:
         if self.error is not None:
             raise self.error
         return self.result
+
+
+class UnavailableDockerSandbox(StubSandbox):
+    def __init__(self):
+        super().__init__()
+        self.availability_checks = 0
+
+    def is_available(self):
+        self.availability_checks += 1
+        return False
+
+    def run(self, spec):
+        self.specs.append(spec)
+        raise ToolExecutionError("Docker executable 'docker' not found on worker host.")
+
+
+def trusted_docker_tool(tool_id="fake-cli", **kwargs):
+    tool = cli_tool(tool_id, isolation="docker", **kwargs)
+    tool["execution"]["trusted_local_fallback"] = True
+    return tool
 
 
 def loaded(tool_id, data):
@@ -598,3 +622,255 @@ def test_disabled_transport_is_rejected(active_engagement, storage):
         executor.execute(
             ToolInvocationRequest(tool_id="fake-cli", targets=["inscope.example.local"])
         )
+
+
+# --- Trusted local adapter fallback (#79) ----------------------------------
+
+
+def test_trusted_local_fallback_runs_when_docker_unavailable_and_records_provenance(
+    active_engagement, storage, monkeypatch
+):
+    monkeypatch.setenv("DJANGO_SECRET_KEY", "super-secret-value")
+    active_engagement.execution_policy = {
+        "max_timeout_seconds": 5,
+        "max_output_bytes": 2048,
+    }
+    active_engagement.save(update_fields=["execution_policy"])
+    docker = UnavailableDockerSandbox()
+    local = StubSandbox(SandboxResult(0, b"local-out", b"local-err", False))
+    executor = ToolExecutor(
+        active_engagement,
+        catalog=FakeCatalog(
+            loaded(
+                "fake-cli",
+                trusted_docker_tool(timeout=120, output=4096),
+            )
+        ),
+        evidence_storage=storage,
+        trusted_local_fallback=True,
+    )
+    executor.docker_sandbox = docker
+    executor.local_sandbox = local
+
+    result = executor.execute(
+        ToolInvocationRequest(tool_id="fake-cli", targets=["inscope.example.local"])
+    )
+
+    assert result.isolation_mode == ToolInvocation.IsolationMode.LOCAL_TRUSTED_FALLBACK
+    assert result.stdout == "local-out"
+    assert docker.availability_checks == 1
+    assert docker.specs == []
+    assert len(local.specs) == 1
+    assert local.specs[0].timeout_seconds == 5
+    assert local.specs[0].max_output_bytes == 2048
+    assert "DJANGO_SECRET_KEY" not in local.specs[0].env
+
+    invocation = ToolInvocation.objects.get(id=result.invocation_id)
+    assert invocation.status == ToolInvocation.Status.SUCCEEDED
+    assert invocation.isolation_mode == ToolInvocation.IsolationMode.LOCAL_TRUSTED_FALLBACK
+    assert invocation.stdout_ref
+    artifact = EvidenceArtifact.objects.get(storage_ref=invocation.stdout_ref)
+    assert artifact.provenance["execution_isolation"] == "local_trusted_fallback"
+
+
+def test_trusted_local_fallback_is_opt_in_and_manifest_scoped(db, storage):
+    engagement = make_engagement(["fake-cli"])
+    # Explicit runtime opt-in with a manifest that permits fallback.
+    docker = UnavailableDockerSandbox()
+    local = StubSandbox(SandboxResult(0, b"ok", b"", False))
+    executor = ToolExecutor(
+        engagement,
+        catalog=FakeCatalog(loaded("fake-cli", trusted_docker_tool())),
+        evidence_storage=storage,
+        trusted_local_fallback=True,
+    )
+    executor.docker_sandbox = docker
+    executor.local_sandbox = local
+    result = executor.execute(
+        ToolInvocationRequest(tool_id="fake-cli", targets=["inscope.example.local"])
+    )
+    assert result.isolation_mode == "local_trusted_fallback"
+    assert len(local.specs) == 1
+
+    # Without the runtime opt-in, Docker is attempted and unavailable fails closed.
+    no_opt_in = ToolExecutor(
+        engagement,
+        catalog=FakeCatalog(loaded("fake-cli", trusted_docker_tool())),
+        evidence_storage=storage,
+        docker_bin="metis-missing-docker-binary",
+        trusted_local_fallback=False,
+    )
+    no_opt_in.local_sandbox = StubSandbox()
+    with pytest.raises(ToolExecutionError, match="metis-missing-docker-binary"):
+        no_opt_in.execute(
+            ToolInvocationRequest(tool_id="fake-cli", targets=["inscope.example.local"])
+        )
+    assert no_opt_in.local_sandbox.specs == []
+
+    # A Docker manifest that does not declare trusted_local_fallback never falls back.
+    docker2 = StubSandbox(SandboxResult(0, b"docker-out", b"", False))
+    local2 = StubSandbox()
+    unflagged = ToolExecutor(
+        engagement,
+        catalog=FakeCatalog(
+            loaded("fake-cli", cli_tool("fake-cli", isolation="docker"))
+        ),
+        evidence_storage=storage,
+        trusted_local_fallback=True,
+    )
+    unflagged.docker_sandbox = docker2
+    unflagged.local_sandbox = local2
+    unflagged_result = unflagged.execute(
+        ToolInvocationRequest(tool_id="fake-cli", targets=["inscope.example.local"])
+    )
+    assert unflagged_result.isolation_mode == ToolInvocation.IsolationMode.DOCKER
+    assert len(docker2.specs) == 1
+    assert local2.specs == []
+
+
+@pytest.mark.parametrize("policy_requires", [True, False])
+def test_trusted_local_fallback_cannot_override_isolation_requirement(
+    db, storage, policy_requires
+):
+    engagement = make_engagement(["fake-cli"])
+    if policy_requires:
+        engagement.execution_policy = {"require_isolation": True}
+        engagement.save(update_fields=["execution_policy"])
+    docker = UnavailableDockerSandbox()
+    local = StubSandbox()
+    executor = ToolExecutor(
+        engagement,
+        catalog=FakeCatalog(loaded("fake-cli", trusted_docker_tool())),
+        evidence_storage=storage,
+        trusted_local_fallback=True,
+        global_require_isolation=not policy_requires,
+    )
+    executor.docker_sandbox = docker
+    executor.local_sandbox = local
+
+    # Isolation policy disables trusted fallback: Docker is attempted and its
+    # unavailability fails closed instead of running locally.
+    with pytest.raises(ToolExecutionError, match="not found on worker host"):
+        executor.execute(
+            ToolInvocationRequest(tool_id="fake-cli", targets=["inscope.example.local"])
+        )
+    assert len(docker.specs) == 1
+    assert docker.availability_checks == 0
+    assert local.specs == []
+    invocation = ToolInvocation.objects.get()
+    assert invocation.status == ToolInvocation.Status.FAILED
+    assert invocation.isolation_mode == ToolInvocation.IsolationMode.DOCKER
+
+
+def test_trusted_local_fallback_preserves_scope_allowlist_and_approval(
+    active_engagement, storage
+):
+    docker = UnavailableDockerSandbox()
+    local = StubSandbox()
+    executor = ToolExecutor(
+        active_engagement,
+        catalog=FakeCatalog(
+            loaded("fake-cli", trusted_docker_tool()),
+            loaded("fake-other", trusted_docker_tool("fake-other")),
+            loaded(
+                "fake-approved",
+                trusted_docker_tool("fake-approved", requires_approval=True),
+            ),
+        ),
+        evidence_storage=storage,
+        trusted_local_fallback=True,
+    )
+    executor.docker_sandbox = docker
+    executor.local_sandbox = local
+
+    with pytest.raises(ToolPolicyViolation, match="Scope check failed"):
+        executor.execute(
+            ToolInvocationRequest(tool_id="fake-cli", targets=["https://evil.example.net"])
+        )
+    with pytest.raises(ToolPolicyViolation, match="not enabled"):
+        executor.execute(
+            ToolInvocationRequest(tool_id="fake-other", targets=["inscope.example.local"])
+        )
+    with pytest.raises(ToolPolicyViolation, match="not allowed"):
+        executor.execute(
+            ToolInvocationRequest(
+                tool_id="fake-cli",
+                targets=["inscope.example.local"],
+                args=["--escape"],
+            )
+        )
+    with pytest.raises(ToolPolicyViolation, match="requires explicit human approval"):
+        executor.execute(
+            ToolInvocationRequest(
+                tool_id="fake-approved", targets=["inscope.example.local"]
+            )
+        )
+    assert local.specs == []
+
+    result = executor.execute(
+        ToolInvocationRequest(
+            tool_id="fake-approved",
+            targets=["inscope.example.local"],
+            approved=True,
+        )
+    )
+    assert result.isolation_mode == "local_trusted_fallback"
+    assert len(local.specs) == 1
+
+
+def test_trusted_local_fallback_still_enforces_target_rate_limit(
+    active_engagement, storage
+):
+    active_engagement.execution_policy = {"max_requests_per_second_per_target": 1}
+    active_engagement.save(update_fields=["execution_policy"])
+    docker = UnavailableDockerSandbox()
+    local = StubSandbox(SandboxResult(0, b"ok", b"", False))
+    executor = ToolExecutor(
+        active_engagement,
+        catalog=FakeCatalog(loaded("fake-cli", trusted_docker_tool())),
+        evidence_storage=storage,
+        trusted_local_fallback=True,
+    )
+    executor.docker_sandbox = docker
+    executor.local_sandbox = local
+
+    executor.execute(
+        ToolInvocationRequest(tool_id="fake-cli", targets=["inscope.example.local"])
+    )
+    with pytest.raises(ToolPolicyViolation, match="rate limit exceeded"):
+        executor.execute(
+            ToolInvocationRequest(tool_id="fake-cli", targets=["inscope.example.local"])
+        )
+    assert len(local.specs) == 1
+
+
+def test_trusted_local_fallback_respects_required_egress_proxy(
+    active_engagement, storage, settings
+):
+    settings.METIS_EGRESS_PROXY_REQUIRED = True
+    settings.METIS_EGRESS_PROXY_URL = ""
+    tool = trusted_docker_tool()
+    tool["execution"]["container_network"] = "none"
+    docker = UnavailableDockerSandbox()
+    local = StubSandbox()
+    executor = ToolExecutor(
+        active_engagement,
+        catalog=FakeCatalog(loaded("fake-cli", tool)),
+        evidence_storage=storage,
+        trusted_local_fallback=True,
+    )
+    executor.docker_sandbox = docker
+    executor.local_sandbox = local
+
+    with pytest.raises(ToolPolicyViolation, match="Egress configuration blocked"):
+        executor.execute(
+            ToolInvocationRequest(tool_id="fake-cli", targets=["inscope.example.local"])
+        )
+    assert local.specs == []
+    invocation = ToolInvocation.objects.get()
+    assert invocation.status == ToolInvocation.Status.BLOCKED
+    assert invocation.isolation_mode == "local_trusted_fallback"
+
+
+def test_docker_sandbox_is_available_detects_missing_binary():
+    assert DockerSandbox("metis-missing-docker-binary").is_available() is False
