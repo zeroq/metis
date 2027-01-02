@@ -891,6 +891,28 @@ export function useReports(slug: string) {
   });
 }
 
+export function useReportEvidenceReadiness(slug: string) {
+  return useQuery({
+    queryKey: [...queryKeys.reports(slug), "evidence-readiness"],
+    queryFn: () => metisApi.getReportEvidenceReadiness(slug),
+    enabled: Boolean(slug),
+  });
+}
+
+export function usePrepareReportEvidence(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (artifactIds?: string[]) =>
+      metisApi.prepareReportEvidence(slug, artifactIds),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.reports(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.evidence(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.events(slug) });
+      void client.invalidateQueries({ queryKey: queryKeys.auditEvents(slug) });
+    },
+  });
+}
+
 export function useCreateReport(slug: string) {
   const client = useQueryClient();
   return useMutation({

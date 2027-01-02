@@ -49,6 +49,8 @@ import type {
   Report,
   ReportCreateInput,
   ReportDiff,
+  ReportEvidencePrepareResult,
+  ReportEvidenceReadiness,
   ReportListItem,
   ReportRationaleInput,
   ReportReviewInput,
@@ -509,6 +511,20 @@ export const metisApi = {
   listReports: (slug: string) =>
     apiRequest<ReportListItem[]>(
       `${engagementPath(slug)}/reports/`,
+    ),
+
+  getReportEvidenceReadiness: (slug: string) =>
+    apiRequest<ReportEvidenceReadiness>(
+      `${engagementPath(slug)}/reports/evidence/readiness/`,
+    ),
+
+  prepareReportEvidence: (slug: string, artifactIds?: string[]) =>
+    apiRequest<ReportEvidencePrepareResult>(
+      `${engagementPath(slug)}/reports/evidence/prepare/`,
+      {
+        method: "POST",
+        body: artifactIds ? { artifact_ids: artifactIds } : {},
+      },
     ),
 
   createReport: (slug: string, input: ReportCreateInput) =>

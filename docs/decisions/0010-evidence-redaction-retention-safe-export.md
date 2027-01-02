@@ -49,6 +49,18 @@ controlled purge with integrity checks.
   unsafe. Released-report export is blocked with `409` unless an explicit
   action-bound `REPORT_EXPORT_OVERRIDE` approval is granted, and override use
   is recorded in the audit trail.
+- Provide a guided report evidence preparation workflow (#90). Report-linked
+  evidence readiness lists excluded originals with reasons and required
+  actions. Lead/operator preparation creates immutable `REDACTED` derivatives
+  for eligible non-restricted artifacts (including scan-clean originals and
+  flagged artifacts with open sensitive-data findings) while preserving the
+  original bytes and classification. Restricted evidence stays excluded.
+  Report collection discovers safe derivatives of directly and traffic-bound
+  artifacts, propagates traffic binding provenance, and records the safe
+  derivative id on the omitted original's exclusion entry. Export safety
+  treats such an exclusion as resolved only when that derivative is embedded
+  in the same regenerated snapshot; older snapshots remain blocked until
+  regenerated.
 
 ## Consequences
 
@@ -63,3 +75,8 @@ controlled purge with integrity checks.
 - New frontend controls on the Evidence page support review filtering,
   derivative creation, finding review, legal holds, purge requests, and
   audited original access with an explicit reason.
+- The Reports page exposes evidence readiness, excluded-original reasons and
+  next steps, and one-click preparation of safe derivatives without shell
+  access. Regeneration updates report evidence provenance after derivatives
+  are created; scan-clean artifacts still use an explicit derivative rather
+  than mutating original records.

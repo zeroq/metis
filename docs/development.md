@@ -258,6 +258,10 @@ see it. Mutations also require the appropriate engagement capability.
 | `/api/engagements/<slug>/evidence/retention/`, `.../retention/run/` | GET, POST | Retention summary and controlled batch purge |
 | `/api/engagements/<slug>/evidence/legal-holds/`, `.../legal-holds/<id>/release/` | GET, POST | Place/list/release artifact or engagement legal holds |
 | `/api/engagements/<slug>/evidence/purge-requests/` | GET | Purge request/job status history |
+| `/api/engagements/<slug>/reports/` | GET, POST | List report snapshots or generate one from confirmed findings and linked evidence |
+| `/api/engagements/<slug>/reports/<uuid>/` | GET | Report detail with evidence provenance and excluded unsafe evidence metadata |
+| `/api/engagements/<slug>/reports/evidence/readiness/` | GET | Report-linked evidence readiness: safe count, excluded originals, reasons, and actionable next steps |
+| `/api/engagements/<slug>/reports/evidence/prepare/` | POST | Lead/operator only; create immutable safe redacted derivatives for eligible report-linked evidence (optional `artifact_ids` filter) |
 | `/api/engagements/<slug>/events/` | GET | Paginated durable events; `?after=<event uuid>` returns newer events ascending for reconnect recovery |
 | `/api/engagements/<slug>/events/<uuid>/` | GET | Event detail |
 | `/api/engagements/<slug>/assessment/coverage/` | GET | Read-only assessment coverage, completion policy/criteria, blocking reasons, unresolved evidence/questions, and pending gates (alias: `/coverage/`) |
@@ -315,10 +319,24 @@ transaction.
   and evidence referenced by `TrafficFindingBinding` rows, deduplicating
   artifacts referenced through multiple bindings and preserving binding
   role/finding/exchange provenance and incomplete-capture diagnostics (#89).
-  It excludes restricted, flagged/unreviewed, or unredacted original evidence
-  from embedded report metadata. Export of a released report with unsafe
-  evidence is blocked with `409` until an explicit action-bound
-  `REPORT_EXPORT_OVERRIDE` approval is granted; override usage is audited.
+  It also discovers derived artifacts of linked originals, so a prepared
+  derivative for traffic-bound evidence keeps the original binding
+  provenance in the report.
+- Report evidence lifecycle (#90): originals remain immutable and are never
+  embedded while `require_redaction_by_default` is enabled. Readiness
+  (`.../reports/evidence/readiness/`) reports excluded originals with reasons
+  and actions, and lead/operator preparation
+  (`.../reports/evidence/prepare/`, surfaced on the Reports page) creates
+  separate `REDACTED` derivatives for eligible non-restricted artifacts,
+  including scan-clean originals and flagged artifacts with sensitive-data
+  findings. Restricted evidence stays excluded. Existing snapshots keep their
+  original safety state until regenerated; regenerated reports include safe
+  derivatives with `derived_from`/derivation provenance, mark the omitted
+  original as resolved by that derivative, and no longer require an export
+  override solely because the original was excluded.
+- Export of a released report with unresolved unsafe evidence is blocked with
+  `409` until an explicit action-bound `REPORT_EXPORT_OVERRIDE` approval is
+  granted; override usage is audited.
 
 ### Events, WebSockets, and tasks
 

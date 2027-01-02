@@ -144,6 +144,8 @@ report_review = ReportViewSet.as_view({"post": "review"})
 report_release = ReportViewSet.as_view({"post": "release"})
 report_diff = ReportViewSet.as_view({"get": "diff"})
 report_regenerate = ReportViewSet.as_view({"post": "regenerate"})
+report_evidence_readiness = ReportViewSet.as_view({"get": "evidence_readiness"})
+report_evidence_prepare = ReportViewSet.as_view({"post": "prepare_evidence"})
 knowledge_list = KnowledgeProposalViewSet.as_view({"get": "list", "post": "create"})
 knowledge_detail = KnowledgeProposalViewSet.as_view(
     {"get": "retrieve", "patch": "partial_update", "put": "partial_update"}
@@ -607,6 +609,16 @@ urlpatterns = [
         "api/engagements/<slug:engagement_slug>/reports/",
         report_list,
         name="engagement-report-list",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/evidence/readiness/",
+        report_evidence_readiness,
+        name="engagement-report-evidence-readiness",
+    ),
+    path(
+        "api/engagements/<slug:engagement_slug>/reports/evidence/prepare/",
+        report_evidence_prepare,
+        name="engagement-report-evidence-prepare",
     ),
     path(
         "api/engagements/<slug:engagement_slug>/reports/<uuid:pk>/",

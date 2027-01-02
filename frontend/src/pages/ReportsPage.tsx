@@ -12,9 +12,11 @@ import {
 import { PageHeader, StatusBadge } from "../components/ui/StatusBadge";
 import {
   useCreateReport,
+  usePrepareReportEvidence,
   useRegenerateReport,
   useReleaseReport,
   useReportDiff,
+  useReportEvidenceReadiness,
   useReports,
   useReviewReport,
   useSubmitReportForReview,
@@ -143,7 +145,25 @@ function ReportLifecycleCard({
           <p className="mt-1 text-xs text-slate-600">
             Confirmed findings: {report.finding_count} · Evidence artifacts:{" "}
             {report.evidence_count}
+            {report.excluded_evidence_count
+              ? ` · Excluded unsafe originals: ${report.excluded_evidence_count}`
+              : ""}
           </p>
+          {report.excluded_evidence &&
+            report.excluded_evidence.some((item) => !item.resolved) && (
+              <ul className="mt-1 space-y-1 text-xs text-amber-800">
+                {report.excluded_evidence
+                  .filter((item) => !item.resolved)
+                  .map((item) => (
+                    <li key={item.id}>
+                      Excluded {item.artifact_type ?? "artifact"}{" "}
+                      <span className="font-mono">{item.id}</span>: {item.reason}.{" "}
+                      {item.action_label ??
+                        "Resolve the evidence issue, then regenerate this snapshot."}
+                    </li>
+                  ))}
+              </ul>
+            )}
           <p className="mt-1 text-xs text-slate-500">
             Template: {report.template} v{report.template_version ?? "—"} ·
             Commit: {report.git_commit_hash || "—"} · Path:{" "}
@@ -315,6 +335,144 @@ function ReportLifecycleCard({
   );
 }
 
+function ReportEvidenceReadinessCard({ slug }: { slug: string }) {
+  const readinessQuery = useReportEvidenceReadiness(slug);
+  const prepareEvidence = usePrepareReportEvidence(slug);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handlePrepare() {
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await prepareEvidence.mutateAsync(undefined);
+      const created = result.created_derivatives.length;
+      const blocked = result.blocked.length;
+      if (created > 0) {
+        setMessage(
+          `Prepared ${created} safe redacted derivative${created === 1 ? "" : "s"}. Generate or regenerate a report to include them.`,
+        );
+      } else {
+        setMessage("No additional safe derivatives were needed.");
+      }
+      if (blocked > 0) {
+        setError(
+          `${blocked} artifact${blocked === 1 ? "" : "s"} still need manual review or an export override.`,
+        );
+      }
+    } catch (err) {
+      setError(getErrorMessage(err));
+    }
+  }
+
+  if (readinessQuery.isLoading) {
+    return (
+      <Card title="Report evidence readiness" className="mb-4">
+        <LoadingState label="Checking linked evidence…" />
+      </Card>
+    );
+  }
+  if (readinessQuery.isError) {
+    return (
+      <Card title="Report evidence readiness" className="mb-4">
+        <InlineAlert message={getErrorMessage(readinessQuery.error)} />
+      </Card>
+    );
+  }
+  const readiness = readinessQuery.data;
+  if (!readiness) return null;
+
+  return (
+    <Card
+      title="Report evidence readiness"
+      description="Originals stay immutable. Report snapshots include only policy-safe evidence such as verified redacted derivatives."
+      className="mb-4"
+    >
+      <p className="text-sm text-slate-700">
+        Linked evidence: {readiness.linked_evidence_count} · Safe for report:{" "}
+        {readiness.safe_evidence_count} · Excluded originals:{" "}
+        {readiness.excluded_evidence_count} · Unresolved:{" "}
+        {readiness.unresolved_evidence_count}
+      </p>
+      {readiness.ready ? (
+        <p className="mt-2 text-sm text-emerald-800">
+          Linked evidence is report-ready. Generate a new report or regenerate
+          an existing snapshot to include the latest safe provenance.
+        </p>
+      ) : (
+        <p className="mt-2 text-sm text-amber-800">
+          Some linked evidence will be omitted from reports until it is
+          resolved.
+        </p>
+      )}
+      {readiness.excluded_evidence.length > 0 && (
+        <ul className="mt-3 space-y-2" aria-label="Excluded report evidence">
+          {readiness.excluded_evidence.map((item) => (
+            <li
+              key={item.id}
+              className="rounded-md border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono">{item.id}</span>
+                <span>{item.reason}</span>
+                {item.resolved && (
+                  <StatusBadge value="Prepared derivative" />
+                )}
+              </div>
+              <p className="mt-1">
+                {item.action_label ??
+                  "Resolve the evidence issue before generating a report."}
+              </p>
+              {item.resolved_by_derivative_id && (
+                <p className="mt-1 font-mono text-slate-500">
+                  Replacement: {item.resolved_by_derivative_id}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {readiness.next_steps.length > 0 && (
+        <ul className="mt-3 list-disc pl-5 text-xs text-slate-600">
+          {readiness.next_steps.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button
+          variant="secondary"
+          disabled={
+            prepareEvidence.isPending ||
+            readiness.auto_preparable_count === 0
+          }
+          onClick={() => void handlePrepare()}
+        >
+          {prepareEvidence.isPending
+            ? "Preparing…"
+            : `Prepare safe derivatives${
+                readiness.auto_preparable_count
+                  ? ` (${readiness.auto_preparable_count})`
+                  : ""
+              }`}
+        </Button>
+        <Link
+          to={`/engagements/${encodeURIComponent(slug)}/evidence`}
+          className="text-sm text-sky-700 hover:underline"
+        >
+          Open evidence browser
+        </Link>
+      </div>
+      {message && <p className="mt-2 text-sm text-emerald-800">{message}</p>}
+      {error && (
+        <div className="mt-2">
+          <InlineAlert message={error} />
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export function ReportsPage() {
   const { slug } = useParams();
   const engagementSlug = slug ?? "";
@@ -404,6 +562,8 @@ export function ReportsPage() {
             : undefined
         }
       />
+
+      <ReportEvidenceReadinessCard slug={engagementSlug} />
 
       <Card title="Generate Report" className="mb-4">
         <form

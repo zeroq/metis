@@ -7,6 +7,7 @@ import uuid
 
 from apps.accounts.permissions import (
     accessible_engagements,
+    can_contribute_evidence,
     can_generate_reports,
     can_read_evidence,
     can_release_reports,
@@ -30,6 +31,7 @@ from . import services
 from .models import Report
 from .serializers import (
     ReportCreateInput,
+    ReportEvidencePrepareInput,
     ReportListSerializer,
     ReportRationaleInput,
     ReportReviewInput,
@@ -83,6 +85,32 @@ class ReportViewSet(viewsets.GenericViewSet):
     def retrieve(self, request, *args, **kwargs):
         report = self.get_object()
         return Response(ReportSerializer(report).data)
+
+    @action(detail=False, methods=["get"], url_path="evidence/readiness")
+    def evidence_readiness(self, request, *args, **kwargs):
+        return Response(services.report_evidence_readiness(self.engagement))
+
+    @action(detail=False, methods=["post"], url_path="evidence/prepare")
+    def prepare_evidence(self, request, *args, **kwargs):
+        if not can_generate_reports(request.user, self.engagement):
+            raise PermissionDenied(
+                "You do not have permission to prepare report evidence for this engagement."
+            )
+        if not can_contribute_evidence(request.user, self.engagement):
+            raise PermissionDenied(
+                "Only engagement leads and operators may prepare redacted evidence."
+            )
+        serializer = ReportEvidencePrepareInput(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        artifact_ids = (
+            {str(value) for value in serializer.validated_data["artifact_ids"]}
+            if "artifact_ids" in serializer.validated_data
+            else None
+        )
+        result = services.prepare_report_evidence(
+            self.engagement, actor=request.user, artifact_ids=artifact_ids
+        )
+        return Response(result)
 
     def create(self, request, *args, **kwargs):
         if not can_generate_reports(request.user, self.engagement):

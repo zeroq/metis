@@ -562,12 +562,18 @@ def create_redacted_derivative(
     """Create a new immutable redacted derivative; original bytes untouched."""
     if artifact.purged_at is not None:
         raise ValidationError({"detail": "Purged evidence cannot be redacted."})
-    if artifact.redaction_status in (
-        EvidenceArtifact.RedactionStatus.REDACTED,
-        EvidenceArtifact.RedactionStatus.NOT_REQUIRED,
+    flagged = (
+        artifact.requires_review
+        or artifact.scan_status == EvidenceArtifact.ScanStatus.FLAGGED
+    )
+    if artifact.redaction_status == EvidenceArtifact.RedactionStatus.REDACTED and not flagged:
+        raise ValidationError({"detail": "Artifact is already redacted."})
+    if (
+        artifact.redaction_status == EvidenceArtifact.RedactionStatus.NOT_REQUIRED
+        and not flagged
     ):
         raise ValidationError(
-            {"detail": "Artifact is already redacted or does not require redaction."}
+            {"detail": "Artifact does not require redaction."}
         )
     storage = storage or LocalEvidenceStorage()
     content, _verification = load_verified_content(artifact, storage=storage)

@@ -590,7 +590,8 @@ export function EvidencePage() {
                     </Button>
                     {!artifact.purged_at &&
                       (artifact.redaction_status === "ORIGINAL" ||
-                        artifact.redaction_status === "PENDING") && (
+                        artifact.redaction_status === "PENDING" ||
+                        artifact.requires_review) && (
                         <Button
                           variant="secondary"
                           onClick={() => void handleRedact(artifact.id)}

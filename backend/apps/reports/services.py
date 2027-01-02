@@ -104,6 +104,10 @@ def _evidence_provenance(
         "captured_by": (
             evidence.captured_by.get_username() if evidence.captured_by else None
         ),
+        "derived_from": (
+            str(evidence.derived_from_id) if evidence.derived_from_id else None
+        ),
+        "derivation_reason": evidence.derivation_reason,
         "tool_invocation": tool_invocation,
         "capture_incomplete": capture_incomplete,
         "capture_incomplete_reason": (
@@ -119,9 +123,8 @@ def _evidence_provenance(
     return data
 
 
-def _collect_source(
-    engagement,
-) -> tuple[list[dict], list[dict], str, list[dict]]:
+def _report_source_context(engagement):
+    """Collect confirmed findings and directly/traffic-linked evidence."""
     findings = list(
         engagement.findings.filter(status=Finding.Status.CONFIRMED)
         .select_related("target", "endpoint", "reviewed_by")
@@ -169,7 +172,7 @@ def _collect_source(
                 traffic_artifact_ids.add(artifact_id)
                 bindings_by_artifact.setdefault(artifact_id, []).append(entry)
 
-    evidence = list(
+    sources = list(
         EvidenceArtifact.objects.filter(
             engagement=engagement,
             purged_at__isnull=True,
@@ -178,27 +181,194 @@ def _collect_source(
         .select_related("captured_by", "tool_invocation")
         .order_by("id")
     )
+    return findings, sources, bindings_by_artifact
+
+
+def _gather_report_candidates(engagement, sources):
+    """Return linked artifacts plus their derived descendants and lineage maps."""
+    all_ids = {artifact.id for artifact in sources}
+    parent_by_id: dict[uuid.UUID, uuid.UUID | None] = {
+        artifact.id: artifact.derived_from_id for artifact in sources
+    }
+    frontier = set(all_ids)
+    while frontier:
+        children = list(
+            EvidenceArtifact.objects.filter(
+                engagement=engagement,
+                derived_from_id__in=frontier,
+                purged_at__isnull=True,
+            ).values_list("id", "derived_from_id")
+        )
+        new_ids: set[uuid.UUID] = set()
+        for child_id, parent_id in children:
+            parent_by_id[child_id] = parent_id
+            if child_id not in all_ids:
+                all_ids.add(child_id)
+                new_ids.add(child_id)
+        frontier = new_ids
+    candidates = list(
+        EvidenceArtifact.objects.filter(
+            engagement=engagement,
+            id__in=all_ids,
+            purged_at__isnull=True,
+        )
+        .select_related("captured_by", "tool_invocation")
+        .order_by("id")
+    )
+    candidate_ids = {artifact.id for artifact in candidates}
+    children_by_id: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for child_id, parent_id in parent_by_id.items():
+        if parent_id in candidate_ids and child_id in candidate_ids:
+            children_by_id.setdefault(parent_id, []).append(child_id)
+    for child_ids in children_by_id.values():
+        child_ids.sort(key=str)
+    return candidates, parent_by_id, children_by_id
+
+
+def _traffic_bindings_for_artifact(
+    artifact_id: uuid.UUID,
+    bindings_by_artifact: dict[uuid.UUID, list[dict]],
+    parent_by_id: dict[uuid.UUID, uuid.UUID | None],
+) -> list[dict]:
+    """Include bindings inherited by a safe derivative from its source artifact."""
+    entries: list[dict] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    visited: set[uuid.UUID] = set()
+    current: uuid.UUID | None = artifact_id
+    while current is not None and current not in visited:
+        visited.add(current)
+        for entry in bindings_by_artifact.get(current, []):
+            key = (
+                entry["binding_id"],
+                entry["finding_id"],
+                entry["exchange_id"],
+                entry["role"],
+            )
+            if key not in seen:
+                seen.add(key)
+                entries.append(entry)
+        current = parent_by_id.get(current)
+    return entries
+
+
+def _first_safe_descendant(
+    artifact_id: uuid.UUID,
+    children_by_id: dict[uuid.UUID, list[uuid.UUID]],
+    safe_ids: set[uuid.UUID],
+    memo: dict[uuid.UUID, uuid.UUID | None],
+) -> uuid.UUID | None:
+    if artifact_id in memo:
+        return memo[artifact_id]
+    memo[artifact_id] = None
+    for child_id in children_by_id.get(artifact_id, []):
+        if child_id in safe_ids:
+            memo[artifact_id] = child_id
+            return child_id
+        found = _first_safe_descendant(child_id, children_by_id, safe_ids, memo)
+        if found is not None:
+            memo[artifact_id] = found
+            return found
+    return None
+
+
+def _report_evidence_action(artifact: EvidenceArtifact, reason: str) -> dict:
+    if reason == "restricted classification":
+        return {
+            "action": "restricted_classification",
+            "action_label": (
+                "Restricted evidence is always excluded from report evidence. "
+                "After release, use the audited export-override approval or "
+                "provide a separately classified safe derivative."
+            ),
+            "can_auto_prepare": False,
+        }
+    if reason in ("unredacted original", "sensitive-data review required"):
+        return {
+            "action": "create_redacted_derivative",
+            "action_label": (
+                "Create a redacted derivative from this artifact, then "
+                "regenerate the report so the safe derivative is included."
+            ),
+            "can_auto_prepare": True,
+        }
+    return {
+        "action": "review_evidence",
+        "action_label": (
+            "Review this artifact's integrity and status, resolve the issue, "
+            "then regenerate the report."
+        ),
+        "can_auto_prepare": False,
+    }
+
+
+def _excluded_evidence_entry(
+    artifact: EvidenceArtifact,
+    reason: str,
+    *,
+    replacement_id: uuid.UUID | None = None,
+) -> dict:
+    action = _report_evidence_action(artifact, reason)
+    entry = {
+        "id": str(artifact.id),
+        "reason": reason,
+        "artifact_type": artifact.artifact_type,
+        "classification": artifact.classification,
+        "redaction_status": artifact.redaction_status,
+        "scan_status": artifact.scan_status,
+        "requires_review": artifact.requires_review,
+        "action": action["action"],
+        "action_label": action["action_label"],
+        "can_auto_prepare": action["can_auto_prepare"],
+    }
+    if replacement_id is not None:
+        entry["resolved_by_derivative_id"] = str(replacement_id)
+        entry["resolved"] = True
+    else:
+        entry["resolved"] = False
+    return entry
+
+
+def _collect_source(
+    engagement,
+) -> tuple[list[dict], list[dict], str, list[dict]]:
+    findings, sources, bindings_by_artifact = _report_source_context(engagement)
+    candidates, parent_by_id, children_by_id = _gather_report_candidates(
+        engagement, sources
+    )
+    safe_ids = {
+        artifact.id
+        for artifact in candidates
+        if evidence_services.artifact_export_safe(artifact)[0]
+    }
+    descendant_memo: dict[uuid.UUID, uuid.UUID | None] = {}
     finding_items = [_finding_provenance(finding) for finding in findings]
     evidence_items: list[dict] = []
     excluded_evidence: list[dict] = []
-    seen_artifact_ids: set[str] = set()
-    for item in evidence:
-        item_id = str(item.id)
-        if item_id in seen_artifact_ids:
-            continue
-        seen_artifact_ids.add(item_id)
+    for item in candidates:
+        item_id = item.id
         safe, reason = evidence_services.artifact_export_safe(item)
         if safe:
             evidence_items.append(
                 _evidence_provenance(
                     item,
-                    traffic_bindings=bindings_by_artifact.get(item.id),
+                    traffic_bindings=_traffic_bindings_for_artifact(
+                        item.id, bindings_by_artifact, parent_by_id
+                    ),
                 )
             )
         else:
+            replacement_id = _first_safe_descendant(
+                item_id, children_by_id, safe_ids, descendant_memo
+            )
             # Never embed restricted/unredacted metadata in report artifacts
-            # until an explicit export override is approved (#55).
-            excluded_evidence.append({"id": item_id, "reason": reason})
+            # until an explicit export override is approved (#55). Safe
+            # derivatives are referenced by id so export safety can treat the
+            # original exclusion as resolved without weakening unsafe payloads.
+            excluded_evidence.append(
+                _excluded_evidence_entry(
+                    item, reason, replacement_id=replacement_id
+                )
+            )
     source_payload = {
         "engagement_id": str(engagement.id),
         "engagement_slug": engagement.slug,
@@ -214,11 +384,215 @@ def _collect_source(
     return finding_items, evidence_items, source_hash, excluded_evidence
 
 
+def report_evidence_readiness(engagement) -> dict:
+    """Describe which linked evidence is report-safe and what action is needed."""
+    _findings, sources, _bindings = _report_source_context(engagement)
+    candidates, _parent_by_id, children_by_id = _gather_report_candidates(
+        engagement, sources
+    )
+    safe_ids = {
+        artifact.id
+        for artifact in candidates
+        if evidence_services.artifact_export_safe(artifact)[0]
+    }
+    descendant_memo: dict[uuid.UUID, uuid.UUID | None] = {}
+    source_ids = {artifact.id for artifact in sources}
+    # A derivative created from a linked original inherits the finding link;
+    # treat it as a replacement for that original rather than a separate
+    # source artifact in the readiness summary.
+    primary_sources = [
+        artifact
+        for artifact in sources
+        if not (
+            artifact.derived_from_id is not None
+            and artifact.derived_from_id in source_ids
+        )
+    ]
+    excluded_entries: list[dict] = []
+    safe_count = 0
+    prepared_count = 0
+    for artifact in primary_sources:
+        safe, reason = evidence_services.artifact_export_safe(artifact)
+        if safe:
+            safe_count += 1
+            continue
+        replacement_id = _first_safe_descendant(
+            artifact.id, children_by_id, safe_ids, descendant_memo
+        )
+        entry = _excluded_evidence_entry(
+            artifact, reason, replacement_id=replacement_id
+        )
+        if replacement_id is not None:
+            prepared_count += 1
+            entry["can_auto_prepare"] = False
+            entry["action"] = "none"
+            entry["action_label"] = (
+                "A safe redacted derivative is ready to be included in the "
+                "next report snapshot."
+            )
+        excluded_entries.append(entry)
+
+    unresolved = [entry for entry in excluded_entries if not entry.get("resolved")]
+    auto_preparable_count = sum(
+        1 for entry in unresolved if entry.get("can_auto_prepare")
+    )
+    next_steps: list[str] = []
+    if not primary_sources:
+        next_steps.append(
+            "Link evidence to confirmed findings or traffic bindings before "
+            "generating a report."
+        )
+    if auto_preparable_count:
+        next_steps.append(
+            f"Prepare {auto_preparable_count} safe redacted derivative(s), "
+            "then regenerate any existing report snapshot."
+        )
+    manual_labels = {
+        entry["action_label"]
+        for entry in unresolved
+        if not entry.get("can_auto_prepare")
+    }
+    next_steps.extend(sorted(manual_labels))
+    if primary_sources and not unresolved:
+        if prepared_count:
+            next_steps.append(
+                "Safe derivatives are prepared; generate or regenerate the "
+                "report to include their provenance."
+            )
+        else:
+            next_steps.append(
+                "All linked evidence is report-safe; generate or regenerate "
+                "the report."
+            )
+    return {
+        "engagement_id": str(engagement.id),
+        "linked_evidence_count": len(primary_sources),
+        "safe_evidence_count": safe_count + prepared_count,
+        "derivative_prepared_count": prepared_count,
+        "excluded_evidence_count": len(excluded_entries),
+        "unresolved_evidence_count": len(unresolved),
+        "auto_preparable_count": auto_preparable_count,
+        "ready": len(unresolved) == 0,
+        "excluded_evidence": excluded_entries,
+        "next_steps": next_steps,
+    }
+
+
+def prepare_report_evidence(
+    engagement,
+    *,
+    actor=None,
+    artifact_ids: set[str] | None = None,
+) -> dict:
+    """Create immutable safe derivatives for report-linked evidence when eligible."""
+    readiness = report_evidence_readiness(engagement)
+    selected_ids = (
+        {str(value) for value in artifact_ids}
+        if artifact_ids is not None
+        else None
+    )
+    created: list[dict] = []
+    blocked: list[dict] = []
+    for entry in readiness["excluded_evidence"]:
+        if entry.get("resolved"):
+            continue
+        if selected_ids is not None and entry["id"] not in selected_ids:
+            continue
+        if not entry.get("can_auto_prepare"):
+            blocked.append(
+                {
+                    "id": entry["id"],
+                    "reason": entry["reason"],
+                    "action": entry["action"],
+                    "message": entry["action_label"],
+                }
+            )
+            continue
+        artifact = EvidenceArtifact.objects.filter(
+            id=entry["id"], engagement=engagement, purged_at__isnull=True
+        ).first()
+        if artifact is None:
+            blocked.append(
+                {
+                    "id": entry["id"],
+                    "reason": entry["reason"],
+                    "action": entry["action"],
+                    "message": "Evidence artifact is no longer available.",
+                }
+            )
+            continue
+        try:
+            derivative = evidence_services.create_redacted_derivative(
+                artifact=artifact,
+                actor=actor,
+                derivation_reason=(
+                    "Prepared safe redacted derivative for report evidence."
+                ),
+            )
+        except ValidationError:
+            blocked.append(
+                {
+                    "id": entry["id"],
+                    "reason": entry["reason"],
+                    "action": entry["action"],
+                    "message": (
+                        "Automatic redaction failed; review this artifact in "
+                        "the evidence browser."
+                    ),
+                }
+            )
+            continue
+        redaction = (derivative.provenance or {}).get("redaction") or {}
+        created.append(
+            {
+                "source_artifact_id": str(artifact.id),
+                "derivative_id": str(derivative.id),
+                "derivative_sha256": derivative.sha256,
+                "changed": bool(redaction.get("changed")),
+                "matched_rules": list(redaction.get("matched_rules") or []),
+            }
+        )
+    if created:
+        correlation_id = str(uuid.uuid4())
+        record_event(
+            engagement=engagement,
+            event_type="report.evidence_prepared",
+            actor=actor,
+            payload={
+                "created_count": len(created),
+                "source_artifact_ids": [
+                    item["source_artifact_id"] for item in created
+                ],
+                "derivative_ids": [item["derivative_id"] for item in created],
+                "summary": (
+                    f"Prepared {len(created)} safe evidence derivative(s) "
+                    "for reporting."
+                ),
+            },
+            correlation_id=correlation_id,
+        )
+    return {
+        "created_derivatives": created,
+        "blocked": blocked,
+        "readiness": report_evidence_readiness(engagement),
+    }
+
+
 def report_export_safety(report: Report) -> tuple[bool, list[dict]]:
     """Return (safe, unsafe_items) for a report snapshot against current policy."""
     metadata = report.metadata or {}
-    unsafe: list[dict] = list(metadata.get("excluded_unsafe_evidence") or [])
     evidence_items = list(metadata.get("evidence") or [])
+    included_ids = {
+        str(item.get("id")) for item in evidence_items if item.get("id")
+    }
+    unsafe: list[dict] = []
+    for excluded in list(metadata.get("excluded_unsafe_evidence") or []):
+        replacement_id = str(excluded.get("resolved_by_derivative_id") or "")
+        if replacement_id and replacement_id in included_ids:
+            # The unsafe original is omitted from the snapshot and its safe
+            # derivative is embedded with provenance (report evidence workflow).
+            continue
+        unsafe.append(dict(excluded))
     evidence_ids = [item.get("id") for item in evidence_items if item.get("id")]
     current = {
         str(artifact.id): artifact
@@ -302,6 +676,11 @@ def _render_evidence(evidence_items: list[dict]) -> str:
         lines.append(f"  - SHA-256: `{item['sha256']}`")
         lines.append(f"  - Storage reference: `{item['storage_ref']}`")
         lines.append(f"  - Linked finding: `{item['finding_id']}`")
+        if item.get("derived_from"):
+            lines.append(f"  - Derived from: `{item['derived_from']}`")
+            lines.append(
+                f"  - Derivation reason: {item.get('derivation_reason') or ''}"
+            )
         for binding in item.get("traffic_bindings") or []:
             lines.append(
                 f"  - Traffic binding: {binding['role']} to finding "

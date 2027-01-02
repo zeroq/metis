@@ -4,7 +4,9 @@ import json
 import pytest
 from apps.engagements.models import Engagement, EngagementAuditEvent, EngagementMembership
 from apps.events.models import Event
-from apps.evidence.models import EvidenceArtifact
+from apps.evidence import services as evidence_services
+from apps.evidence.models import EvidenceArtifact, EvidenceScanFinding
+from apps.evidence.storage import LocalEvidenceStorage
 from apps.findings.models import Finding
 from apps.reports.models import Report
 from apps.reports.services import report_export_safety
@@ -518,6 +520,222 @@ class TestReportTrafficBoundEvidence:
             and item["reason"] == "sensitive-data review required"
             for item in unsafe
         )
+
+
+class TestReportEvidencePreparation:
+    def test_prepare_derivatives_and_regenerate_report_with_safe_evidence(
+        self, client, people, engagement, metis_repos
+    ):
+        storage = LocalEvidenceStorage(base_dir=metis_repos["evidence"])
+        confirmed = _finding(engagement, people, "Evidence workflow finding")
+        clean = evidence_services.create_evidence_artifact(
+            engagement=engagement,
+            text="GET /health HTTP/1.1\nstatus=200 OK\n",
+            media_type="text/plain; charset=utf-8",
+            classification=EvidenceArtifact.Classification.INTERNAL,
+            finding_id=confirmed.id,
+            captured_by=people["lead"],
+            storage=storage,
+        )
+        assert clean.redaction_status == EvidenceArtifact.RedactionStatus.ORIGINAL
+        assert clean.scan_status == EvidenceArtifact.ScanStatus.CLEAN
+        secret_text = (
+            "Authorization: Bearer super-secret-report-token-12345\n"
+            "status=401\n"
+        )
+        flagged = evidence_services.create_evidence_artifact(
+            engagement=engagement,
+            text=secret_text,
+            media_type="text/plain; charset=utf-8",
+            classification=EvidenceArtifact.Classification.SENSITIVE,
+            finding_id=confirmed.id,
+            captured_by=people["lead"],
+            storage=storage,
+        )
+        assert flagged.redaction_status == EvidenceArtifact.RedactionStatus.ORIGINAL
+        assert flagged.requires_review is True
+
+        created = _generate(client, people["lead"])
+        assert created.status_code == 201, created.data
+        assert created.data["evidence_count"] == 0
+        report = Report.objects.get(id=created.data["id"])
+        excluded = {item["id"]: item for item in report.metadata["excluded_unsafe_evidence"]}
+        assert set(excluded) == {str(clean.id), str(flagged.id)}
+        assert excluded[str(clean.id)]["reason"] == "unredacted original"
+        assert excluded[str(flagged.id)]["reason"] == "sensitive-data review required"
+        assert excluded[str(clean.id)]["action"] == "create_redacted_derivative"
+        assert excluded[str(clean.id)]["can_auto_prepare"] is True
+        assert excluded[str(clean.id)]["resolved"] is False
+        assert report_export_safety(report)[0] is False
+
+        client.force_authenticate(user=people["operator"])
+        readiness = client.get("/api/engagements/report-eng/reports/evidence/readiness/")
+        assert readiness.status_code == 200, readiness.data
+        assert readiness.data["linked_evidence_count"] == 2
+        assert readiness.data["safe_evidence_count"] == 0
+        assert readiness.data["unresolved_evidence_count"] == 2
+        assert readiness.data["auto_preparable_count"] == 2
+        assert readiness.data["ready"] is False
+        assert {
+            item["id"] for item in readiness.data["excluded_evidence"]
+        } == {str(clean.id), str(flagged.id)}
+        assert any("Prepare 2" in step for step in readiness.data["next_steps"])
+
+        # Reviewers cannot prepare evidence derivatives.
+        client.force_authenticate(user=people["reviewer"])
+        assert (
+            client.post(
+                "/api/engagements/report-eng/reports/evidence/prepare/",
+                {},
+                format="json",
+            ).status_code
+            == 403
+        )
+
+        client.force_authenticate(user=people["operator"])
+        prepared = client.post(
+            "/api/engagements/report-eng/reports/evidence/prepare/",
+            {},
+            format="json",
+        )
+        assert prepared.status_code == 200, prepared.data
+        assert len(prepared.data["created_derivatives"]) == 2
+        assert prepared.data["blocked"] == []
+        assert prepared.data["readiness"]["ready"] is True
+        assert prepared.data["readiness"]["safe_evidence_count"] == 2
+        assert prepared.data["readiness"]["unresolved_evidence_count"] == 0
+        derivative_ids = {
+            item["derivative_id"] for item in prepared.data["created_derivatives"]
+        }
+        assert len(derivative_ids) == 2
+
+        clean.refresh_from_db()
+        flagged.refresh_from_db()
+        assert clean.redaction_status == EvidenceArtifact.RedactionStatus.ORIGINAL
+        assert flagged.redaction_status == EvidenceArtifact.RedactionStatus.ORIGINAL
+        assert storage.read_bytes(clean.storage_ref) == (
+            b"GET /health HTTP/1.1\nstatus=200 OK\n"
+        )
+        assert storage.read_bytes(flagged.storage_ref) == secret_text.encode()
+        assert not flagged.scan_findings.filter(
+            status=EvidenceScanFinding.Status.OPEN
+        ).exists()
+        derivatives = list(
+            EvidenceArtifact.objects.filter(id__in=derivative_ids).order_by("id")
+        )
+        assert {item.derived_from_id for item in derivatives} == {
+            clean.id,
+            flagged.id,
+        }
+        assert all(
+            item.redaction_status == EvidenceArtifact.RedactionStatus.REDACTED
+            for item in derivatives
+        )
+        assert all(
+            item.provenance["redaction"]["source_artifact_id"]
+            == str(item.derived_from_id)
+            for item in derivatives
+        )
+        assert all(
+            b"super-secret-report-token-12345"
+            not in storage.read_bytes(item.storage_ref)
+            for item in derivatives
+        )
+        assert Event.objects.filter(
+            engagement=engagement, event_type="report.evidence_prepared"
+        ).exists()
+
+        # The old snapshot remains unsafe until it is regenerated.
+        assert report_export_safety(report)[0] is False
+        regenerated = client.post(
+            f"/api/engagements/report-eng/reports/{report.id}/regenerate/",
+            {},
+            format="json",
+        )
+        assert regenerated.status_code == 201, regenerated.data
+        assert regenerated.data["evidence_count"] == 2
+        assert {
+            item["id"] for item in regenerated.data["metadata"]["evidence"]
+        } == derivative_ids
+        assert all(
+            item.get("derived_from") in {str(clean.id), str(flagged.id)}
+            for item in regenerated.data["metadata"]["evidence"]
+        )
+        resolved_excluded = {
+            item["id"]: item
+            for item in regenerated.data["metadata"]["excluded_unsafe_evidence"]
+        }
+        assert resolved_excluded[str(clean.id)]["resolved"] is True
+        assert resolved_excluded[str(clean.id)]["resolved_by_derivative_id"] in derivative_ids
+        assert resolved_excluded[str(flagged.id)]["resolved"] is True
+        new_report = Report.objects.get(id=regenerated.data["id"])
+        assert report_export_safety(new_report)[0] is True
+        report_md = (metis_repos["git"] / new_report.git_path).read_text()
+        assert "super-secret-report-token-12345" not in report_md
+        assert "Derived from" in report_md
+        for derivative_id in derivative_ids:
+            assert derivative_id in report_md
+
+    def test_traffic_bound_prepared_derivative_keeps_binding_provenance(
+        self, client, people, engagement, metis_repos
+    ):
+        confirmed = _finding(engagement, people, "Traffic workflow finding")
+        exchange = _capture_traffic(
+            engagement,
+            request_body=b"probe=1",
+            response_body=b"status=200 OK",
+            response_headers={"Content-Type": "text/plain"},
+        )
+        traffic_services.bind_finding(
+            exchange=exchange,
+            finding=confirmed,
+            actor=people["reviewer"],
+            role=TrafficFindingBinding.Role.VALIDATION,
+        )
+        client.force_authenticate(user=people["operator"])
+        readiness = client.get("/api/engagements/report-eng/reports/evidence/readiness/")
+        assert readiness.status_code == 200
+        assert readiness.data["linked_evidence_count"] == 2
+        assert readiness.data["auto_preparable_count"] == 2
+
+        prepared = client.post(
+            "/api/engagements/report-eng/reports/evidence/prepare/",
+            {},
+            format="json",
+        )
+        assert prepared.status_code == 200, prepared.data
+        assert prepared.data["readiness"]["ready"] is True
+        derivative_ids = {
+            item["derivative_id"] for item in prepared.data["created_derivatives"]
+        }
+        response_derivative_ids = set()
+        for source_id in (
+            exchange.request_evidence_id,
+            exchange.response_evidence_id,
+        ):
+            derivative = EvidenceArtifact.objects.get(
+                derived_from_id=source_id,
+                redaction_status=EvidenceArtifact.RedactionStatus.REDACTED,
+            )
+            response_derivative_ids.add(str(derivative.id))
+        assert derivative_ids == response_derivative_ids
+
+        generated = _generate(client, people["lead"])
+        assert generated.status_code == 201, generated.data
+        report = Report.objects.get(id=generated.data["id"])
+        assert report.evidence_count == 2
+        assert {item["id"] for item in report.metadata["evidence"]} == derivative_ids
+        for item in report.metadata["evidence"]:
+            assert item["traffic_bindings"]
+            assert item["traffic_bindings"][0]["finding_id"] == str(confirmed.id)
+            assert item["traffic_bindings"][0]["role"] == (
+                TrafficFindingBinding.Role.VALIDATION
+            )
+        assert all(
+            item["resolved"] is True
+            for item in report.metadata["excluded_unsafe_evidence"]
+        )
+        assert report_export_safety(report)[0] is True
 
 
 class TestReportCrossEngagementIsolation:

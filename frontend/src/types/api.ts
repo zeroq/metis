@@ -972,6 +972,57 @@ export type ReportStatus =
   | "RELEASED"
   | "SUPERSEDED";
 
+export type ReportEvidenceExclusionAction =
+  | "create_redacted_derivative"
+  | "restricted_classification"
+  | "review_evidence"
+  | "none";
+
+export interface ReportEvidenceExclusion {
+  id: string;
+  reason: string;
+  artifact_type?: ArtifactType;
+  classification?: Classification;
+  redaction_status?: RedactionStatus;
+  scan_status?: EvidenceScanStatus;
+  requires_review?: boolean;
+  action?: ReportEvidenceExclusionAction;
+  action_label?: string;
+  can_auto_prepare?: boolean;
+  resolved?: boolean;
+  resolved_by_derivative_id?: string;
+}
+
+export interface ReportEvidenceReadiness {
+  engagement_id: string;
+  linked_evidence_count: number;
+  safe_evidence_count: number;
+  derivative_prepared_count: number;
+  excluded_evidence_count: number;
+  unresolved_evidence_count: number;
+  auto_preparable_count: number;
+  ready: boolean;
+  excluded_evidence: ReportEvidenceExclusion[];
+  next_steps: string[];
+}
+
+export interface ReportEvidencePrepareResult {
+  created_derivatives: Array<{
+    source_artifact_id: string;
+    derivative_id: string;
+    derivative_sha256: string;
+    changed: boolean;
+    matched_rules: string[];
+  }>;
+  blocked: Array<{
+    id: string;
+    reason: string;
+    action: ReportEvidenceExclusionAction;
+    message: string;
+  }>;
+  readiness: ReportEvidenceReadiness;
+}
+
 export interface Report {
   id: string;
   engagement: string;
@@ -1003,6 +1054,8 @@ export interface Report {
   manifest_sha256: string;
   finding_count: number;
   evidence_count: number;
+  excluded_evidence_count?: number;
+  excluded_evidence?: ReportEvidenceExclusion[];
   source_hash: string;
   metadata: Record<string, unknown>;
   created_at: string;
@@ -1027,6 +1080,8 @@ export interface ReportListItem {
   regenerated_from?: string | null;
   finding_count: number;
   evidence_count: number;
+  excluded_evidence_count?: number;
+  excluded_evidence?: ReportEvidenceExclusion[];
   source_hash: string;
   sha256: string;
   manifest_sha256: string;
