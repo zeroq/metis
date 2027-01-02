@@ -1,10 +1,11 @@
 """Deterministic, auditable report generation from confirmed findings.
 
 Reports are snapshots of an engagement's CONFIRMED findings and the evidence
-artifacts directly linked to those findings. Markdown, HTML, PDF, and a JSON
-manifest are committed together to the Git artifact store with actor
-attribution; hashes and provenance are also recorded in SQLite. Git I/O is
-always performed outside database transactions.
+artifacts directly linked to those findings or referenced through
+``TrafficFindingBinding`` rows. Markdown, HTML, PDF, and a JSON manifest are
+committed together to the Git artifact store with actor attribution; hashes
+and provenance are also recorded in SQLite. Git I/O is always performed
+outside database transactions.
 
 Layouts come from versioned YAML templates under ``report-templates/`` in the
 repository, so each report records the template version, path, digest, and
@@ -32,7 +33,9 @@ from apps.evidence import services as evidence_services
 from apps.evidence.models import EvidenceArtifact
 from apps.findings.models import Finding
 from apps.gitstore.service import GitStoreService
+from apps.traffic.models import TrafficFindingBinding
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from jsonschema import Draft202012Validator
 from jsonschema import ValidationError as JsonSchemaValidationError
@@ -67,7 +70,9 @@ def _finding_provenance(finding: Finding) -> dict:
     return data
 
 
-def _evidence_provenance(evidence: EvidenceArtifact) -> dict:
+def _evidence_provenance(
+    evidence: EvidenceArtifact, *, traffic_bindings: list[dict] | None = None
+) -> dict:
     tool_invocation = None
     if evidence.tool_invocation_id:
         tool = evidence.tool_invocation
@@ -80,7 +85,7 @@ def _evidence_provenance(evidence: EvidenceArtifact) -> dict:
     capture_incomplete = bool(
         provenance.get("body_incomplete") or provenance.get("body_truncated")
     )
-    return {
+    data = {
         "id": str(evidence.id),
         "artifact_type": evidence.artifact_type,
         "media_type": evidence.media_type,
@@ -108,6 +113,9 @@ def _evidence_provenance(evidence: EvidenceArtifact) -> dict:
         "capture_expected_length": provenance.get("expected_length"),
         "capture_read_error": str(provenance.get("read_error") or ""),
     }
+    if traffic_bindings:
+        data["traffic_bindings"] = list(traffic_bindings)
+    return data
 
 
 def _collect_source(
@@ -120,26 +128,76 @@ def _collect_source(
         .order_by("id")
     )
     finding_ids = [finding.id for finding in findings]
+
+    # Traffic capture evidence is linked to findings through
+    # TrafficFindingBinding and keeps finding_id=NULL on the artifact itself.
+    # Collect those bindings so bound HTTP evidence appears in report
+    # provenance and safe-export checks (#89).
+    bindings_by_artifact: dict[uuid.UUID, list[dict]] = {}
+    traffic_artifact_ids: set[uuid.UUID] = set()
+    if finding_ids:
+        bindings = (
+            TrafficFindingBinding.objects.filter(
+                engagement=engagement,
+                finding_id__in=finding_ids,
+            )
+            .values(
+                "id",
+                "finding_id",
+                "exchange_id",
+                "role",
+                "exchange__request_evidence_id",
+                "exchange__response_evidence_id",
+            )
+            .order_by("finding_id", "exchange_id", "id")
+        )
+        for binding in bindings:
+            entry = {
+                "binding_id": str(binding["id"]),
+                "finding_id": str(binding["finding_id"]),
+                "exchange_id": str(binding["exchange_id"]),
+                "role": binding["role"],
+            }
+            for artifact_key in (
+                "exchange__request_evidence_id",
+                "exchange__response_evidence_id",
+            ):
+                artifact_id = binding[artifact_key]
+                if not artifact_id:
+                    continue
+                traffic_artifact_ids.add(artifact_id)
+                bindings_by_artifact.setdefault(artifact_id, []).append(entry)
+
     evidence = list(
         EvidenceArtifact.objects.filter(
             engagement=engagement,
-            finding_id__in=finding_ids,
             purged_at__isnull=True,
         )
+        .filter(Q(finding_id__in=finding_ids) | Q(id__in=traffic_artifact_ids))
         .select_related("captured_by", "tool_invocation")
         .order_by("id")
     )
     finding_items = [_finding_provenance(finding) for finding in findings]
     evidence_items: list[dict] = []
     excluded_evidence: list[dict] = []
+    seen_artifact_ids: set[str] = set()
     for item in evidence:
+        item_id = str(item.id)
+        if item_id in seen_artifact_ids:
+            continue
+        seen_artifact_ids.add(item_id)
         safe, reason = evidence_services.artifact_export_safe(item)
         if safe:
-            evidence_items.append(_evidence_provenance(item))
+            evidence_items.append(
+                _evidence_provenance(
+                    item,
+                    traffic_bindings=bindings_by_artifact.get(item.id),
+                )
+            )
         else:
             # Never embed restricted/unredacted metadata in report artifacts
             # until an explicit export override is approved (#55).
-            excluded_evidence.append({"id": str(item.id), "reason": reason})
+            excluded_evidence.append({"id": item_id, "reason": reason})
     source_payload = {
         "engagement_id": str(engagement.id),
         "engagement_slug": engagement.slug,
@@ -243,6 +301,12 @@ def _render_evidence(evidence_items: list[dict]) -> str:
         lines.append(f"  - SHA-256: `{item['sha256']}`")
         lines.append(f"  - Storage reference: `{item['storage_ref']}`")
         lines.append(f"  - Linked finding: `{item['finding_id']}`")
+        for binding in item.get("traffic_bindings") or []:
+            lines.append(
+                f"  - Traffic binding: {binding['role']} to finding "
+                f"`{binding['finding_id']}` (exchange `{binding['exchange_id']}`, "
+                f"binding `{binding['binding_id']}`)"
+            )
         if item["tool_invocation"]:
             tool = item["tool_invocation"]
             lines.append(

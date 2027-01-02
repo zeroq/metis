@@ -308,9 +308,13 @@ transaction.
   fails closed on anomalies. Approval-gated purges create an action-bound
   `EVIDENCE_PURGE` approval bound to the artifact SHA-256; denial leaves bytes
   untouched.
-- Report generation excludes restricted, flagged/unreviewed, or unredacted
-  original evidence from embedded report metadata. Export of a released report
-  with unsafe evidence is blocked with `409` until an explicit action-bound
+- Report generation collects evidence directly linked to confirmed findings
+  and evidence referenced by `TrafficFindingBinding` rows, deduplicating
+  artifacts referenced through multiple bindings and preserving binding
+  role/finding/exchange provenance and incomplete-capture diagnostics (#89).
+  It excludes restricted, flagged/unreviewed, or unredacted original evidence
+  from embedded report metadata. Export of a released report with unsafe
+  evidence is blocked with `409` until an explicit action-bound
   `REPORT_EXPORT_OVERRIDE` approval is granted; override usage is audited.
 
 ### Events, WebSockets, and tasks

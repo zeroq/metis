@@ -7,6 +7,9 @@ from apps.events.models import Event
 from apps.evidence.models import EvidenceArtifact
 from apps.findings.models import Finding
 from apps.reports.models import Report
+from apps.reports.services import report_export_safety
+from apps.traffic import services as traffic_services
+from apps.traffic.models import TrafficFindingBinding
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
 
@@ -351,6 +354,172 @@ class TestReportExport:
         assert response.status_code == 404
 
 
+def _capture_traffic(engagement, **overrides):
+    payload = {
+        "engagement": engagement,
+        "method": "GET",
+        "url": "https://app.report.local/api/feedbacks",
+        "status_code": 200,
+        "reason_phrase": "OK",
+        "request_headers": {"Accept": "application/json"},
+        "response_headers": {"Content-Type": "text/plain"},
+        "response_body": "partial-response-body",
+        "source": "TOOL",
+        "tool_id": "mcp.fetch",
+        "tool_version": "1.0.0",
+        "metadata": {},
+    }
+    payload.update(overrides)
+    return traffic_services.capture_exchange(**payload)
+
+
+def _mark_redacted(*artifacts):
+    EvidenceArtifact.objects.filter(
+        id__in=[artifact.id for artifact in artifacts if artifact is not None]
+    ).update(redaction_status=EvidenceArtifact.RedactionStatus.REDACTED)
+
+
+class TestReportTrafficBoundEvidence:
+    def test_report_includes_deduped_traffic_bound_evidence_and_incomplete_metadata(
+        self, client, people, engagement, report_data, metis_repos
+    ):
+        confirmed = report_data["confirmed"]
+        second = _finding(engagement, people, "Second confirmed finding")
+
+        # Bound HTTP evidence has finding_id=NULL; include request + response
+        # and bind the exchange to two confirmed findings.
+        exchange = _capture_traffic(
+            engagement,
+            request_body=b"probe=1",
+            response_body=b"short-partial-body",
+            response_incomplete_reason="incomplete_read",
+            response_expected_length=4096,
+            response_bytes_received=len(b"short-partial-body"),
+            response_read_error="IncompleteRead: expected 4096 bytes, received 18",
+        )
+        _mark_redacted(exchange.request_evidence, exchange.response_evidence)
+        traffic_services.bind_finding(
+            exchange=exchange,
+            finding=confirmed,
+            actor=people["reviewer"],
+            role=TrafficFindingBinding.Role.VALIDATION,
+            note="Validation reproduction.",
+        )
+        traffic_services.bind_finding(
+            exchange=exchange,
+            finding=second,
+            actor=people["reviewer"],
+            role=TrafficFindingBinding.Role.SUPPORTING,
+        )
+
+        # Also reference one artifact both directly and through a traffic
+        # binding; it must appear only once in report provenance.
+        duplicate_exchange = _capture_traffic(
+            engagement,
+            url="https://app.report.local/api/feedbacks/1",
+            response_body=b"direct-and-bound",
+        )
+        _mark_redacted(duplicate_exchange.response_evidence)
+        EvidenceArtifact.objects.filter(
+            id=duplicate_exchange.response_evidence_id
+        ).update(finding_id=confirmed.id)
+        traffic_services.bind_finding(
+            exchange=duplicate_exchange,
+            finding=confirmed,
+            actor=people["reviewer"],
+            role=TrafficFindingBinding.Role.SUPPORTING,
+        )
+
+        response = _generate(client, people["lead"])
+        assert response.status_code == 201, response.data
+        report = Report.objects.get(id=response.data["id"])
+        expected_ids = {
+            str(report_data["linked"].id),
+            str(exchange.request_evidence_id),
+            str(exchange.response_evidence_id),
+            str(duplicate_exchange.response_evidence_id),
+        }
+        assert report.evidence_count == 4
+        evidence_items = report.metadata["evidence"]
+        assert {item["id"] for item in evidence_items} == expected_ids
+        assert len(evidence_items) == len(expected_ids)
+
+        response_item = next(
+            item
+            for item in evidence_items
+            if item["id"] == str(exchange.response_evidence_id)
+        )
+        assert response_item["finding_id"] is None
+        assert response_item["capture_incomplete"] is True
+        assert response_item["capture_incomplete_reason"] == "incomplete_read"
+        assert response_item["capture_expected_length"] == 4096
+        assert {
+            (binding["finding_id"], binding["role"])
+            for binding in response_item["traffic_bindings"]
+        } == {
+            (str(confirmed.id), TrafficFindingBinding.Role.VALIDATION),
+            (str(second.id), TrafficFindingBinding.Role.SUPPORTING),
+        }
+        duplicate_item = next(
+            item
+            for item in evidence_items
+            if item["id"] == str(duplicate_exchange.response_evidence_id)
+        )
+        assert duplicate_item["finding_id"] == str(confirmed.id)
+        assert len(duplicate_item["traffic_bindings"]) == 1
+
+        report_md = (metis_repos["git"] / report.git_path).read_text()
+        assert str(exchange.request_evidence_id) in report_md
+        assert str(exchange.response_evidence_id) in report_md
+        assert str(duplicate_exchange.response_evidence_id) in report_md
+        assert "Traffic binding: VALIDATION" in report_md
+        assert "Traffic binding: SUPPORTING" in report_md
+        assert "Capture incomplete" in report_md
+        assert "incomplete_read" in report_md
+        assert report_export_safety(report)[0] is True
+
+    def test_report_excludes_unsafe_traffic_bound_evidence_from_export(
+        self, client, people, engagement, report_data, metis_repos
+    ):
+        confirmed = report_data["confirmed"]
+        exchange = _capture_traffic(
+            engagement,
+            response_body=b"super-secret-traffic-token-98765",
+            response_headers={"Content-Type": "text/plain"},
+        )
+        artifact = exchange.response_evidence
+        EvidenceArtifact.objects.filter(id=artifact.id).update(
+            requires_review=True,
+            redaction_status=EvidenceArtifact.RedactionStatus.REDACTED,
+        )
+        traffic_services.bind_finding(
+            exchange=exchange,
+            finding=confirmed,
+            actor=people["reviewer"],
+            role=TrafficFindingBinding.Role.VALIDATION,
+        )
+
+        response = _generate(client, people["lead"])
+        assert response.status_code == 201, response.data
+        report = Report.objects.get(id=response.data["id"])
+        assert str(artifact.id) in {
+            item["id"] for item in report.metadata["excluded_unsafe_evidence"]
+        }
+        assert str(artifact.id) not in {
+            item["id"] for item in report.metadata["evidence"]
+        }
+        report_md = (metis_repos["git"] / report.git_path).read_text()
+        assert str(artifact.id) not in report_md
+        assert "super-secret-traffic-token-98765" not in report_md
+        safe, unsafe = report_export_safety(report)
+        assert safe is False
+        assert any(
+            item["id"] == str(artifact.id)
+            and item["reason"] == "sensitive-data review required"
+            for item in unsafe
+        )
+
+
 class TestReportCrossEngagementIsolation:
     def test_reports_are_scoped_to_engagement(
         self, client, people, engagement, report_data, metis_repos
@@ -530,7 +699,12 @@ class TestReportLifecycleAndVersioning:
     def test_report_keyword_arguments_are_supported(
         self, engagement, people, report_data, metis_repos
     ):
-        from apps.reports.services import generate_report, release_report, review_report, submit_report_for_review
+        from apps.reports.services import (
+            generate_report,
+            release_report,
+            review_report,
+            submit_report_for_review,
+        )
 
         report = generate_report(
             engagement=engagement,
